@@ -761,3 +761,27 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release upload "${{ needs.build-android.outputs.tag }}" md3music-windows-*.zip --clobber
+
+  # 发布完成（含 Windows 便携版上传）后，通知官网仓库立即同步
+  notify-site:
+    name: Notify website
+    runs-on: ubuntu-latest
+    needs: [build-android, build-windows]
+    if: needs.build-android.outputs.tag_exists == 'true'
+    steps:
+      - name: Trigger site release sync
+        env:
+          TOKEN: ${{ secrets.SITE_DISPATCH_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::warning::SITE_DISPATCH_TOKEN 未配置，跳过官网同步"
+            exit 0
+          fi
+          code=$(curl -s -o /tmp/resp -w '%{http_code}' -X POST \
+            -H "Authorization: Bearer $TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/zzyoxml/md3music-site/dispatches \
+            -d '{"event_type":"md3music-release"}')
+          echo "HTTP $code"
+          cat /tmp/resp || true
+          test "$code" = "204"
