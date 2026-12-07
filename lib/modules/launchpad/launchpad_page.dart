@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
@@ -8,7 +7,10 @@ import '../../core/layout/page_layout.dart';
 import '../../core/layout/responsive_layout.dart' show gridColumnsForWidth;
 import '../../core/theme/app_dimens.dart';
 import '../../providers/tab_config_provider.dart';
+import '../../widgets/glass/glass_controls.dart';
+import '../../widgets/glass/glass_sheet.dart';
 import '../../widgets/scroll_aware_app_bar.dart';
+import '../../widgets/ink/long_press_ripple.dart';
 import '../settings/home_tab_manager.dart';
 import '_launchpad_card.dart';
 
@@ -18,11 +20,11 @@ import '_launchpad_card.dart';
 /// 交互规则：
 /// - 点击可见 tab：直接切换主 tab；
 /// - 点击隐藏 tab：以二级页面路由打开对应功能页；
-/// - **长按任意 tab**：按下即播封面流同款扭曲波——先一切向图标收拢一下，
-///   波前再从图标边缘向外扩散（同封面流点击封面的那一道波，只取长按处一圈
-///   小范围，不做整屏过场）；按下 2 秒（系统长按识别 + 1.5s）动作自动执行：
-///   隐藏 tab → 启用并切换；已固定 tab → 取消固定。提前松手波回缩、动作不触发。
-/// 点击/长按/滑动由 GestureDetector 手势竞技场裁决，滚动时不会误触。
+/// - **长按任意 tab**：卡片是 MD3 原生 `InkWell`（水波纹由主题 `splashFactory`
+///   决定，Android 为 `InkSparkle`；见 `_launchpad_card.dart` 的说明）；长按
+///   约 2 秒（系统长按识别 ≈500ms + 本页定时器 1.5s）动作自动执行：
+///   隐藏 tab → 启用并切换；已固定 tab → 取消固定。提前松手动作不触发。
+/// 点击/长按/滑动由手势竞技场裁决，滚动时不会误触。
 class LaunchPadPage extends StatefulWidget {
   final ValueChanged<String> onTabSelected;
   final ValueChanged<String> onTabEnabled;
@@ -42,12 +44,34 @@ class LaunchPadPage extends StatefulWidget {
 }
 
 class _LaunchPadPageState extends State<LaunchPadPage> {
+  /// 正在长按的 tab id（用于到点时核对「动作是不是还给这一格落地」）。
+  ///
+  /// 只是身份校验，**不驱动任何视觉**：长按进度由卡片自己的 ink 波纹表达
+  /// （见 `widgets/ink/long_press_ripple.dart`），因此这里不再 setState ——
+  /// 早前它曾驱动自绘波的进度环/文案，那套绘制已随波一起删除。
   String? _pressingTabId;
   Timer? _pressTimer;
 
-  /// 长按动作延迟：波整段 2s = 系统长按识别（约 500ms）+ 本定时器（1500ms），
-  /// 卡片动画按同一条时间轴起演，动作正好卡在波走完那一刻落地。
+  /// 系统长按识别阈值之后，再按住多久执行动作。
+  ///
+  /// 与 [kLongPressRippleTotal] 一起构成「波纹铺满 = 动作落地」：
+  /// 500ms 识别 + 1500ms = 2000ms，正是波纹的扩散总时长。
   static const Duration _pressDuration = Duration(milliseconds: 1500);
+
+  @override
+  void deactivate() {
+    // 本页被切走（ResponsiveShell 的 IndexedStack 会把它移出可见子树）时，
+    // 长按定时器必须作废：`Timer` 不受 `TickerMode` 约束，仍会在到点时刻
+    // 对**已经不可见的页面**执行启用 / 取消固定，用户会看到"没按的东西变了"。
+    _pressTimer?.cancel();
+    _pressTimer = null;
+    _pressingTabId = null;
+    // 兜底复位「手指按着」的全局标志：页面在按住期间被切走 / 卡片被移除时，
+    // 卡片的 onPointerUp 不会触发，标志会永久停在 true —— 那样之后所有波纹
+    // 都不会再回缩（它们以为手指还按着）。
+    kLaunchPadCardPressed.value = false;
+    super.deactivate();
+  }
 
   @override
   void dispose() {
@@ -57,11 +81,18 @@ class _LaunchPadPageState extends State<LaunchPadPage> {
 
   void _onLongPressStart(String tabId, bool hidden) {
     _pressTimer?.cancel();
-    setState(() => _pressingTabId = tabId);
+    _pressingTabId = tabId;
     _pressTimer = Timer(_pressDuration, () {
       if (!mounted || _pressingTabId != tabId) return;
+      // 到点再核一次可见性：deactivate 之外的长按期间切走（切后台再回来、
+      // 或壳层把本 tab 的 TickerMode 关掉但尚未 deactivate）同样不该执行动作。
+      if (!TickerMode.valuesOf(context).enabled) {
+        _pressTimer = null;
+        _pressingTabId = null;
+        return;
+      }
       _pressTimer = null;
-      setState(() => _pressingTabId = null);
+      _pressingTabId = null;
       if (hidden) {
         widget.onTabEnabled(tabId);
       } else {
@@ -74,7 +105,7 @@ class _LaunchPadPageState extends State<LaunchPadPage> {
     _pressTimer?.cancel();
     _pressTimer = null;
     if (_pressingTabId == tabId) {
-      setState(() => _pressingTabId = null);
+      _pressingTabId = null;
     }
   }
 
@@ -97,15 +128,18 @@ class _LaunchPadPageState extends State<LaunchPadPage> {
         (windowWidth - ContentWidth.resolveWidth(context, windowWidth)) / 2;
 
     return Scaffold(
+      extendBodyBehindAppBar: glassAppBarFloats(),
       appBar: ScrollAwareAppBar(
         title: 'LaunchPad',
         tabId: 'launchpad',
         opaque: true,
         titleSpacing: sideGutter + AppSpacing.lg,
         actions: [
+          // 液态玻璃：编辑入口与其它顶栏图标按钮同一套正圆玻璃；外层留出与内容
+          // 同宽的边距（对齐主线 sideGutter 约定）。
           Padding(
             padding: EdgeInsets.only(right: sideGutter),
-            child: IconButton(
+            child: AppIconButton(
               icon: const Icon(Icons.edit_outlined),
               tooltip: '编辑固定项',
               onPressed: _showEditSheet,
@@ -116,6 +150,10 @@ class _LaunchPadPageState extends State<LaunchPadPage> {
       body: ContentWidth(
         child: CustomScrollView(
           slivers: [
+            // 液态玻璃：让出顶栏高度（CustomScrollView 不自动消费 padding）。
+            SliverToBoxAdapter(
+              child: SizedBox(height: glassTopContentInset(context)),
+            ),
             if (unpinned.isNotEmpty) ...[
               _buildSectionHeader('未固定', unpinned.length, first: true),
               _buildGrid(tabConfig, unpinned, minColumns),
@@ -124,7 +162,12 @@ class _LaunchPadPageState extends State<LaunchPadPage> {
               _buildSectionHeader('已固定', pinned.length, first: unpinned.isEmpty),
               _buildGrid(tabConfig, pinned, minColumns),
             ],
-            const SliverToBoxAdapter(child: SizedBox(height: 88)),
+            // 玻璃模式下底部还要让出悬浮 Dock 与悬浮播放器（取较大者）。
+            SliverToBoxAdapter(
+              child: SizedBox(
+                height: glassBottomContentInset(context, min: 88),
+              ),
+            ),
           ],
         ),
       ),
@@ -132,7 +175,7 @@ class _LaunchPadPageState extends State<LaunchPadPage> {
   }
 
   void _showEditSheet() {
-    showM3EModalBottomSheet(
+    showGlassM3EModalSheet(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,

@@ -12,7 +12,10 @@ import '../../core/utils/app_toast.dart';
 import '../../providers/blacklist_provider.dart';
 import '../../providers/kugou_provider.dart';
 import '../../services/kugou_api/kugou_models.dart';
+import '../../widgets/glass/glass_dialog.dart';
+import '../../widgets/glass/glass_tab_bar.dart';
 import '../../widgets/md3_pull_to_refresh.dart';
+import '../../widgets/scroll_aware_app_bar.dart';
 
 /// 内容黑名单管理：双 Tab（歌曲「不感兴趣」/ 歌手「已屏蔽歌手」），
 /// 展示/移除黑名单条目。黑名单内容不会出现在猜你喜欢、每日推荐等推荐场景中
@@ -72,29 +75,15 @@ class _BlacklistPageState extends State<BlacklistPage>
   Future<void> _confirmRemove(KugouBlacklistEntry entry) async {
     final isSong = entry.label != 'singer';
     final name = entry.displayName(isSong ? _unnamedFallbacks[0] : _unnamedFallbacks[1]);
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showGlassConfirmDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(isSong ? '撤销不感兴趣' : '取消屏蔽歌手'),
-        content: Text(
-          isSong
-              ? '确定撤销对「$name」的不感兴趣吗？这首歌可能会再次出现在推荐中。'
-              : '确定取消屏蔽歌手「$name」吗？该歌手可能会再次出现在推荐中。',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('取消'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: TextButton.styleFrom(
-              foregroundColor: Theme.of(ctx).colorScheme.error,
-            ),
-            child: Text(isSong ? '确认撤销' : '取消屏蔽'),
-          ),
-        ],
-      ),
+      title: isSong ? '撤销不感兴趣' : '取消屏蔽歌手',
+      content: isSong
+          ? '确定撤销对「$name」的不感兴趣吗？这首歌可能会再次出现在推荐中。'
+          : '确定取消屏蔽歌手「$name」吗？该歌手可能会再次出现在推荐中。',
+      confirmText: isSong ? '确认撤销' : '取消屏蔽',
+      destructive: true,
+      filled: false,
     );
     if (confirmed != true || !mounted) return;
     await _remove(entry);
@@ -125,13 +114,25 @@ class _BlacklistPageState extends State<BlacklistPage>
     final provider = context.watch<BlacklistProvider>();
     return Scaffold(
       appBar: AppBar(
+        leading: glassBackLeading(context),
         title: const Text('黑名单管理'),
-        bottom: TabBar(
-          controller: _tabController,
-          tabs: [
+        bottom: GlassTabBar(
+          labels: [
             for (var i = 0; i < _labels.length; i++)
-              Tab(text: _tabTitle(i, provider)),
+              _tabTitle(i, provider),
           ],
+          selectedIndex: _tabController.index,
+          // 横滑时父页不一定重绘，指示器交给组件自己跟 controller 走。
+          indexAnimation: _tabController.animation,
+          indexOf: () => _tabController.index,
+          onSelect: (index) => _tabController.animateTo(index),
+          materialBuilder: () => TabBar(
+            controller: _tabController,
+            tabs: [
+              for (var i = 0; i < _labels.length; i++)
+                Tab(text: _tabTitle(i, provider)),
+            ],
+          ),
         ),
       ),
       body: ContentWidth(

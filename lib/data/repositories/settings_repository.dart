@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/services/accompany/accompany_source.dart';
+import '../../core/services/app_icon_service.dart';
 import '../../core/services/audio_service_io.dart';
 import '../../core/services/spectrum_service.dart';
 import '../../core/services/volume_normalization_service.dart';
@@ -37,6 +38,7 @@ class SettingsRepository {
       'ui_display_scale',
       'ui_scale',
       'nav_label_behavior',
+      'rail_width_adjustment',
       'font_source',
       'custom_font_path',
       'custom_text_color',
@@ -52,6 +54,7 @@ class SettingsRepository {
       'use_text_shadow',
       'text_shadow_blur',
       'emphasized_typography',
+      'color_scheme_variant',
       'grid_columns',
       'desktop_sidebar_width',
       'desktop_detail_ratio',
@@ -164,9 +167,9 @@ class SettingsRepository {
   static const String _keyUpdateReminderEnabled =
       'settings_update_reminder_enabled';
 
-  /// Android 桌面图标是否使用旧版图标（默认关闭，沿用当前图标）。
-  static const String _keyLegacyAppIconEnabled =
-      'settings_legacy_app_icon_enabled';
+  /// Android 桌面图标模式：取值见 [AppIconService.variants]。
+  /// 默认 'modern'。key 沿用旧键名，老用户的开关值按布尔语义迁移。
+  static const String _keyAppIconMode = 'settings_legacy_app_icon_enabled';
 
   /// 上次网络检查的时间戳（ms）。属于记账状态而非用户设置，故不加 settings_ 前缀。
   static const String _keyUpdateLastCheckMs = 'update_last_check_ms';
@@ -245,6 +248,53 @@ class SettingsRepository {
   Future<void> setSecondaryPlayerEnabled(bool enabled) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(secondaryPlayerEnabledPreferenceKey, enabled);
+  }
+
+  /// 液态玻璃外观总开关。默认关闭；开启后底栏 / 悬浮播放器 /
+  /// 页面按钮改用 iOS 风格玻璃绘制，关闭时界面与原来完全一致。
+  /// Android 手机版与 Windows 桌面版生效（TV 不显示该设置）。
+  static const String _keyLiquidGlassEnabled =
+      'settings_liquid_glass_enabled';
+
+  /// 是否启用液态玻璃外观。未设置时默认关闭。
+  Future<bool> getLiquidGlassEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_keyLiquidGlassEnabled) ?? false;
+  }
+
+  Future<void> setLiquidGlassEnabled(bool value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyLiquidGlassEnabled, value);
+  }
+
+  /// 液态玻璃绘制质量档：'standard' | 'ultra'，默认标准档。
+  ///
+  /// 与总开关分开存：关闭玻璃后再次开启沿用上次选的档位。
+  static const String _keyLiquidGlassQuality = 'settings_liquid_glass_quality';
+
+  Future<String> getLiquidGlassQuality() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_keyLiquidGlassQuality) ?? 'standard';
+  }
+
+  Future<void> setLiquidGlassQuality(String value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyLiquidGlassQuality, value);
+  }
+
+  /// 液态玻璃自定义档参数覆盖（JSON 串，见 GlassStyleOverrides.encode）。
+  /// 全量读写；空串 = 无覆盖（与「极致」档一致）。坏数据由 decode 侧逐槽回落。
+  static const String _keyLiquidGlassStyleOverrides =
+      'settings_liquid_glass_style_overrides';
+
+  Future<String> getLiquidGlassStyleOverrides() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_keyLiquidGlassStyleOverrides) ?? '';
+  }
+
+  Future<void> setLiquidGlassStyleOverrides(String value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyLiquidGlassStyleOverrides, value);
   }
 
   /// 云盘上传「匹配官方曲库」开关（云盘页上传菜单/上传队列面板内切换）。
@@ -477,6 +527,24 @@ class SettingsRepository {
     await prefs.setBool(_keyEmphasizedTypography, value);
   }
 
+  /// MD3E 配色风格（`dynamicSchemeVariant`），以枚举下标持久化。
+  ///
+  /// 默认 0 = `tonalSpot`，与 MD3E 改造前的观感逐值一致；变体由用户 opt-in。
+  /// 存下标而非名字：`DynamicSchemeVariant` 是 material_ui 的枚举，
+  /// 名字在跨版本时可能改写，下标 + 越界回落（见 `AppTheme.schemeVariantFromIndex`）
+  /// 更稳；越界只会回落到默认档，不会崩。
+  static const String _keyColorSchemeVariant = 'color_scheme_variant';
+
+  Future<int> getColorSchemeVariantIndex() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getInt(_keyColorSchemeVariant) ?? 0;
+  }
+
+  Future<void> setColorSchemeVariantIndex(int index) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_keyColorSchemeVariant, index);
+  }
+
   Future<String> getDefaultQuality() async {
     final prefs = await SharedPreferences.getInstance();
     return prefs.getString(_keyDefaultQuality) ?? '128';
@@ -546,15 +614,38 @@ class SettingsRepository {
     await prefs.setBool(_keyUpdateReminderEnabled, enabled);
   }
 
-  /// 是否还原旧版 Android 桌面图标。未设置时沿用当前图标。
-  Future<bool> getLegacyAppIconEnabled() async {
+  /// 当前 Android 桌面图标模式（取值见 [AppIconService.variants]）。
+  /// 未设置时默认 'modern'；读到旧布尔值（true/false）按语义迁移。
+  ///
+  /// 该键历史上存过 bool、现在存 String，必须用无类型的 [SharedPreferences.get]
+  /// 读取：`getString`/`getBool` 内部都是 `as` 强转，同键混用两种类型会抛
+  /// TypeError，进而让整条设置加载中断、重启后图标选择回退成默认值。
+  ///
+  /// 读到白名单外的字符串（旧版本写过的模式名 / 降级安装）时回退默认图标：
+  /// 那个 alias 在当前构建里可能根本不存在，原样返回会让设置页显示一个
+  /// 点不出来的图标名。
+  Future<String> getAppIconMode() async {
     final prefs = await SharedPreferences.getInstance();
-    return prefs.getBool(_keyLegacyAppIconEnabled) ?? false;
+    final raw = prefs.get(_keyAppIconMode);
+    if (raw is String) {
+      return AppIconService.isKnownMode(raw) ? raw : AppIconService.defaultMode;
+    }
+    if (raw == true) return 'legacy';
+    return AppIconService.defaultMode;
+  }
+
+  Future<void> setAppIconMode(String mode) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyAppIconMode, mode);
+  }
+
+  /// 是否还原旧版 Android 桌面图标（兼容旧调用方，映射到图标模式）。
+  Future<bool> getLegacyAppIconEnabled() async {
+    return (await getAppIconMode()) == 'legacy';
   }
 
   Future<void> setLegacyAppIconEnabled(bool enabled) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_keyLegacyAppIconEnabled, enabled);
+    await setAppIconMode(enabled ? 'legacy' : 'modern');
   }
 
   /// 上次成功发起 Release 检查的时间戳（ms）；未检查过返回 0。
@@ -899,6 +990,66 @@ class SettingsRepository {
     accompanyFeatureEnabled.value = v;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_keyAccompanyFeatureEnabled, v);
+  }
+
+  // ===== 酷狗风格状态栏歌词（实验性 Android 选项）=====
+  Future<bool> getStatusBarOverlayMode() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool('settings_dl_status_bar_mode') ?? false;
+  }
+
+  Future<void> setStatusBarOverlayMode(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('settings_dl_status_bar_mode', enabled);
+  }
+
+  Future<int> getStatusBarOverlayFontSize() async {
+    final prefs = await SharedPreferences.getInstance();
+    final value = prefs.getInt('settings_dl_status_bar_size') ?? 14;
+    return const [12, 14, 16, 18, 22].contains(value) ? value : 14;
+  }
+
+  Future<void> setStatusBarOverlayFontSize(int size) async {
+    if (!const [12, 14, 16, 18, 22].contains(size)) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt('settings_dl_status_bar_size', size);
+  }
+
+  // 竖屏和横屏分别保存的状态栏歌词宽度（占屏幕宽度百分比）。
+  // 默认竖屏 30%，横屏 55%。
+  static const int statusBarWidthMinPercent = 15;
+  static const int statusBarWidthMaxPercent = 90;
+
+  Future<int> getStatusBarPortraitWidthPercent() async {
+    final prefs = await SharedPreferences.getInstance();
+    return (prefs.getInt('settings_dl_status_bar_portrait_width_pct') ?? 30)
+        .clamp(statusBarWidthMinPercent, statusBarWidthMaxPercent)
+        .toInt();
+  }
+
+  Future<int> getStatusBarLandscapeWidthPercent() async {
+    final prefs = await SharedPreferences.getInstance();
+    return (prefs.getInt('settings_dl_status_bar_landscape_width_pct') ?? 55)
+        .clamp(statusBarWidthMinPercent, statusBarWidthMaxPercent)
+        .toInt();
+  }
+
+  Future<void> setStatusBarPortraitWidthPercent(int percent) async {
+    if (percent < statusBarWidthMinPercent ||
+        percent > statusBarWidthMaxPercent) {
+      return;
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt('settings_dl_status_bar_portrait_width_pct', percent);
+  }
+
+  Future<void> setStatusBarLandscapeWidthPercent(int percent) async {
+    if (percent < statusBarWidthMinPercent ||
+        percent > statusBarWidthMaxPercent) {
+      return;
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt('settings_dl_status_bar_landscape_width_pct', percent);
   }
 
   // ===== 桌面歌词配置 =====
@@ -2615,5 +2766,44 @@ class SettingsRepository {
   Future<void> setMcpRequireConfirm(bool v) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_keyMcpRequireConfirm, v);
+  }
+
+  // ── 设置搜索「最近查看」 ──────────────────────────────────────────────
+  //
+  // 这是导航历史而非设置项，故键名不带 settings_ 前缀，
+  // 不进 resetAllSettingsToDefaults 的清理白名单（还原设置后仍保留）。
+
+  static const String _keyRecentSettings = 'recent_settings_entries';
+  static const int _maxRecentSettings = 5;
+
+  /// 读取最近查看的设置项，每项为 (label, category, subpage) 三元组。
+  Future<List<(String, String, String)>> loadRecentSettingsEntries() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getStringList(_keyRecentSettings) ?? const <String>[];
+    final result = <(String, String, String)>[];
+    for (final item in raw) {
+      final parts = item.split('\u001f');
+      if (parts.length == 3) {
+        result.add((parts[0], parts[1], parts[2]));
+      }
+    }
+    return result;
+  }
+
+  /// 记录一次最近查看（最多 5 条，去重，最新在前）。
+  Future<void> addRecentSettingsEntry({
+    required String label,
+    required String category,
+    required String subpage,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    final encoded = '$label\u001f$category\u001f$subpage';
+    final raw = prefs.getStringList(_keyRecentSettings) ?? <String>[];
+    raw.remove(encoded);
+    raw.insert(0, encoded);
+    await prefs.setStringList(
+      _keyRecentSettings,
+      raw.take(_maxRecentSettings).toList(),
+    );
   }
 }

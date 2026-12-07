@@ -7,6 +7,7 @@ import '../../widgets/md3_pull_to_refresh.dart';
 
 import '../../core/remote/tv_card_focus.dart';
 import '../../core/remote/tv_scroll_region.dart';
+import '../../core/glass/glass_mode.dart';
 
 import '../../services/kugou_api/kugou_api_client.dart';
 import '../../services/kugou_api/kugou_models.dart';
@@ -77,9 +78,21 @@ class _ScenePageState extends State<ScenePage> {
 
   @override
   Widget build(BuildContext context) {
+    // 液态玻璃开关翻转（含冷启动从持久化载入）时本页必须自己重建：
+    // GlassLayer 只换宿主 Scope，缓存的页面子树不会重跑 build，否则
+    // extendBodyBehindAppBar / 顶部内衬会一直停在旧值，首屏被浮顶栏压住
+    // （charts_page 的既有教训）。
+    return ListenableBuilder(
+      listenable: kLiquidGlassEnabled,
+      builder: (context, _) => _buildContent(context),
+    );
+  }
+
+  Widget _buildContent(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final heroFirstIndex = firstIndexById(_scenes.map((s) => s.id));
     return Scaffold(
+      extendBodyBehindAppBar: glassAppBarFloats(),
       appBar: ScrollAwareAppBar(
         title: '场景音乐',
         opaque: true,
@@ -99,7 +112,13 @@ class _ScenePageState extends State<ScenePage> {
                     controller: _scrollController,
                     itemCount: _scenes.length,
                     childAspectRatio: 0.72,
-                    padding: const EdgeInsets.all(16),
+                    padding: EdgeInsets.fromLTRB(
+                      16,
+                      // 液态玻璃：网格不自带 MediaQuery 补白，补顶栏/底栏让位。
+                      16 + glassTopContentInset(context),
+                      16,
+                      glassBottomContentInset(context, min: 16),
+                    ),
                     itemBuilder: (context, i) => _SceneCard(
                       scene: _scenes[i],
                       // 该 id 首次出现的卡才参与飞行（避免同子树重复 tag）。

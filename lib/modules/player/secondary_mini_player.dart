@@ -7,11 +7,17 @@ import 'package:flutter/gestures.dart';
 import 'package:provider/provider.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/physics.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../../core/theme/motion_constants.dart';
 import '../../core/build_flags.dart';
+import '../../core/glass/glass_mode.dart';
+import '../../core/glass/glass_style.dart';
 import '../../core/layout/bottom_chrome_dimens.dart';
+import '../../core/layout/bottom_chrome_scope.dart';
 import '../../core/layout/bottom_chrome_sink.dart';
+import '../../core/layout/glass_dock_raise.dart';
+import '../../core/layout/glass_wide_row.dart';
 import '../../core/layout/display_space.dart';
 import '../../core/layout/ime_collapse.dart';
 import '../../core/layout/page_title_alignment.dart';
@@ -22,6 +28,7 @@ import '../../core/utils/app_haptics.dart';
 import '../../data/repositories/settings_repository.dart';
 import '../../providers/car_mode_provider.dart';
 import '../../providers/player_provider.dart';
+import '../../providers/tab_config_provider.dart';
 import '../../providers/theme_provider.dart';
 import '../../widgets/smart_artwork_image.dart';
 import 'full_player_route.dart';
@@ -145,6 +152,11 @@ class _SecondaryMiniPlayerHostState extends State<SecondaryMiniPlayerHost> {
       listenable: Listenable.merge([
         kSecondaryPlayerEnabled,
         kSecondaryPlayerOnPrimaryPages,
+        // 液态玻璃开关切换时也要重建宿主：胶囊表面在玻璃/不透明底之间换型，
+        // 若只订阅上面两个开关，玻璃开关单独翻转的那次不会刷新表面。
+        kLiquidGlassEnabled,
+        // 自定义档拖动参数即时生效；标准 / 极致档下该值被 glassPillStyleOf 忽略。
+        kGlassStyleOverrides,
       ]),
       builder: (context, child) {
         // 沉浸态（封面流横屏全屏浏览）：不渲染任何播放器，保持全屏无遮挡
@@ -259,33 +271,75 @@ class _SecondaryMiniPlayerHostState extends State<SecondaryMiniPlayerHost> {
     // widget 实例 → 胶囊 State 每帧 build（O1 实测：飞行窗口后段 ≈17 帧全中，
     // 即使条体已走 `child:` 也救不回）。提到 builder 外后，逐帧只重挂**同一
     // widget 实例**，其 Element 见实例相同即短路（AGENTS §10）。
-    final Widget capsule = Positioned(
-      left: 0,
-      right: 0,
-      bottom: 0,
-      child: ImeCollapse(
-        child: ValueListenableBuilder<double>(
-          valueListenable: kSecondaryPlayerOpacity,
-          builder: (context, opacity, child) => Opacity(
-            opacity: opacity,
-            child: child,
-          ),
-          child: SecondaryMiniPlayer(
-            collapsed: _collapsed,
-            onRequestExpand: _expandManually,
-          ),
+    // 液态玻璃：胶囊表面是 prism 玻璃面板，普通 Opacity 会生成 OpacityLayer，
+    // 被库判为离屏、玻璃采不到正确背景（见同文件 1602 行展开交接的同类说明）。
+    // 玻璃态改用 LiquidGlassFade 以图层方式淡出，非玻璃态保留原 Opacity
+    // （逐像素不变）。判定提前到此处，供电容条与下方 Dock 抬升共用。
+    final bool glassShell = kLiquidGlassSupported && kLiquidGlassEnabled.value;
+    final Widget capsuleBar = ImeCollapse(
+      child: ValueListenableBuilder<double>(
+        valueListenable: kSecondaryPlayerOpacity,
+        builder: (context, opacity, child) => glassShell
+            ? prism.LiquidGlassFade(
+                opacity: AlwaysStoppedAnimation<double>(opacity),
+                child: child,
+              )
+            : Opacity(
+                opacity: opacity,
+                child: child,
+              ),
+        child: SecondaryMiniPlayer(
+          collapsed: _collapsed,
+          onRequestExpand: _expandManually,
         ),
       ),
     );
+    // 液态玻璃：壳层 body 延伸到悬浮 Dock 之下（`Scaffold.extendBody`），
+    // 胶囊必须上移一个 Dock 槽位高度才不会被 Dock 压住。抬升量必须**随 Dock
+    // 收起进度连续衰减**（[resolveGlassDockRaise]）：布尔二选一会在转场末端 /
+    // 滚动吸附到位的帧间整段跳变（报障「先向上再向下 / 瞬移向下」即此）。Dock
+    // 槽位高由壳层写入 [glassDockSlotHeight]；收起进度走快照读数，本 build 本就
+    // 因玻璃开关依赖逐帧重建，读取零新增成本（glassShell 已在上方算出）。
     return _SecondaryPlayerHostScope(
       child: ListenableBuilder(
         listenable: kTextInputFocused,
         builder: (BuildContext context, Widget? _) {
+          final mq = MediaQuery.of(context);
+          // 宽屏同排（玻璃 + 宽 > 高）：胶囊与底部 Dock 并排一行，槽位由
+          // [resolveGlassCapsuleSlot] 一次算出，与壳层 Dock / 形态交棒端点
+          // 共用同一份几何（见 glass_wide_row.dart）。
+          final GlassCapsuleSlot slot = _glassCapsuleSlot(context, mq);
+          // 竖屏滚动收起的**平滑净空**（非玻璃路径专用，见下方 Positioned）。
+          // 与玻璃路径不同：非玻璃胶囊原先靠卡片内的 `SafeArea` 读
+          // `MediaQuery.padding.bottom`，而壳层为了性能故意把那个值做成**阶跃**
+          // （跟手期间恒 0、collapse 到 1 才补回系统 inset，见
+          // `ResponsiveScaffold._bottomInsetProgress`）。结果是胶囊跟着 navbar
+          // 一路沉到屏幕底边、被压住，末帧 inset 突然补回 → 瞬移（2026-11-28
+          // 报障，关掉液态玻璃后依旧复现）。
+          //
+          // 修法：给胶囊单独覆盖一份平滑的 `padding.bottom`，取
+          // `max(ambient, viewPadding × collapse)`（见 [resolveSmoothBottomInset]）
+          // —— 端点与旧实现逐值相同，且路由转场那条本已平滑的路径逐值不变：
+          // - 滚动跟手：ambient 被壳层钉在 0，取平滑理想值 → 末帧不再瞬移；
+          // - 路由转场：ambient 本来就等于 viewPadding × collapse → 原样保留；
+          // - 应用级宿主：ambient 恒 = viewPadding → 全程恒定，不凭空加高。
+          final double smoothBottomInset = resolveSmoothBottomInset(
+            ambientPadding: mq.padding.bottom,
+            systemInset: glassSystemBottomInset(mq),
+            collapse: BottomChromeScope.chromeCollapseOf(context),
+          );
+          // 同排时不再需要「为胶囊单独预留一段底部空间」—— 它已经坐在
+          // Scaffold.extendBody 留出的 Dock 槽位里（槽位高由壳层写入
+          // MediaQuery.padding.bottom，列表天然避开）。堆叠形态保持原预留。
+          // 判据用 [GlassCapsuleSlot.wide]（而非 `row`）：收起进度到 1 时几何
+          // 仍由槽位完整接管，预留口径不该在末帧翻牌。
           final reserve =
-              (hasSong && !carMode && !isImeVisible(context))
+              (hasSong &&
+                  !carMode &&
+                  !isImeVisible(context) &&
+                  !slot.wide)
               ? _kReservedBottom
               : 0.0;
-          final mq = MediaQuery.of(context);
           final content = Stack(
             children: [
               Positioned.fill(
@@ -298,7 +352,46 @@ class _SecondaryMiniPlayerHostState extends State<SecondaryMiniPlayerHost> {
                   child: child,
                 ),
               ),
-              capsule,
+              // 槽位完整接管时（横屏玻璃 = [GlassCapsuleSlot.wide]）按槽位
+              // 精确落位：左缘 + 宽 + 底距，Dock 收起后胶囊保持两侧 16dp 内缩、
+              // 底边与 Dock 药丸齐平。**不要用 `slot.row` 判** —— 它在收起进度
+              // 到 1 时翻 false，据此切回全宽会让末帧左右各硬跳 16dp。
+              // 其余形态（竖屏 / 非玻璃）维持原「全宽 + 抬升」口径，逐值不变。
+              // 底距分两种口径 ——
+              // - **玻璃态**：一律取槽位的 `bottomOffset`（= Dock 抬升与静止下限
+              //   取大，见 `resolveGlassCapsuleSlot`）。玻璃态清空了胶囊的
+              //   `padding.bottom`，净空必须由槽位完整承担；二级路由上 raise 恒
+              //   为 0，若再二选一给 raise 就会贴屏幕底边、被系统导航条压住
+              //   （2026-11-28 报障）。
+              // - **非玻璃**：维持旧的 `_dockRaiseOf`（恒 0），净空仍由胶囊自己的
+              //   `SafeArea` 负责 —— 逐值不变，不要顺手统一。
+              Positioned(
+                left: slot.wide ? slot.left : 0.0,
+                right: slot.wide ? null : 0.0,
+                width: slot.wide ? slot.width : null,
+                bottom: glassShell ? slot.bottomOffset : _dockRaiseOf(context),
+                // 玻璃态（横屏同排 / Pad / 二级路由）一律把胶囊读到的
+                // `padding.bottom` 清零：底距已由上面的槽位完整承担，SafeArea
+                // 再吃一次就是双抬升（`5aa29aa4`）。二级路由上这份 padding 是
+                // **真实系统净空**，它的补位职责已并入槽位的静止下限，故同样
+                // 清零；非玻璃路径完全不进这个分支，逐值不变。
+                child: glassShell
+                    ? MediaQuery(
+                        data: mq.copyWith(
+                          padding: mq.padding.copyWith(bottom: 0.0),
+                        ),
+                        child: capsuleBar,
+                      )
+                    // 非玻璃：覆盖被壳层做成阶跃的 padding.bottom，改用上面的
+                    // smoothBottomInset —— 卡片内 SafeArea 读到的就是平滑值，
+                    // 上划收起时高度单调增长，不再触底后瞬移。
+                    : MediaQuery(
+                        data: mq.copyWith(
+                          padding: mq.padding.copyWith(bottom: smoothBottomInset),
+                        ),
+                        child: capsuleBar,
+                      ),
+              ),
             ],
           );
           // 标记本宿主正在承载悬浮条，供子树内的嵌套宿主检测后退化透传。
@@ -312,6 +405,56 @@ class _SecondaryMiniPlayerHostState extends State<SecondaryMiniPlayerHost> {
       ),
     );
   }
+
+  /// 堆叠形态下胶囊的底部抬升量（旧口径，随 Dock 收起进度连续衰减）。
+  double _dockRaiseOf(BuildContext context) => resolveGlassDockRaise(
+    glassShell: kLiquidGlassSupported && kLiquidGlassEnabled.value,
+    chromeCollapse: BottomChromeScope.chromeCollapseOf(context),
+    dockSlotHeight: glassDockSlotHeight,
+  );
+
+  /// 求悬浮胶囊当前的槽位几何（同排 / 堆叠同一表达式，见 glass_wide_row.dart）。
+  ///
+  /// [mq] 必须是宿主自身的 MediaQuery。底部净空取 [glassSystemBottomInset]
+  ///（`viewPadding.bottom`，系统 inset 本体）：`padding.bottom` 会被两件事改写，
+  /// 都不是「系统净空」——宿主预留 `+76`（`5aa29aa4` 的双抬升坑），以及
+  /// `Scaffold(bottomNavigationBar:)` 在底栏在场时把 body 的 padding 整段移除。
+  /// 后者正是 2026-11-28「竖屏上划收起时胶囊跟随navbar下移、被导航栏压住、触底后
+  /// 瞬移到导航栏上方」的成因：旧写法在底栏在场时读到 0，槽位移除那一帧才突然
+  /// 变回真实净空，胶囊随之瞬移。只读 viewPadding 全程恒定。
+  ///
+  /// Dock 抬升量也在这里一并算好传进去：底距是「raise 与静止下限取大」，两段
+  /// 逻辑必须在同一个表达式里，否则二级路由（raise=0）会退回贴屏幕底边。
+  GlassCapsuleSlot _glassCapsuleSlot(BuildContext context, MediaQueryData mq) {
+    final double rawBottom = glassSystemBottomInset(mq);
+    // 停靠位折算系数（0 左 / 0.5 中 / 1 右），与 `_dockBase` 的三槽位同源。
+    final double dockBase = switch (kSecondaryPlayerDock.value) {
+      SecondaryPlayerDockSide.left => 0.0,
+      SecondaryPlayerDockSide.center => 0.5,
+      SecondaryPlayerDockSide.right => 1.0,
+    };
+    return resolveGlassCapsuleSlot(
+      screen: mq.size,
+      dockCount: dockCountForGlassRow(context),
+      safeBottom: rawBottom,
+      collapse: BottomChromeScope.chromeCollapseOf(context),
+      dockBase: dockBase,
+      maxTrackWidth: glassRowCapsuleWidthLimit(
+        padLayout: isPadLayout(context),
+      ),
+      dockRaise: _dockRaiseOf(context),
+      // 「系统移除动画」下跳过回弹：缓动仍在（那是既有 chromeSinkEasing），
+      // 只是不再加超出量。竖屏因 rowGeo 不 active 本就走不到这里。
+      bounce: !MediaQuery.disableAnimationsOf(context),
+      // 方向决定回弹包络取 `t` 还是 `1 − t`：过冲必须发生在行程**末端**
+      // （去程 = 接近堆叠端、返程 = 接近同排端），否则返程会在刚离开二级页
+      // 时就弹一下（2026-11-28 用户反馈）。
+      ascending: BottomChromeScope.collapseAscendingOf(context),
+    );
+  }
+
+  /// 宽屏同排几何里的 Dock 项数：实现在 `glass_wide_row.dart` 的
+  /// [dockCountForGlassRow]（宿主 State 与胶囊 State 共用同一份读数）。
 }
 
 /// 标记「上层已有一个正在承载悬浮条的 [SecondaryMiniPlayerHost]」的作用域。
@@ -401,6 +544,11 @@ class PrimaryPagePersistentBar extends StatelessWidget {
       listenable: Listenable.merge([
         kSecondaryPlayerEnabled,
         kSecondaryPlayerOnPrimaryPages,
+        // 液态玻璃开关切换时也要重建宿主：胶囊表面在玻璃/不透明底之间换型，
+        // 若只订阅上面两个开关，玻璃开关单独翻转的那次不会刷新表面。
+        kLiquidGlassEnabled,
+        // 自定义档拖动参数即时生效；标准 / 极致档下该值被 glassPillStyleOf 忽略。
+        kGlassStyleOverrides,
       ]),
       builder: (context, child) {
         // 总开关关闭：全部页面（含二级）统一由 `_MainLayout` 最外层那一条常驻条
@@ -1137,17 +1285,34 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
       child: SafeArea(
         top: false,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+          // 宽屏同排（玻璃 + 宽 > 高）：横向位置与底距已由宿主的槽位
+          // （[resolveGlassCapsuleSlot]）精确给出，卡片这一层必须**不再**
+          // 叠内缩，否则胶囊会比槽位窄 32dp、底边再抬 12dp，和 Dock 对不齐。
+          // 竖屏 / 非玻璃保持原 padding，逐值不变。
+          padding: glassWideRowActive(MediaQuery.sizeOf(context))
+              ? EdgeInsets.zero
+              : const EdgeInsets.fromLTRB(16, 0, 16, 12),
           child: LayoutBuilder(
             builder: (context, constraints) {
               // Pad（最短边 ≥600dp，`isPadLayout` 口径把横屏手机排除在外）：
               // 悬浮条不再横贯全屏 —— 轨道限宽到 [kSecondaryPlayerPadMaxWidth]
               // 并右下停靠。形变全程只在轨道内发生，收起/展开时封面不会横扫整屏。
               // 手机（含横屏）走原路径：轨道 = 可用宽度、底部居中，零变化。
+              // 玻璃宽屏同排：槽位已把胶囊宽/左缘/底距全部定死，轨道就是
+              // constraints.maxWidth，靠左对齐（圆盘也贴槽位左缘，见
+              // glass_wide_row.dart 的 `discLeftInSlot`）。
+              final bool rowMode = glassWideRowActive(
+                MediaQuery.sizeOf(context),
+              );
               final bool pad = isPadLayout(context);
-              final double trackW = pad
-                  ? math.min(constraints.maxWidth, kSecondaryPlayerPadMaxWidth)
-                  : constraints.maxWidth;
+              final double trackW = rowMode
+                  ? constraints.maxWidth
+                  : (pad
+                        ? math.min(
+                            constraints.maxWidth,
+                            kSecondaryPlayerPadMaxWidth,
+                          )
+                        : constraints.maxWidth);
               // 停靠位驱动对齐：默认（启动装载后）手机=center、Pad=right；
               // 拖拽吸附后切换。展开态胶囊与折叠态圆盘共用同一停靠侧，
               // 形变过程中盒子始终朝停靠侧收拢，视觉连续。
@@ -1169,7 +1334,9 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
                       trackW,
                       coverCore: coverCore,
                       row: row,
-                      alignment: _dockAlignment(dock),
+                      alignment: rowMode
+                          ? Alignment.bottomLeft
+                          : _dockAlignment(dock),
                       trackW: trackW,
                       useBackgroundImage: useBackgroundImage,
                       expansion: playerExpansion.value,
@@ -1212,7 +1379,14 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
   ///
   /// 拾起反馈与拖动共用同一判据：展开态胶囊本来就不能拖，就不该给出「可拖拽」的
   /// 浮起提示，否则浮起在说谎。
-  bool get _discDraggable => _morph.value >= 0.5;
+  ///
+  /// **宽屏同排下恒不可拖**：圆盘槽位宽度正好是 64（同排的胶囊宽 ≥ 200，但收起
+  /// 后圆盘在槽位里贴左缘、槽位内没有横向余量），拖起来只会立刻吸附回原位，不如
+  /// 直接不给「可拖拽」的浮起提示。停靠位（左/中/右）在同排下也不生效，退出宽屏
+  /// 后按持久化值照旧生效。
+  bool get _discDraggable =>
+      _morph.value >= 0.5 &&
+      !glassWideRowActive(MediaQuery.sizeOf(context));
 
   /// 拾起：浮起（= 进入可拖拽态）+ 震动。两个入口都走这里——直接拖动圆盘、
   /// 以及原地长按 —— 这样「浮起」始终等价于「现在能拖」，不再各说各话。
@@ -1404,6 +1578,75 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
     final chromeBackground = chrome >= 1.0
         ? background
         : background.withValues(alpha: background.a * chrome);
+    // 液态玻璃表面：支持玻璃的平台（Android / Windows）且总开关打开时替换胶囊表面。
+    // 玻璃分支不再铺 `chromeBackground` 不透明底（由玻璃自己画半透明折射面），
+    // 关闭时下面的 Material 分支与此前逐像素一致。
+    final bool glassSurface =
+        kLiquidGlassSupported && kLiquidGlassEnabled.value;
+    // 两分支共用的内容层：只造一次实例，玻璃/不透明底切换时内容不变。
+    final Widget pillBody = SizedBox(
+      width: w,
+      height: _disc,
+      child: Stack(
+        children: [
+          // 文字信息 + 播放控制：随宽度收缩淡出，用 OverflowBox 保持
+          // 全宽布局，收缩过程只裁剪不重排，避免文字挤压跳动。
+          // 展开交接时另乘 chrome（与底色同一条曲线）。
+          if (textOpacity > 0.01)
+            Positioned.fill(
+              child: IgnorePointer(
+                ignoring: t > 0.4,
+                child: Opacity(
+                  opacity: textOpacity * chrome,
+                  child: OverflowBox(
+                    minWidth: 0,
+                    maxWidth: fullW,
+                    alignment: Alignment.centerLeft,
+                    child: SizedBox(width: fullW, child: row),
+                  ),
+                ),
+              ),
+            ),
+          // 贯穿两态的封面：随左半圆平移到圆盘中心（left 恒 0，见上）。
+          // 展开交接时**不整体淡出**，只在飞行层接管时二进制让位
+          // （判据与常驻条封面、播放页 PlayerCoverSlot 同源）。
+          Positioned(
+            left: 0,
+            top: 0,
+            width: _disc,
+            height: _disc,
+            child: Opacity(
+              key: const ValueKey('secondary-player-cover-handoff'),
+              opacity: coverOpacity,
+              child: _cover(t, coverCore),
+            ),
+          ),
+          // 进度指示：沿胶囊内缘包边一圈（展开态 = 跑道形，收起态 = 正圆，
+          // 同一条轮廓连续变形）。描边落在封面与背景之间的 3dp bezel 上，
+          // 既不压封面也不被圆角裁掉。
+          // 属胶囊装饰性 chrome：随底色一起交接淡出（否则底色已透明、包边
+          // 还留一圈线在屏底）。
+          if (_progressPaintOn)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: Opacity(
+                  opacity: chrome,
+                  child: CustomPaint(
+                    key: const ValueKey('secondary-player-progress'),
+                    painter: _SecondaryProgressPainter(
+                      progress: _progress,
+                      // 轨道压到 0.16：整圈闭合时它必须读作"待走的轨"，
+                      // 再重就把胶囊读成"描边卡片"了（渲染对比后定值）。
+                      trackColor: cs.onSurfaceVariant.withValues(alpha: 0.16),
+                      activeColor: cs.primary,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
     // —— 贯穿两态的封面（唯一贯穿两态的元素）——
     // 封面容器恒为 _disc(64)×_disc，封面圆按 [_kCoverDecode] 的实际尺寸画在容器
     // **正中**（见 [_cover]），故容器中心即封面圆心；容器左缘钉死在 0，于是封面圆
@@ -1492,84 +1735,55 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
               // 悬浮胶囊**从不写**全局锚点（只有常驻条写），不传场景的话
               // panelGeometryFor 只能读到常驻条留下的陈旧矩形或合成兜底，
               // 面板起点就会与用户点的这个控件对不上。
+              //
+              // 滚动收起 navbar 只改底栏收起进度、不改视口高度，胶囊几何随之
+              // 变化后 _syncAnchorToViewport（门控是视口高度差）不会重测，
+              // 封面/文字起点（由探针 paint 写入）也停在旧位置。点击路径不
+              // 像上拉那样有 publishPlayerDragOrigin 顺带刷新，故这里主动
+              // 重测一次：先刷封面/文字起点，再登锚点，最后采集场景快照
+              // ——三者同取当前结算布局，起点才贴合用户点的这个胶囊。
+              // 必须拖过一次才恢复的 bug 即由此而来（拖拽路径会顺带刷新）。
+              PlayerCoverMorphBus.instance.remeasureMiniSources();
+              _publishAnchorRect();
               openFullPlayer(context, scene: _captureMorphScene());
             }
           },
-          child: Material(
-            key: _pillKey,
-            elevation: 0,
-            // 底色与常驻条同源取色（复用 resolveMiniPlayerBackground），两形态切换零色差；
-            // 壁纸档 0.2 是 2026-10-10 确认的决定，辨识度由胶囊既有投影（下方 shadow）承担。
-            // 展开交接时 alpha 按 [chrome] 缩放（见上方 chromeBackground）。
-            color: chromeBackground,
-            borderRadius: BorderRadius.circular(radius),
-            clipBehavior: Clip.antiAlias,
-            child: SizedBox(
-              width: w,
-              height: _disc,
-              child: Stack(
-                children: [
-                // 文字信息 + 播放控制：随宽度收缩淡出，用 OverflowBox 保持
-                // 全宽布局，收缩过程只裁剪不重排，避免文字挤压跳动。
-                // 展开交接时另乘 chrome（与底色同一条曲线）。
-                if (textOpacity > 0.01)
-                  Positioned.fill(
-                    child: IgnorePointer(
-                      ignoring: t > 0.4,
-                      child: Opacity(
-                        opacity: textOpacity * chrome,
-                        child: OverflowBox(
-                          minWidth: 0,
-                          maxWidth: fullW,
-                          alignment: Alignment.centerLeft,
-                          child: SizedBox(width: fullW, child: row),
+          // 玻璃开启：表面交给 prism 玻璃（胶囊形），`_pillKey` 仍挂最外层，
+          // `panelGeometryFor` 量到的矩形与 Material 分支等价（同为 w×_disc）。
+          // 玻璃面板自身不裁剪内容（RenderProxyBox），这里用 ClipRRect 保圆角。
+          child: glassSurface
+              // 展开交接：玻璃面必须与不透明底走同一条 chrome 淡出曲线，
+              // 否则打开播放页后胶囊玻璃仍挂在半空（文字/底色已淡出）。
+              // 用 prism 的 [LiquidGlassFade] 而非普通 Opacity：玻璃面板需要
+              // 以图层方式淡出，普通透明度会破坏它的背景采样。
+              ? prism.LiquidGlassFade(
+                  opacity: AlwaysStoppedAnimation<double>(chrome),
+                  child: KeyedSubtree(
+                    key: _pillKey,
+                    child: prismThemed(
+                      context,
+                      prism.LiquidGlass(
+                        style: glassPillStyleOf(context),
+                        borderRadius: BorderRadius.circular(radius),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(radius),
+                          child: pillBody,
                         ),
                       ),
                     ),
                   ),
-                // 贯穿两态的封面：随左半圆平移到圆盘中心（left 恒 0，见上）。
-                // 展开交接时**不整体淡出**，只在飞行层接管时二进制让位
-                // （判据与常驻条封面、播放页 PlayerCoverSlot 同源）。
-                Positioned(
-                  left: 0,
-                  top: 0,
-                  width: _disc,
-                  height: _disc,
-                  child: Opacity(
-                    key: const ValueKey('secondary-player-cover-handoff'),
-                    opacity: coverOpacity,
-                    child: _cover(t, coverCore),
-                  ),
+                )
+              : Material(
+                  key: _pillKey,
+                  elevation: 0,
+                  // 底色与常驻条同源取色（复用 resolveMiniPlayerBackground），两形态切换零色差；
+                  // 壁纸档 0.2 是 2026-10-10 确认的决定，辨识度由胶囊既有投影（下方 shadow）承担。
+                  // 展开交接时 alpha 按 [chrome] 缩放（见上方 chromeBackground）。
+                  color: chromeBackground,
+                  borderRadius: BorderRadius.circular(radius),
+                  clipBehavior: Clip.antiAlias,
+                  child: pillBody,
                 ),
-                // 进度指示：沿胶囊内缘包边一圈（展开态 = 跑道形，收起态 = 正圆，
-                // 同一条轮廓连续变形）。描边落在封面与背景之间的 3dp bezel 上，
-                // 既不压封面也不被圆角裁掉。
-                // 属胶囊装饰性 chrome：随底色一起交接淡出（否则底色已透明、包边
-                // 还留一圈线在屏底）。
-                if (_progressPaintOn)
-                  Positioned.fill(
-                    child: IgnorePointer(
-                      child: Opacity(
-                        opacity: chrome,
-                        child: CustomPaint(
-                          key: const ValueKey('secondary-player-progress'),
-                          painter: _SecondaryProgressPainter(
-                            progress: _progress,
-                            // 轨道压到 0.16：整圈闭合时它必须读作"待走的轨"，
-                            // 再重就把胶囊读成"描边卡片"了（渲染对比后定值）。
-                            trackColor: cs.onSurfaceVariant.withValues(
-                              alpha: 0.16,
-                            ),
-                            activeColor: cs.primary,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
         ),
         ),
       ),
@@ -1635,6 +1849,10 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
               miniLineAlign: Alignment.center,
             ),
           ),
+          // 桌面歌词按钮（全平台）：与常驻条共用 [PlayerBarLyricButton]，
+          // 点击走 toggleDesktopLyricFromBar（同步通知栏状态）。悬浮胶囊此前
+          // 被排除（「常驻条有、胶囊无」），现按需求补齐，且不设平台门控。
+          const PlayerBarLyricButton(opacity: 1.0, widthFactor: 1.0),
           // 播放控制与常驻条、交叉过渡浮层共用 [PlayerBarTransport]。
           PlayerBarTransport(player: player),
         ],
@@ -1700,16 +1918,28 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
     // 与浮层端点同口径：横屏 rail 布局让出 rail+分隔线的左缘保留宽、Pad 布局
     // 限宽到 discTrackMaxWidth、停靠位取全局值（正常路径走上方实测 box，此处
     // 只兜底 box 未布局 / 测试裸挂场景）。
+    // 宽屏同排同样走这一份解析式：Dock 仍在场（collapse < 1）时胶囊落在同排
+    // 槽位，Dock 已让位则回落到堆叠口径 —— 与宿主 `Positioned` 的取值同源。
+    final double collapse = BottomChromeScope.chromeCollapseOf(context);
+    final double widthLimit = glassRowCapsuleWidthLimit(
+      padLayout: isPadLayout(context),
+    );
     return resolveCapsuleBodyRect(
       screenSize: mq.size,
       safeBottom: mq.viewPadding.bottom,
+      navVisibleAtSettle: collapse < 1.0,
+      collapse: 0.0,
       leadingReserve: usesNavigationRail(mq.size.width)
           ? navigationRailReservedWidth
           : 0.0,
-      maxTrackWidth: isPadLayout(context)
-          ? BottomChromeDimens.discTrackMaxWidth
-          : 0.0,
+      maxTrackWidth: widthLimit,
       dockSide: kSecondaryPlayerDock.value,
+      wideRow: glassRowFor(
+        screen: mq.size,
+        dockCount: dockCountForGlassRow(context),
+        safeBottom: mq.viewPadding.bottom,
+        maxCapsuleWidth: widthLimit,
+      ),
     );
   }
 

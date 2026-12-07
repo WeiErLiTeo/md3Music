@@ -314,6 +314,52 @@ void main() {
     expect(collapse, 0.0, reason: 'rail 布局无底部导航栏，滚动不参与');
   });
 
+  testWidgets('横屏**底部底栏**（窄横屏，非 rail）同样不参与滚动跟手',
+      (WidgetTester tester) async {
+    // 500×400：宽 < 600 → 走 compact 分支（底部 NavigationBar），但方向是横屏。
+    // 用户实测反馈（2026-11-27）：开关打开时横屏上滑也必须让底栏常驻 ——
+    // 滚动收起是「竖屏内容优先」的产物，横屏照做只会让底栏无故消失。
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(500, 400);
+    addTearDown(tester.view.reset);
+
+    double collapse = -1;
+    await tester.pumpWidget(
+      host(enabled: true, onCollapse: (double v) => collapse = v),
+    );
+    await tester.pumpAndSettle();
+    expect(collapse, 0.0);
+    expect(find.byType(NavigationBar), findsOneWidget, reason: '横屏窄屏仍是底部底栏');
+
+    await tester.drag(find.byKey(const Key('list')), const Offset(0, -300));
+    await tester.pumpAndSettle();
+    expect(collapse, 0.0, reason: '横屏下滚动不得推动底栏（开关只管竖屏）');
+    expect(find.byType(NavigationBar), findsOneWidget, reason: '底栏必须始终在场');
+  });
+
+  testWidgets('横屏转竖屏：滚动跟手随即恢复', (WidgetTester tester) async {
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(500, 400);
+    addTearDown(tester.view.reset);
+
+    double collapse = -1;
+    await tester.pumpWidget(
+      host(enabled: true, onCollapse: (double v) => collapse = v),
+    );
+    await tester.pumpAndSettle();
+    await tester.drag(find.byKey(const Key('list')), const Offset(0, -300));
+    await tester.pumpAndSettle();
+    expect(collapse, 0.0, reason: '横屏不参与');
+
+    // 转竖屏（宽 < 高）：跟手重新生效。
+    tester.view.physicalSize = const Size(400, 800);
+    await tester.pumpAndSettle();
+    collapse = 0.0;
+    await tester.drag(find.byKey(const Key('list')), const Offset(0, -32));
+    await tester.pumpAndSettle();
+    expect(collapse, greaterThan(0.0), reason: '竖屏下滚动必须重新推动底栏');
+  });
+
   testWidgets('底栏缓存不吞更新：切 tab 后选中态与高度档位照常生效',
       (WidgetTester tester) async {
     setPhoneViewport(tester);

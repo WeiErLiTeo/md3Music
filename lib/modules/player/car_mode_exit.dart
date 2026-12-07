@@ -3,11 +3,12 @@
 // 抽成顶层函数是因为 MD（FullPlayer）与 AM（AmStyleFullPlayer）是两份独立 State，
 // 都要提供同一个退出入口；文案与确认流程共用一份，避免两处各写一遍后逐渐分叉。
 
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/utils/app_haptics.dart';
 import '../../providers/car_mode_provider.dart';
+import '../../widgets/glass/glass_dialog.dart';
 
 /// 弹出「退出车机模式」二次确认框；用户确认则关闭车机模式并返回 `true`，
 /// 取消（或点外部关闭）返回 `false`。
@@ -20,23 +21,11 @@ Future<bool> confirmExitCarMode(BuildContext context) async {
   // （use_build_context_synchronously）。
   final carMode = context.read<CarModeProvider>();
 
-  final confirmed = await showDialog<bool>(
+  final confirmed = await showGlassConfirmDialog(
     context: context,
-    useRootNavigator: true,
-    builder: (dialogContext) => AlertDialog(
-      title: const Text('退出车机模式'),
-      content: const Text('退出后播放器面板不再常驻显示，可随时在「设置 → 车机模式」重新开启。'),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(dialogContext).pop(false),
-          child: const Text('取消'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.of(dialogContext).pop(true),
-          child: const Text('退出'),
-        ),
-      ],
-    ),
+    title: '退出车机模式',
+    content: '退出后播放器面板不再常驻显示，可随时在「设置 → 车机模式」重新开启。',
+    confirmText: '退出',
   );
   if (confirmed != true) return false;
 

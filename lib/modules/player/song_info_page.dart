@@ -23,6 +23,7 @@ import '../sheet/song_sheet_sheet.dart';
 import 'comments_view.dart';
 import 'song_accompany_sheet.dart';
 import 'song_ranking_sheet.dart';
+import '../../widgets/scroll_aware_app_bar.dart';
 
 /// 歌曲信息页：展示当前播放歌曲的音频格式（采样频率/位深/码率/声道）与
 /// USB 独占输出开关（与设置页共用同一 [UsbExclusiveSection]，信息保持一致）。
@@ -204,7 +205,7 @@ class _SongInfoPageState extends State<SongInfoPage> {
     }
 
     return Scaffold(
-      appBar: AppBar(title: const Text('歌曲信息')),
+      appBar: AppBar(leading: glassBackLeading(context), title: const Text('歌曲信息')),
       body: ListView(
         children: [
           _buildSongHeader(song, colorScheme, textTheme),

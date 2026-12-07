@@ -9,6 +9,8 @@ import 'package:m3e_core/m3e_core.dart';
 import '../../core/services/equalizer_service.dart';
 import '../../core/utils/app_haptics.dart';
 import '../../core/utils/app_toast.dart';
+import '../../widgets/glass/glass_controls.dart';
+import '../../widgets/scroll_aware_app_bar.dart';
 
 /// 均衡器设置页：Material Design 3 风格，包含频率响应曲线、预设芯片、垂直频段滑块。
 ///
@@ -44,6 +46,7 @@ class _EqualizerSettingsPageState extends State<EqualizerSettingsPage> {
     return Scaffold(
       backgroundColor: colorScheme.surface,
       appBar: AppBar(
+        leading: glassBackLeading(context),
         title: const Text('均衡器'),
         centerTitle: true,
         actions: [
@@ -52,7 +55,7 @@ class _EqualizerSettingsPageState extends State<EqualizerSettingsPage> {
             builder: (context, _) {
               final hasNonZero =
                   _eq.bandLevels.any((l) => l != 0) && _eq.enabled;
-              return IconButton(
+              return AppIconButton(
                 icon: const Icon(Icons.restart_alt),
                 tooltip: '重置',
                 onPressed: hasNonZero
@@ -271,7 +274,7 @@ class _EqualizerSettingsPageState extends State<EqualizerSettingsPage> {
             ),
           ),
           // Switch 开关
-          Switch(
+          AppSwitch(
             value: _eq.enabled,
             onChanged: (value) {
               AppHaptics.tick(HapticCategory.transport);

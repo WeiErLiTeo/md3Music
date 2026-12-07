@@ -3,6 +3,7 @@ import '../../core/layout/page_layout.dart';
 import '../../core/utils/app_text_context_menu.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import '../../widgets/scroll_aware_app_bar.dart';
 
 /// 展示本应用自身许可证（GNU AGPL-3.0）全文。
 ///
@@ -40,7 +41,7 @@ class _LicenseViewPageState extends State<LicenseViewPage> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Scaffold(
-      appBar: AppBar(title: const Text('本应用许可证')),
+      appBar: AppBar(leading: glassBackLeading(context), title: const Text('本应用许可证')),
       body: ContentWidth(
         maxWidth: AppLayout.readableMaxWidth,
         child: _error != null

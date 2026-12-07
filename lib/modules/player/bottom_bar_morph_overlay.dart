@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/build_flags.dart';
 import '../../core/layout/bottom_chrome_dimens.dart';
+import '../../core/layout/glass_wide_row.dart';
 import '../../core/layout/responsive_layout.dart';
 import '../../core/services/desktop_lyric_service.dart';
 import '../../core/services/media_notification_service.dart';
@@ -16,6 +17,7 @@ import '../../core/utils/app_haptics.dart';
 import '../../data/models/song.dart';
 import '../../providers/favorites_provider.dart';
 import '../../providers/player_provider.dart';
+import '../../providers/tab_config_provider.dart';
 import '../../providers/theme_provider.dart';
 import '../../widgets/smart_artwork_image.dart';
 import 'player_bar_progress_painter.dart';
@@ -50,7 +52,8 @@ const double kMorphResidentTextLeft =
     kMorphResidentSideInset + kMorphResidentCoverSize + 8.0;
 const double kMorphResidentRowRight = 4.0;
 
-const double kMorphCapsuleSideInset = 16.0;
+/// 胶囊宿主的左右内缩。别名到 core 的唯一定义（宽屏同排布局也读它）。
+const double kMorphCapsuleSideInset = BottomChromeDimens.capsuleSideInset;
 /// 圆盘端（collapse=1）的条宽 = [BottomChromeDimens.discDiameter]（64），由
 /// `resolveCapsuleBodyRect` 按收缩进度插值，不再单列常量。
 /// 圆盘端**可见封面**边长 = 56（`secondary_mini_player.dart` 收起态 `coverVisible`
@@ -253,6 +256,12 @@ double resolveNavBarHeightForLabelBehavior(
 /// **为什么必须解析而不是取登记值**：登记的是宿主外框（left=0、全屏宽），比
 /// 可见本体宽 32 / 横偏 16；且转场中的登记带着路由平移量（会诊 D2/D4：
 /// 实测交棒左缘 −81.9px / 右缘 −114px，换成解析几何后降到 2.1px）。
+/// **宽屏同排**（[wideRow] 非空且 `active`）：胶囊与底部 Dock 并排一行
+/// （胶囊在左、Dock 在右、整体居中），几何由 `glass_wide_row.dart` 的
+/// [resolveGlassWideRowGeometry] 一次算出，与壳层 Dock、胶囊真身三方共用。
+/// 只在**结算态 Dock 仍在场**（[navVisibleAtSettle]）时生效 —— Dock 已让位的
+/// 结算态（二级页默认收起底栏）仍按既有堆叠口径贴屏底，交棒两端各自守恒。
+/// 该形态下 [leadingReserve]（横屏 rail 让位）恒 0：玻璃已禁用横屏 rail。
 Rect resolveCapsuleBodyRect({
   required Size screenSize,
   required double safeBottom,
@@ -262,8 +271,27 @@ Rect resolveCapsuleBodyRect({
   SecondaryPlayerDockSide dockSide = SecondaryPlayerDockSide.center,
   double leadingReserve = 0.0,
   double maxTrackWidth = 0.0,
+  GlassWideRowGeometry? wideRow,
 }) {
   final double collapsed = collapse.clamp(0.0, 1.0);
+  // —— 宽屏同排端点 ——
+  if (wideRow != null && wideRow.active && navVisibleAtSettle) {
+    final double width = lerpDouble(
+      wideRow.capsuleWidth,
+      BottomChromeDimens.discDiameter,
+      collapsed,
+    )!;
+    // 圆盘在同排槽位内贴左缘（真身 `_dockBase` 在同排下不生效）。
+    return Rect.fromLTWH(
+      wideRow.clusterLeft,
+      (screenSize.height -
+              wideRow.bottomMargin -
+              BottomChromeDimens.discDiameter)
+          .clamp(0.0, screenSize.height),
+      width,
+      BottomChromeDimens.discDiameter,
+    );
+  }
   // 胶囊真身所在的内容区：横屏 rail 布局时从 rail+分隔线右缘起，竖屏即全屏。
   final double areaLeft = leadingReserve.clamp(0.0, screenSize.width);
   final double areaWidth =
@@ -297,9 +325,15 @@ Rect resolveCapsuleBodyRect({
     SecondaryPlayerDockSide.right => maxDx,
   };
   final double bottomReserve = safeBottom + (navVisibleAtSettle ? navBarHeight : 0.0);
+  // 底距下限与真身同源：Dock 不在场时真身**容器**落在 `safeBottom`，可见本体再
+  // 由卡片内边距抬高 `kGlassCapsuleRestGap`（见 `resolveGlassCapsuleSlot`）。
+  // 本函数算的是**可见本体**矩形，故这里要显式加上那 12dp。
   return Rect.fromLTWH(
     (trackLeft + dockDx).clamp(0.0, screenSize.width),
-    (screenSize.height - bottomReserve - 12.0 - BottomChromeDimens.discDiameter)
+    (screenSize.height -
+            bottomReserve -
+            kGlassCapsuleRestGap -
+            BottomChromeDimens.discDiameter)
         .clamp(0.0, screenSize.height),
     width,
     BottomChromeDimens.discDiameter,
@@ -735,10 +769,11 @@ class PlayerBarTransport extends StatelessWidget {
   }
 }
 
-/// 底栏「桌面歌词」按钮（常驻条有、胶囊无），常驻条与浮层共用。
+/// 底栏「桌面歌词」按钮，常驻条、悬浮胶囊与交叉过渡浮层共用。
 ///
-/// [opacity]/[widthFactor] 供交叉过渡浮层把它**淡出并收掉宽度**（胶囊端没有这个
-/// 按钮）。常驻条侧两个参数保持 1.0，逐像素与改动前一致。
+/// [opacity]/[widthFactor] 供交叉过渡浮层在常驻条→胶囊形变途中把它淡出并收掉宽度
+/// （浮层交棒给胶囊真身，胶囊行内已有独立的本按钮，避免叠画）。常驻条与胶囊真身
+/// 侧两个参数保持 1.0，逐像素与改动前一致。
 class PlayerBarLyricButton extends StatelessWidget {
   const PlayerBarLyricButton({
     super.key,
@@ -1064,6 +1099,24 @@ class _MorphBarLayerState extends State<_MorphBarLayer> {
     // 「点击瞬间即全宽」跳变的根源，已由逐帧跟随取代；rail 静止在场时本值恒等于
     // 旧快照（一级页交棒），行为不变。Pad 布局轨道限宽到 discTrackMaxWidth
     // （与真身 trackW 同式）。
+    // 宽屏同排几何（玻璃 + 宽 > 高）：与壳层 Dock、胶囊真身共用同一份解算，
+    // 交棒时胶囊从同排槽位长成常驻条 / 反向落回，端点必须逐值对齐。
+    // Dock 项数取当前可见 tab 数（决定 Dock 的自然宽）；一次性读数即可 ——
+    // 本层本就逐帧重建，tab 配置变化后下一次重建自然取到新值。
+    final int dockCount =
+        Provider.of<TabConfigProvider?>(context, listen: false)
+                ?.visibleTabs
+                .length ??
+            kDockFullWidthCount;
+    final double widthLimit = glassRowCapsuleWidthLimit(
+      padLayout: isPadLayout(context),
+    );
+    final GlassWideRowGeometry wideRow = glassRowFor(
+      screen: screenSize,
+      dockCount: dockCount,
+      safeBottom: safeBottom,
+      maxCapsuleWidth: widthLimit,
+    );
     final capsuleRect = resolveCapsuleBodyRect(
       screenSize: screenSize,
       safeBottom: safeBottom,
@@ -1072,9 +1125,8 @@ class _MorphBarLayerState extends State<_MorphBarLayer> {
       collapse: collapse,
       dockSide: dockSide,
       leadingReserve: _currentLeadingInset(context),
-      maxTrackWidth: isPadLayout(context)
-          ? BottomChromeDimens.discTrackMaxWidth
-          : 0.0,
+      maxTrackWidth: widthLimit,
+      wideRow: wideRow,
     );
 
     final layout = resolveMorphBarLayout(

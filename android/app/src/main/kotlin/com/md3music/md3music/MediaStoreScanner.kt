@@ -243,44 +243,137 @@ object MediaStoreScanner {
         // 2) 兜底：拷贝到 App 私有目录
         return try {
             val cacheDir = File(activity.filesDir, "local_music_cache").apply { mkdirs() }
-            val ext = guessExt(activity, contentUri)
+            val (displayName, expectedSize) = queryNameAndSize(activity, contentUri)
+            val ext = guessExt(activity, contentUri, displayName)
             // 用 URI 字符串的稳定 hash 作为缓存文件名，避免重复拷贝
             val cacheName = "${contentUriStr.hashCode()}.$ext"
             val cacheFile = File(cacheDir, cacheName)
-            if (cacheFile.exists() && cacheFile.length() > 0) {
+            // 命中缓存时必须识别「比源文件更小」的截断文件：旧实现只判 length>0，
+            // 拷贝被中断（进程被杀/空间不足）留下的截断文件会被永久复用 ——
+            // m4a 的 moov box 常在文件尾部，截断即无法解析，表现为「这首歌永远打不开」。
+            if (isCacheUsable(cacheFile, expectedSize)) {
                 return cacheFile.absolutePath
             }
-            activity.contentResolver.openInputStream(contentUri).use { input ->
-                if (input == null) return null
-                cacheFile.outputStream().use { output ->
-                    input.copyTo(output)
+            // 先写临时文件再原子改名：任何中途失败都不会留下「非空但残缺」的正式缓存。
+            val tempFile = File(cacheDir, "$cacheName.part")
+            try {
+                activity.contentResolver.openInputStream(contentUri).use { input ->
+                    if (input == null) return null
+                    tempFile.outputStream().use { output ->
+                        input.copyTo(output)
+                    }
                 }
-            }
-            if (cacheFile.exists() && cacheFile.length() > 0) {
+                // 刚拷完的临时文件只校验非空：copyTo 未抛异常即代表读到了流尾，
+                // 此时再用 MediaStore 的 SIZE 判等，遇到 SIZE 偏高反而会误删完整文件。
+                if (!tempFile.exists() || tempFile.length() <= 0) {
+                    tempFile.delete()
+                    return null
+                }
+                // 拷贝完成后再改名。顺序上的关键点：不先删旧缓存 ——
+                // 万一 rename 失败，旧文件（可能仍可用）不会被一并毁掉；
+                // renameTo 在 POSIX 上本来就覆盖目标，Android 私有目录同一文件系统内即为原子操作。
+                if (!tempFile.renameTo(cacheFile)) {
+                    tempFile.delete()
+                    // 改名失败但旧缓存可用时，退回旧缓存（比让整首歌失败更好）
+                    return if (isCacheUsable(cacheFile, expectedSize)) cacheFile.absolutePath else null
+                }
                 cacheFile.absolutePath
-            } else {
-                null
+            } catch (t: Exception) {
+                tempFile.delete()
+                throw t
             }
         } catch (_: Exception) {
             null
         }
     }
 
+    /// 判断缓存文件是否可用。
+    ///
+    /// [expectedSize] 只用来识别「比源文件更小」的截断缓存（旧版本会留下这种文件）。
+    /// **不能用等值判定**：MediaStore 的 SIZE 在部分设备上过时或不准，等值校验会把
+    /// 本来能播的缓存判成损坏、每次播放都重拷整首；缓存反而更大时也说明 SIZE 不可信。
+    /// 真实拷贝的完整性由 `.part` + 原子改名保证（中断的拷贝永远不会成为正式缓存）。
+    private fun isCacheUsable(file: File, expectedSize: Long?): Boolean =
+        isCachedFileComplete(file.exists(), file.length(), expectedSize)
+
     /// 从 ContentResolver 推断文件扩展名（用于缓存文件名）。
-    private fun guessExt(activity: Activity, uri: Uri): String {
-        return try {
-            val mime = activity.contentResolver.getType(uri)
+    ///
+    /// **不能一律兜底 "mp3"**：部分设备对 m4a/flac 返回空 MIME 或
+    /// `application/octet-stream`，旧实现会把这类文件命名成 `<hash>.mp3`。
+    /// 字节流不变（Media3 靠嗅探选解复用器，仍能解码），但音质标签/编码显示
+    /// 与所有按扩展名判断的逻辑都会被误导（实测 m4a 被标成 MP3 音质）。
+    /// 因此 MIME 缺失或不认识时，回退到 [displayName] 的真实扩展名。
+    private fun guessExt(activity: Activity, uri: Uri, displayName: String?): String {
+        val mime = try {
+            activity.contentResolver.getType(uri)
+        } catch (_: Exception) {
+            null
+        }
+        return extensionFor(mime, displayName)
+    }
+
+    /// MIME + 文件名 → 缓存扩展名（纯函数，便于单测）。
+    ///
+    /// MIME 优先：它来自系统解码器注册表，比扩展名可信。MIME 缺失或不认识时
+    /// 才回退文件名，最后兜底 "mp3"（保持与旧行为一致的最后一级）。
+    internal fun extensionFor(mime: String?, displayName: String?): String {
+        if (mime != null) {
+            val m = mime.lowercase()
             when {
-                mime == null -> "mp3"
-                mime.contains("flac") -> "flac"
-                mime.contains("mp4") || mime.contains("m4a") || mime.contains("aac") -> "m4a"
-                mime.contains("ogg") || mime.contains("opus") -> "ogg"
-                mime.contains("wav") -> "wav"
-                else -> "mp3"
+                m.contains("flac") -> return "flac"
+                m.contains("mp4") || m.contains("m4a") || m.contains("aac") -> return "m4a"
+                m.contains("ogg") || m.contains("opus") -> return "ogg"
+                m.contains("wav") -> return "wav"
+                m.contains("mpeg") || m.contains("mp3") -> return "mp3"
+            }
+        }
+        val fromName = displayName?.substringAfterLast('.', "")?.lowercase()
+        if (!fromName.isNullOrBlank() && hasAudioExtension(displayName)) return fromName
+        return "mp3"
+    }
+
+    /// 缓存文件是否可用（纯函数，便于单测）。
+    ///
+    /// 只用「小于」判截断，不用等值：见 [isCacheUsable] 的说明。
+    internal fun isCachedFileComplete(
+        exists: Boolean,
+        actualLength: Long,
+        expectedSize: Long?,
+    ): Boolean {
+        if (!exists || actualLength <= 0) return false
+        if (expectedSize != null && expectedSize > 0 && actualLength < expectedSize) {
+            return false
+        }
+        return true
+    }
+
+    /// 一次查询取回 DISPLAY_NAME 与 SIZE：前者用于扩展名兜底，后者用于校验拷贝完整性。
+    /// 任一列不可用或查询失败时对应项为 null。
+    private fun queryNameAndSize(activity: Activity, uri: Uri): Pair<String?, Long?> {
+        var name: String? = null
+        var size: Long? = null
+        try {
+            activity.contentResolver.query(
+                uri,
+                arrayOf(MediaStore.Audio.Media.DISPLAY_NAME, MediaStore.Audio.Media.SIZE),
+                null,
+                null,
+                null
+            )?.use { c ->
+                if (c.moveToFirst()) {
+                    val nameIdx = c.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
+                    if (nameIdx >= 0 && !c.isNull(nameIdx)) name = c.getString(nameIdx)
+                    val sizeIdx = c.getColumnIndex(MediaStore.Audio.Media.SIZE)
+                    if (sizeIdx >= 0 && !c.isNull(sizeIdx)) {
+                        val value = c.getLong(sizeIdx)
+                        if (value > 0) size = value
+                    }
+                }
             }
         } catch (_: Exception) {
-            "mp3"
+            // 个别 provider 不支持这两列：都按「未知」处理，不阻塞播放
         }
+        return name to size
     }
 
     /// 判断 MIME type 和文件名是否为纯音频格式。

@@ -325,14 +325,17 @@ class KugouProvider extends ChangeNotifier {
         _searchResultsByType.containsKey(type);
   }
 
-  /// 获取缓存中的搜索结果（可能为 null）
+  /// 获取缓存中的搜索结果（可能为 null）。
+  ///
+  /// 取值顺序：当前关键词下「按类型」的活数据优先（loadMore 合并后的最新
+  /// 结果），关键词不匹配或该类型未搜过时才回落带 TTL 的快照缓存。
   KugouSearchResult? getCachedSearchResult(String keyword, String type) {
-    final key = '$keyword:$type';
-    final entry = _searchCache[key];
-    if (entry != null && !entry.isExpired) return entry.result;
     if (_lastSearchKeyword == keyword) {
       return _searchResultsByType[type];
     }
+    final key = '$keyword:$type';
+    final entry = _searchCache[key];
+    if (entry != null && !entry.isExpired) return entry.result;
     return null;
   }
 
@@ -1518,6 +1521,9 @@ class KugouProvider extends ChangeNotifier {
         notifyListeners();
         // 登录结果先交给页面，资料加载不阻塞扫码成功后的返回。
         unawaited(refreshUserInfo());
+        // 扫码登录成功后延时自动签到（与第三方登录同口径；见
+        // _schedulePostLoginSignIn 的说明）。
+        _schedulePostLoginSignIn();
       } else if (result.status == 4) {
         _error = '登录响应缺少凭证，请刷新二维码重试';
         notifyListeners();
@@ -1704,6 +1710,9 @@ class KugouProvider extends ChangeNotifier {
     _qrData = null;
     notifyListeners();
     await _fetchUserInfo();
+    // 登录成功后延时自动签到：用户「先开着 App、后来才登录」时全程不会签到，
+    // 没有畅听会员会导致听歌被拦。
+    _schedulePostLoginSignIn();
     debugPrint('✅ [Account] 第三方扫码登录成功: $userid');
     notifyListeners();
     return true;
@@ -2039,6 +2048,10 @@ class KugouProvider extends ChangeNotifier {
     final ok = await _apiClient.switchToUser(userid);
     if (!ok) return SwitchAccountResult.noCredentials;
 
+    // 切号后旧账号的待执行签到必须作废，否则会拿新账号的凭证给「上一个账号」
+    // 的定时任务签到（或直接给旧账号补签）。
+    _cancelPendingSignIn();
+
     _isLoggedIn = _apiClient.isLoggedIn;
 
     // 切换账号后清除旧账号的用户级内存缓存
@@ -2078,6 +2091,11 @@ class KugouProvider extends ChangeNotifier {
       await getVipDetail();
       await getGradeInfo();
       await _loadLocalSignedDays();
+      // 切换账号同样是「进入一个已登录账号」，必须补签到：此前这里只做了
+      // _cancelPendingSignIn（取消上一个账号的任务），却从未为**新账号**调度，
+      // 于是多账号用户在账号间切换时，切过去的那个号永远签不上到
+      // （2026-11-28 真机：12:22:25 切到 884062510 后几分钟仍无任何签到请求）。
+      _schedulePostLoginSignIn();
     }
 
     debugPrint('✅ [Account] 已切换到账号: $userid');
@@ -2092,6 +2110,8 @@ class KugouProvider extends ChangeNotifier {
     await _apiClient.removeAccount(userid);
 
     if (wasCurrent) {
+      // 删掉的正是当前账号：待执行的自动签到作废（详见 logout 同处说明）。
+      _cancelPendingSignIn();
       // 重置当前用户缓存
       _userInfo = null;
       _qrKey = null;
@@ -2123,6 +2143,9 @@ class KugouProvider extends ChangeNotifier {
   }
 
   Future<void> logout() async {
+    // 登出立即作废待执行的自动签到：延时 10s 内用户可能已经退出，
+    // 不取消就会拿残留凭证给已登出的账号签到。
+    _cancelPendingSignIn();
     // 多账号：退出当前账号；若还有其他账号则自动切换过去
     final uid = _apiClient.userid;
     if (uid == null) {
@@ -2174,6 +2197,50 @@ class KugouProvider extends ChangeNotifier {
         msg.toLowerCase().contains('already');
   }
 
+  /// 登录成功后延迟自动签到的定时器（可取消）。
+  Timer? _postLoginSignInTimer;
+
+  /// 登录成功后延时多少再自动签到。
+  ///
+  /// 不能在登录成功的同一帧里立刻签到：此时资料/凭证刚落地，紧接着还会有一串
+  /// 首屏请求（用户信息、歌单、签到日历），同时打签到接口容易撞上二次安全
+  /// 验证或触发接口风控。留 10s 让首屏稳定下来再补签到。
+  static const Duration kPostLoginSignInDelay = Duration(seconds: 10);
+
+  /// 必须调度「登录后自动签到」的全部收敛点（供回归测试锁定）。
+  ///
+  /// 登录入口有 5 条（App 扫码 / 手机验证码 / 多账号二次登录 / 微信 / QQ），
+  /// 但只有两个登录收敛点 `completeThirdPartyLogin` 与 `checkQrCode`；切号走
+  /// `switchAccount`。这三处任一漏掉调度，就会有整条路径签不上到——2026-11-28
+  /// 真机事故正是 `switchAccount` 只取消、不调度导致多账号切换后永远没签到。
+  static const List<String> kSignInSchedulingEntryPoints = <String>[
+    'completeThirdPartyLogin',
+    'checkQrCode',
+    'switchAccount',
+  ];
+
+  /// 登录成功后调度一次延时自动签到（重入安全：后一次会取消前一次）。
+  ///
+  /// 为什么需要它：此前自动签到**只**在 App 启动的 [autoConnect] 链路里调用。
+  /// 用户「先开着 App、后来才登录」时全程不会签到，于是没有畅听会员、听歌被拦。
+  /// 这里补上登录后的入口（issue #253 后续反馈）。
+  void _schedulePostLoginSignIn() {
+    _postLoginSignInTimer?.cancel();
+    _postLoginSignInTimer = Timer(kPostLoginSignInDelay, () {
+      _postLoginSignInTimer = null;
+      // 延时期间可能已登出/切号：只对「仍在登录态」执行，避免给已注销的账号签到。
+      if (!_isLoggedIn) return;
+      // 失败由方法内部吞掉，这里只兜底不抛（Timer 回调里的异常无人接管）。
+      unawaited(autoReceiveVipIfNeeded());
+    });
+  }
+
+  /// 取消尚未触发的登录后自动签到（登出/切号时调用，避免给旧账号签到）。
+  void _cancelPendingSignIn() {
+    _postLoginSignInTimer?.cancel();
+    _postLoginSignInTimer = null;
+  }
+
   /// 自动签到（含概念版双签到）。
   /// 登录后自动调用，若今天已签到则跳过。
   Future<void> autoReceiveVipIfNeeded() async {
@@ -2213,22 +2280,47 @@ class KugouProvider extends ChangeNotifier {
             (autoClaim['status'] == 1 || autoClaim['error_code'] == 0);
         // 131001 = 今日已领取，也视为成功
         final alreadyClaimed = autoClaim?['error_code'] == 131001;
-        if (!claimOk && !alreadyClaimed) return;
+        // 自动签到是**静默**链路，必须留痕：此前这条链路完全无日志，用户报
+        // 「没有自动签到」时只能靠猜（本次 issue 就是靠裸 502 反推出来的）。
+        debugPrint('[SIGN_IN][auto] claim: $autoClaim');
+        if (!claimOk && !alreadyClaimed) {
+          debugPrint('[SIGN_IN][auto] claim 失败，放弃本次自动签到');
+          return;
+        }
       } catch (_) {
         return;
       }
 
       // 2. 升级概念版VIP
+      //    这里**不能**只看 status/error_code：今日已升级过时后端返回
+      //    error_code=297002（"已经领取过升级vip奖励"），走的是 502 包装体，
+      //    它既不是 status=1 也不是 error_code=0。此前只白名单了
+      //    20030/131001，于是「已升级」被判成失败 —— 表现就是：签到请求确实
+      //    发出去了（日志可见两次 502），但 _markSignedToday 不执行、日历不打勾、
+      //    用户信息与会员记录也不刷新，用户体感「没有自动签到」。
+      //    与手动路径（_containsUpgradeDoneHint）保持同一口径。
       try {
         final upgrade = await _apiClient.upgradeDayVip();
-        if (upgrade != null &&
+        final upgradeCode = upgrade?['error_code'];
+        final upgradeMsg =
+            upgrade?['error_msg']?.toString() ??
+            upgrade?['msg']?.toString() ??
+            '';
+        final upgradeOk =
+            upgrade != null &&
             (upgrade['status'] == 1 ||
-                upgrade['error_code'] == 0 ||
-                upgrade['error_code'] == 20030 ||
-                upgrade['error_code'] == 131001)) {
-          _todayUpgradedToConcept = true;
-        }
+                upgradeCode == 0 ||
+                upgradeCode == 20030 ||
+                upgradeCode == 131001 ||
+                upgradeCode == 297002 ||
+                (upgradeMsg.isNotEmpty && _containsUpgradeDoneHint(upgradeMsg)));
+        if (upgradeOk) _todayUpgradedToConcept = true;
       } catch (_) {}
+
+      // 走到这里说明本次签到在业务上成立（含「今日已领取/已升级」），
+      // 下面三步是日历打勾与资料刷新的唯一入口 —— 此前 upgrade 判定漏掉
+      // 297002 时整段被跳过，用户看到的就是「签到日历没打勾」。
+      debugPrint('[SIGN_IN][auto] 判定成功，标记今日已签并刷新资料与打卡记录');
 
       await _markSignedToday();
 
@@ -2385,10 +2477,11 @@ class KugouProvider extends ChangeNotifier {
 
     // 某些后端实现：upgrade 接口会返回 "已升级过" / "今日已升级" 等，
     // 这种属于正常状态（之前已经成功升级），应视为本次签到仍成功。
-    // 这里通过 error_code 文案识别（20030 = 已升级过概念版）。
+    // 297002 = 已经领取过升级vip奖励（实测于 2026-11-28，走 502 包装体）。
     final upgradeAlreadyDone =
         upgradeErrorCode == 20030 ||
         upgradeErrorCode == 131001 ||
+        upgradeErrorCode == 297002 ||
         (upgradeMsg != null && _containsUpgradeDoneHint(upgradeMsg));
     final upgradeOk =
         upgrade != null &&
@@ -3434,6 +3527,9 @@ class KugouProvider extends ChangeNotifier {
 
   @override
   void dispose() {
+    // 未触发的登录后签到定时器必须取消，否则 provider 销毁后仍会跑一次签到
+    // 请求（并可能 notifyListeners 抛「used after dispose」）。
+    _cancelPendingSignIn();
     _hotSearch.dispose();
     super.dispose();
   }

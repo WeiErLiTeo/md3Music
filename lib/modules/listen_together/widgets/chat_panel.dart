@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../../../core/utils/app_text_context_menu.dart';
 import '../../../core/utils/app_toast.dart';
 import '../../../providers/listen_together_provider.dart';
+import '../../../widgets/glass/glass_controls.dart';
 
 /// 房间聊天托盘：历史消息（含系统消息）+ 文本发送。
 class ChatPanel extends StatefulWidget {
@@ -128,9 +129,8 @@ class _ChatPanelState extends State<ChatPanel> {
                               ),
                             ),
                             const SizedBox(width: 4),
-                            Switch(
+                            AppSwitch(
                               value: session?.allowChat ?? true,
-                              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                               onChanged: (v) async {
                                 try {
                                   await session?.ownerSetChatEnabled(v);

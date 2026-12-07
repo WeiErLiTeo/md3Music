@@ -9,8 +9,10 @@ import '../core/build_flags.dart';
 import '../core/platform_capabilities.dart' show isWindowsDesktop;
 import '../core/remote/tv_menu_key_shortcuts.dart';
 import '../core/services/lyrico_editor.dart';
+import '../core/services/local_tag_refresh_service.dart';
 import '../core/utils/app_haptics.dart';
 import '../core/utils/app_toast.dart';
+import 'glass/glass_sheet.dart';
 import '../data/models/album.dart';
 import '../data/models/song.dart';
 import '../data/repositories/settings_repository.dart';
@@ -185,7 +187,7 @@ class SongListItem extends StatelessWidget {
     Song song,
     List<String> artists,
   ) {
-    showM3EModalBottomSheet(
+    showGlassM3EModalSheet(
       context: itemContext,
       // 与本菜单其他弹层一致用实色背景，避免压在封面/壁纸上时内容透底难辨。
       backgroundColor: Theme.of(itemContext).colorScheme.surfaceContainerLow,
@@ -304,7 +306,7 @@ class SongListItem extends StatelessWidget {
     final shrinkController = SongMenuHeaderShrinkController();
     // 收缩期间菜单仍开着，双击会重复入队/起飞——本菜单内只允许触发一次。
     var playNextStarted = false;
-    showM3EModalBottomSheet(
+    showGlassM3EModalSheet(
       context: context,
       // 收纳成宫格后仍有宿主注入的条目在最下方，放开高度限制并让内容可滚动，
       // 避免小屏/横屏 RenderFlex overflow（与播放页右上角菜单同款）。
@@ -495,6 +497,11 @@ class SongListItem extends StatelessWidget {
                     showToast('未安装 Lyrico，请先安装后再编辑', long: true);
                   } else if (!r.launched) {
                     showToast('无法打开 Lyrico 编辑', long: true);
+                  } else {
+                    // Lyrico 是外部 Activity，没有「编辑完成」回调；登记路径，
+                    // 等 App 回到前台时再重新读取标签与歌词（issue #250：
+                    // 只在拉起后立即刷新会读到用户还没改完的文件）。
+                    LocalTagRefreshService.instance.markEdited(song.localPath);
                   }
                 },
               ),

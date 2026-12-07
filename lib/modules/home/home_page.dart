@@ -15,7 +15,9 @@ import '../../providers/kugou_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../services/kugou_api/kugou_models.dart';
 import '../../widgets/album_card.dart';
+import '../../widgets/glass/glass_controls.dart';
 import '../../widgets/song_list_item.dart';
+import '../../widgets/scroll_aware_app_bar.dart';
 import '../login/login_page.dart';
 import '../player/secondary_mini_player.dart';
 
@@ -102,7 +104,7 @@ class _HomePageState extends State<HomePage> {
                 padding: const EdgeInsets.only(right: AppSpacing.sm),
                 child: Tooltip(
                   message: isLoggedIn ? (userInfo?.nickname ?? '用户') : '登录',
-                  child: IconButton(
+                  child: AppIconButton(
                     icon: _buildUserAvatar(userInfo, isLoggedIn, colorScheme),
                     onPressed: _navigateToLogin,
                   ),
@@ -603,7 +605,12 @@ class _PlaylistDetailPageState extends State<_PlaylistDetailPage> {
             );
           }
           return ListView.builder(
-            padding: const EdgeInsets.all(AppSpacing.lg),
+            padding: EdgeInsets.only(
+              left: AppSpacing.lg,
+              top: AppSpacing.lg,
+              right: AppSpacing.lg,
+              bottom: glassBottomContentInset(context, min: AppSpacing.lg),
+            ),
             itemCount: songs.length,
             itemBuilder: (context, index) {
               final song = songs[index].toSong();
@@ -672,7 +679,12 @@ class _RankDetailPageState extends State<_RankDetailPage> {
             );
           }
           return ListView.builder(
-            padding: const EdgeInsets.all(AppSpacing.lg),
+            padding: EdgeInsets.only(
+              left: AppSpacing.lg,
+              top: AppSpacing.lg,
+              right: AppSpacing.lg,
+              bottom: glassBottomContentInset(context, min: AppSpacing.lg),
+            ),
             itemCount: songs.length,
             itemBuilder: (context, index) {
               final song = songs[index].toSong();

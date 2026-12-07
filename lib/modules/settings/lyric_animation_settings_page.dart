@@ -11,6 +11,10 @@ import 'package:md3music/core/utils/app_toast.dart';
 import 'package:md3music/widgets/apple_lyrics/layout/lyric_animation_preset_store.dart';
 import 'package:md3music/widgets/apple_lyrics/layout/lyric_preferences.dart';
 import '../../core/utils/app_haptics.dart';
+import '../../widgets/glass/glass_controls.dart';
+import '../../widgets/glass/glass_dialog.dart';
+import '../../widgets/glass/glass_sheet.dart';
+import '../../widgets/scroll_aware_app_bar.dart';
 
 /// 歌词动画调节子页面。
 ///
@@ -59,14 +63,15 @@ class _LyricAnimationSettingsPageState extends State<LyricAnimationSettingsPage>
     final prefs = LyricPreferences.instance;
     return Scaffold(
       appBar: AppBar(
+        leading: glassBackLeading(context),
         title: const Text('歌词动画'),
         actions: [
-          IconButton(
+          AppIconButton(
             icon: const Icon(Icons.bookmarks_outlined),
             tooltip: '动画预设',
             onPressed: () => _openPresetSheet(context),
           ),
-          IconButton(
+          AppIconButton(
             icon: const Icon(Icons.restart_alt),
             tooltip: '恢复本页默认',
             onPressed: () => _confirmResetAll(context, prefs),
@@ -245,7 +250,7 @@ class _LyricAnimationSettingsPageState extends State<LyricAnimationSettingsPage>
                     LyricPreferences.defaultCascadeDecayXForCurrentPlatform,
                 onChanged: (v) => prefs.setCascadeDecayX(v),
               ),
-              SwitchListTile(
+              AppSwitchTile(
                 contentPadding: const EdgeInsets.symmetric(horizontal: 16),
                 title: _resettableTitle('错峰从当前行上方开始', () =>
                     prefs.setStaggerFromCurrentLine(
@@ -329,7 +334,7 @@ class _LyricAnimationSettingsPageState extends State<LyricAnimationSettingsPage>
                   onChanged: (v) => prefs.setBlurIntensity(v),
                 ),
                 // 切行时不同 blurLevel 的模糊图交叉淡入淡出，默认关闭。
-                SwitchListTile(
+                AppSwitchTile(
                   contentPadding: const EdgeInsets.symmetric(horizontal: 16),
                   title: _resettableTitle('模糊等级渐变切换',
                       () => prefs.setBlurLevelCrossfade(false)),
@@ -351,7 +356,7 @@ class _LyricAnimationSettingsPageState extends State<LyricAnimationSettingsPage>
                   defaultValue: LyricPreferences.defaultBlurLevelFadeMs,
                   onChanged: (v) => prefs.setBlurLevelFadeMs(v),
                 ),
-                SwitchListTile(
+                AppSwitchTile(
                   contentPadding: const EdgeInsets.symmetric(horizontal: 16),
                   title: _resettableTitle(
                       '提前换行', () => prefs.setEarlyLineSwitch(false)),
@@ -520,33 +525,20 @@ class _LyricAnimationSettingsPageState extends State<LyricAnimationSettingsPage>
     BuildContext context,
     LyricPreferences prefs,
   ) async {
-    final bool? confirmed = await showDialog<bool>(
+    final bool? confirmed = await showGlassConfirmDialog(
       context: context,
-      builder: (BuildContext dialogContext) {
-        return AlertDialog(
-          title: const Text('恢复本页默认值'),
-          content: const Text(
-            '将把本页全部参数（非当前行缩放、当前行位置、已播字上浮高度、'
-            '已播歌词透明度、未播歌词透明度、'
-            '间奏点水平位置、间奏点圆点大小、间奏点间距、'
-            '错峰上限/步长/衰减、错峰起点开关、歌词模糊强度、'
-            '模糊等级渐变切换、模糊等级渐变时长、提前换行、模糊褪去时长、'
-            '动态颜色混色比例、渐变赋色取色浓度、辉光强度、辉光触发阈值、'
-            '辉光判定方式、辉光固定时长、字内渐变样式）'
-            '恢复为默认值，确定继续吗？',
-          ),
-          actions: <Widget>[
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext, false),
-              child: const Text('取消'),
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext, true),
-              child: const Text('恢复默认'),
-            ),
-          ],
-        );
-      },
+      title: '恢复本页默认值',
+      content:
+          '将把本页全部参数（非当前行缩放、当前行位置、已播字上浮高度、'
+          '已播歌词透明度、未播歌词透明度、'
+          '间奏点水平位置、间奏点圆点大小、间奏点间距、'
+          '错峰上限/步长/衰减、错峰起点开关、歌词模糊强度、'
+          '模糊等级渐变切换、模糊等级渐变时长、提前换行、模糊褪去时长、'
+          '动态颜色混色比例、渐变赋色取色浓度、辉光强度、辉光触发阈值、'
+          '辉光判定方式、辉光固定时长、字内渐变样式）'
+          '恢复为默认值，确定继续吗？',
+      confirmText: '恢复默认',
+      filled: false,
     );
     if (confirmed != true) return;
 
@@ -604,7 +596,7 @@ class _LyricAnimationSettingsPageState extends State<LyricAnimationSettingsPage>
   /// 打开「动画预设」管理面板。
   Future<void> _openPresetSheet(BuildContext context) async {
     AppHaptics.tick(HapticCategory.control);
-    await showModalBottomSheet<void>(
+    await showGlassModalSheet<void>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
@@ -899,27 +891,13 @@ class _AnimationPresetSheet extends StatelessWidget {
   }
 
   Future<void> _confirmDelete(BuildContext context, String name) async {
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showGlassConfirmDialog(
       context: context,
-      builder: (dialogContext) {
-        return AlertDialog(
-          title: const Text('删除预设'),
-          content: Text('确定删除「$name」吗？此操作不可撤销。'),
-          actions: <Widget>[
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text('取消'),
-            ),
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              style: TextButton.styleFrom(
-                foregroundColor: Theme.of(dialogContext).colorScheme.error,
-              ),
-              child: const Text('删除'),
-            ),
-          ],
-        );
-      },
+      title: '删除预设',
+      content: '确定删除「$name」吗？此操作不可撤销。',
+      confirmText: '删除',
+      destructive: true,
+      filled: false,
     );
     if (confirmed != true || !context.mounted) return;
     await LyricAnimationPresetStore.instance.deletePreset(name);

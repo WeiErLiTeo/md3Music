@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
@@ -5,13 +6,19 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:prism_ui/prism_ui.dart' as prism;
+
+import 'package:md3music/core/glass/glass_mode.dart';
+import 'package:md3music/core/layout/glass_wide_row.dart';
 import 'package:md3music/core/layout/responsive_layout.dart';
+import 'package:md3music/core/services/desktop_lyric_service.dart';
 import 'package:md3music/core/services/player_frame_driver.dart';
 import 'package:md3music/data/repositories/settings_repository.dart';
 import 'package:md3music/data/models/song.dart';
 import 'package:md3music/modules/player/bottom_bar_morph_overlay.dart';
 import 'package:md3music/modules/player/full_player_route.dart';
 import 'package:md3music/modules/player/mini_player.dart';
+import 'package:md3music/modules/player/player_cover_morph.dart';
 import 'package:md3music/modules/player/player_morph_scene.dart';
 import 'package:md3music/modules/player/secondary_mini_player.dart';
 import 'package:md3music/providers/car_mode_provider.dart';
@@ -72,6 +79,11 @@ const Size _kPadPortrait = Size(800, 1280);
 /// - 几何：封面圆与胶囊左半圆**同心**，四周留等宽背景，不得顶穿/溢出圆角；
 /// - 收缩：滚动自动收缩只作用于**二级页面**，一级页面常驻展开态。
 void main() {
+  // 桌面歌词按钮（PlayerBarLyricButton）在 build 时会取 DesktopLyricService
+  // 单例，其构造器启动 5s 周期巡检 Timer；在根 Zone 预热，避免首个用例的
+  // FakeAsync 区收尾被判「A Timer is still pending」（同 bottom_bar_form_flight_test）。
+  Zone.root.run<void>(() => DesktopLyricService.instance);
+
   Song song(String id) => Song(
     id: id,
     title: '标题',
@@ -106,6 +118,7 @@ void main() {
     kSecondaryPlayerProgressEnabled.value = true;
     kSecondaryPlayerOnPrimaryPages.value = true;
     kSecondaryPlayerDock.value = SecondaryPlayerDockSide.center;
+    kLiquidGlassEnabled.value = false;
   });
 
   Widget host({
@@ -467,7 +480,9 @@ void main() {
 
     ime.value = 300;
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
+    // ImeCollapse 与底栏共用 `kBottomChromeToggleDuration`（2026-11-28 起 500ms），
+    // 等待时长必须跟着它走，否则泵在动画中途、条还没离开树。
+    await tester.pump(kBottomChromeToggleDuration + const Duration(milliseconds: 100));
     expect(
       find.byType(SecondaryMiniPlayer),
       findsNothing,
@@ -481,7 +496,7 @@ void main() {
 
     ime.value = 0;
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(kBottomChromeToggleDuration + const Duration(milliseconds: 100));
     expect(find.byType(SecondaryMiniPlayer), findsOneWidget);
     expect(probedBottom, closeTo(76.0, 0.5));
 
@@ -500,12 +515,12 @@ void main() {
 
     ime.value = 300;
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(kBottomChromeToggleDuration + const Duration(milliseconds: 100));
     expect(find.byType(MiniPlayer), findsNothing);
 
     ime.value = 0;
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(kBottomChromeToggleDuration + const Duration(milliseconds: 100));
     expect(find.byType(MiniPlayer), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox());
@@ -1970,6 +1985,58 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
 
+    testWidgets('navbar 收起后直接点击：封面起点与锚点都刷新到当前位置', (
+      tester,
+    ) async {
+      _setViewport(tester, _kPhonePortrait);
+      addTearDown(() => activePlayerRoute = null);
+      addTearDown(() => PlayerCoverMorphBus.instance.reset());
+      collapsed.value = false; // 展开态
+      await tester.pumpWidget(host());
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      final bus = PlayerCoverMorphBus.instance;
+      final Rect bodyRect = tester.getRect(capsule(tester));
+      // 探针已 paint 过：起点登记的是真实封面位置。
+      final Rect resting = bus.miniRect!;
+      expect(resting.top, greaterThan(0));
+
+      // 模拟滚动收起 navbar：几何变了但视口高度不变、静止胶囊不再重绘，
+      // 起点登记被钉死在旧位置（真机报障的直接成因）。
+      const Rect stale = Rect.fromLTWH(-1000, -1000, 58, 58);
+      bus.publishMini(stale);
+      publishPlayerDragOrigin(top: 1, bottom: 2);
+      expect(bus.miniRect, stale);
+      expect(playerDragOriginTop, 1);
+
+      // 直接点击封面进播放页：点击路径不像上拉那样顺带刷新登记。
+      await tester.tap(capsule(tester));
+
+      // 修复前这两条都保持被投毒的旧值；修复后点击路径主动重测 + 登记锚点。
+      expect(
+        bus.miniRect,
+        resting,
+        reason: 'navbar 收起后点击必须刷新封面起点，不能沿用旧位置',
+      );
+      expect(
+        playerDragOriginTop,
+        closeTo(bodyRect.top, 0.5),
+        reason: '点击路径必须同步登记胶囊锚点，与拖拽路径一致',
+      );
+      expect(
+        playerDragOriginBottom,
+        closeTo(bodyRect.bottom, 0.5),
+        reason: '锚点底边同帧同源，否则面板起点会是一条 0 高的线',
+      );
+
+      // 清理未构建的路由，并 flush 触觉定时器（见上一条用例的说明）。
+      activePlayerRoute?.navigator?.removeRoute(activePlayerRoute!);
+      activePlayerRoute = null;
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpWidget(const SizedBox());
+    });
+
     testWidgets('交接端点：p=0 胶囊可见、p=1 整条不可见（现状不变）', (tester) async {
       _setViewport(tester, _kPhonePortrait);
       collapsed.value = false; // 展开态
@@ -2214,6 +2281,121 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       expect(registry.capsuleCollapseT, 1.0);
       expect(registry.capsuleDockSide, SecondaryPlayerDockSide.center);
+      await tester.pumpWidget(const SizedBox());
+    });
+  });
+
+  // —— 玻璃态二级页面：胶囊必须自带系统底部净空（2026-11-28 真机报障）——
+  //
+  // 报障：开玻璃后进二级页面，胶囊不自带抬高，被系统 Taskbar / 导航条压住；
+  // 关玻璃走悬浮形态时正常。
+  //
+  // 根因链（三层）：
+  // ① 二级路由没有 BottomChromeScope → chromeCollapseOf 兜底 1.0 → 抬升 0；
+  // ② 非玻璃路径靠胶囊自己的 SafeArea（读 viewPadding）补净空，所以正常；
+  // ③ 玻璃路径把胶囊 padding.bottom 清零（防双抬升），于是净空来源全灭。
+  // 修法：玻璃态的底距由槽位给出，且带 `safeBottom + kGlassCapsuleRestGap` 下限。
+  group('玻璃态二级页面底部净空', () {
+    /// Taskbar 高 42dp（三星平板实测 `ITYPE_EXTRA_NAVIGATION_BAR` ≈ 90px / 340dpi）。
+    const double kTaskbar = 42.0;
+
+    /// 注入 `viewPadding.bottom` 的宿主（模拟系统导航条）。
+    ///
+    /// 与生产同构：`hostOnSecondaryRoute` 把宿主放在 Scaffold.body 的 Stack 里，
+    /// 这里再包一层 MediaQuery 覆盖 viewPadding —— 胶囊判据读的就是它。
+    Widget hostWithNavInset({required bool glass}) {
+      kLiquidGlassEnabled.value = glass;
+      return MediaQuery(
+        data: const MediaQueryData(
+          size: _kPadPortrait,
+          viewPadding: EdgeInsets.only(bottom: kTaskbar),
+          padding: EdgeInsets.only(bottom: kTaskbar),
+        ),
+        child: hostOnSecondaryRoute(),
+      );
+    }
+
+    /// 胶囊可见本体：玻璃态是 prism `LiquidGlass`，非玻璃态是 32dp 圆角 Material。
+    Rect capsuleRect(WidgetTester tester) {
+      final byMaterial = find.descendant(
+        of: find.byType(SecondaryMiniPlayer),
+        matching: find.byWidgetPredicate(
+          (w) => w is Material && w.borderRadius == BorderRadius.circular(32),
+        ),
+      );
+      final byGlass = find.descendant(
+        of: find.byType(SecondaryMiniPlayer),
+        matching: find.byType(prism.LiquidGlass),
+      );
+      final finder = byMaterial.evaluate().isNotEmpty ? byMaterial : byGlass;
+      expect(finder, findsWidgets, reason: '胶囊应可定位');
+      return tester.getRect(finder.first);
+    }
+
+    /// 胶囊可见本体的底边（屏幕坐标）。
+    double capsuleBottom(WidgetTester tester) => capsuleRect(tester).bottom;
+
+    testWidgets('玻璃开：胶囊底边严格高于系统导航条（不被压住）', (tester) async {
+      _setViewport(tester, _kPadPortrait);
+      collapsed.value = false;
+      kSecondaryPlayerDock.value = SecondaryPlayerDockSide.center;
+      await tester.pumpWidget(hostWithNavInset(glass: true));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      final double bottom = capsuleBottom(tester);
+      final double screenH = _kPadPortrait.height;
+      // 槽位底距 = safeBottom（42），卡片自身底内边距再抬 12 → 可见本体 54。
+      expect(
+        screenH - bottom,
+        closeTo(kTaskbar + kGlassCapsuleRestGap, 1.0),
+        reason: '底距应为「系统净空 + 卡片内边距」，实际 ${screenH - bottom}',
+      );
+      expect(
+        bottom,
+        lessThan(screenH - kTaskbar),
+        reason: '胶囊底边必须在导航条顶边之上，否则就是报障里的遮挡',
+      );
+
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('玻璃关（对照基线）：底距与改动前一致', (tester) async {
+      _setViewport(tester, _kPadPortrait);
+      collapsed.value = false;
+      kSecondaryPlayerDock.value = SecondaryPlayerDockSide.center;
+      await tester.pumpWidget(hostWithNavInset(glass: false));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      final double bottom = capsuleBottom(tester);
+      final double screenH = _kPadPortrait.height;
+      // 非玻璃靠胶囊自己的 SafeArea 吃 viewPadding，抬升恒 0 →
+      // 底距 = 卡片底内边距 12 + SafeArea 42 = 54。
+      expect(
+        screenH - bottom,
+        closeTo(kTaskbar + kGlassCapsuleRestGap, 1.0),
+        reason: '关玻璃是用户反馈里「正常」的那一档，必须与玻璃开对齐',
+      );
+
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('玻璃开：系统净空为 0 时仍留卡片内边距 12dp', (tester) async {
+      _setViewport(tester, _kPadPortrait);
+      collapsed.value = false;
+      kLiquidGlassEnabled.value = true;
+      await tester.pumpWidget(hostOnSecondaryRoute());
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      final double screenH = _kPadPortrait.height;
+      expect(
+        screenH - capsuleBottom(tester),
+        closeTo(kGlassCapsuleRestGap, 1.0),
+        reason: '无系统净空时也不能贴死屏幕底边（卡片自身 12dp 内边距）',
+      );
+
       await tester.pumpWidget(const SizedBox());
     });
   });

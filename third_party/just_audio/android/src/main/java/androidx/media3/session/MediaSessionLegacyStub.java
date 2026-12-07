@@ -493,9 +493,31 @@ import org.checkerframework.checker.initialization.qual.Initialized;
 
   @Override
   public void onStop() {
+    // MD3Music fork（issue #254 · 根因修复）：把 legacy 控制器的「停止」降级为「暂停」。
+    //
+    // 上游把 onStop 直接映射到 player.stop()，对「单源 + 换源切歌」的本 App 是
+    // 破坏性的：stop() 让 ExoPlayer 进 IDLE 并 abandonAudioFocus()，但 Dart 侧的
+    // 队列与播放意图完全不知道这件事。真机时间线（SU8M / Android 8.0，2026-11-28）：
+    //   桌面系统媒体小部件发 KEYCODE_MEDIA_STOP
+    //     → MediaSessionLegacyStub.onStop() → PlayerWrapper.stop()
+    //     → ExoPlayerImpl.stop() → updateAudioFocus(pwr, STATE_IDLE)
+    //     → abandonAudioFocus()（焦点栈清空）→ stopInternal → resetInternal
+    //     → disableRenderer → codec: release → setState(IDLE)
+    //   之后任何 play（界面 resume / MCP play_song / 媒体键）都会：
+    //     load() 取 shouldPlayWhenReady = getPlayWhenReady() = **false**
+    //     → setMediaSources + prepare 进 BUFFERING
+    //     → 没人把 pwr 置 true（IDLE 态下 setPlayWhenReady 也不申请焦点）
+    //     → pwr 恒 false → 永不 requestAudioFocus → 无声死锁，只能 force-stop
+    //   报告者实测：stop 之后 requestAudioFocus 计数恒为 1（停在 stop 之前那次），
+    //   pwr=false 心跳 28 次、pwr=true 仅 1 次。
+    //
+    // 语义上「停止」对本 App 就是「停止出声但保留可恢复性」，与 pause 等价：
+    // 用户按桌面小部件的停止/暂停，期望的是下次能接着播，而不是把会话拆掉。
+    // 因此这里调 pause（保留位置、会话与焦点），真正的销毁仍由 Dart 的 dispose
+    // 路径负责。
     dispatchSessionTaskWithPlayerCommand(
-        COMMAND_STOP,
-        controller -> sessionImpl.getPlayerWrapper().stop(),
+        COMMAND_PLAY_PAUSE,
+        controller -> Util.handlePauseButtonAction(sessionImpl.getPlayerWrapper()),
         sessionCompat.getCurrentControllerInfo(),
         /* callOnPlayerInteractionFinished= */ true);
   }
@@ -1337,6 +1359,13 @@ import org.checkerframework.checker.initialization.qual.Initialized;
     public void onMediaItemTransition(
         int seq, @Nullable MediaItem mediaItem, @Player.MediaItemTransitionReason int reason)
         throws RemoteException {
+      // MD3Music fork v68：换 item 是「旧快照回闪」最危险的时刻——上一首的位图回调
+      // 若在此刻落地，会把上一首的 title/artwork 重新写回 legacy 会话（锁屏/车机
+      // 表现为新歌名之后又闪回旧信息）。先作废，再按新 item 重新计算。
+      if (pendingBitmapLoadCallback != null) {
+        android.util.Log.i("MD3CarLyrics", "discard pending bitmap on mediaItemTransition");
+        pendingBitmapLoadCallback = null;
+      }
       // MediaMetadataCompat needs to be updated when the media ID or URI of the media item changes.
       updateMetadataIfChanged();
       if (mediaItem == null) {
@@ -1545,6 +1574,18 @@ import org.checkerframework.checker.initialization.qual.Initialized;
       lastMediaMetadata = newMediaMetadata;
       lastDurationMs = newDurationMs;
 
+      // MD3Music fork v68（修「切歌时新歌名到位后旧信息回闪一次」）：任何一次
+      // 「即将提交新 metadata」都必须先作废上一份尚未落地的位图回调。
+      // 原实现只在 bitmapFuture != null 时才清，于是「带封面的 A 帧 → 不带封面的
+      // B 帧（新 item 只有 artworkUri，本地歌连 uri 都没有）」这条路径上，A 的
+      // 回调会晚些时候用**捕获的 A 帧快照**再 setMetadata 一次——系统在 B 帧之后
+      // 又收到一份旧 metadata，观感就是旧标题/旧封面回闪一次。
+      if (pendingBitmapLoadCallback != null) {
+        android.util.Log.i("MD3CarLyrics",
+            "discard stale pending bitmap callback before commit");
+        pendingBitmapLoadCallback = null;
+      }
+
       @Nullable Bitmap artworkBitmap = null;
       ListenableFuture<Bitmap> bitmapFuture =
           sessionImpl.getBitmapLoader().loadBitmapFromMetadata(newMediaMetadata);
@@ -1554,7 +1595,6 @@ import org.checkerframework.checker.initialization.qual.Initialized;
           + " artData=" + (newMediaMetadata.artworkData != null)
           + " artUri=" + (newMediaMetadata.artworkUri != null));
       if (bitmapFuture != null) {
-        pendingBitmapLoadCallback = null;
         if (bitmapFuture.isDone()) {
           try {
             artworkBitmap = Futures.getDone(bitmapFuture);

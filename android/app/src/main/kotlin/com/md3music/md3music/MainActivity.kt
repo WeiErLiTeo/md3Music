@@ -121,6 +121,22 @@ class MainActivity : FlutterActivity() {
         private const val RECOGNITION_PROJECTION_REQUEST = 10001
         private const val BACKGROUND_PICKER_REQUEST_CODE = 10002
 
+        /**
+         * 桌面图标包：Dart 侧 `app_icon` 通道传的模式 → MainActivity 同包下的 launcher alias 类名。
+         *
+         * 单一数据源。新增一个图标只需三处同步：
+         * 1. 本表加一行；
+         * 2. AndroidManifest.xml 加一段 `<activity-alias>`（enabled=false）；
+         * 3. res 下补 drawable-anydpi-v26/ic_launcher_<mode>.xml + 三个图层资源。
+         * 顺序即设置页的展示顺序，勿随意调整（已保存的模式字符串不受影响）。
+         */
+        private val ICON_ALIASES: Map<String, String> = linkedMapOf(
+            "modern" to "LauncherModernIcon",
+            "legacy" to "LauncherLegacyIcon",
+            "minimal_red_note" to "LauncherMinimalRedNoteIcon",
+            "ink_note" to "LauncherInkNoteIcon",
+        )
+
         // 静态引用：让 Service 也能调用 MethodChannel（无 FlutterEngine 缓存时走这里）
         private var cachedEngine: FlutterEngine? = null
         private var cachedChannel: MethodChannel? = null
@@ -501,23 +517,33 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    /** 启用旧版或当前 launcher alias，并关闭另一个，避免桌面出现重复图标。 */
-    private fun setLegacyLauncherIcon(useLegacy: Boolean) {
+    /**
+     * 启用指定 launcher alias，并关闭其余（图标包多选一，映射见 [ICON_ALIASES]）。
+     *
+     * 未知模式直接抛 [IllegalArgumentException]：调用方的 runCatching 会把它转成
+     * ICON_SWITCH_FAILED 回给 Dart，避免"传错值却静默保持旧图标"这种难查的假成功。
+     */
+    private fun setLauncherIcon(mode: String) {
         val classPrefix = MainActivity::class.java.name.substringBeforeLast('.')
-        val modern = ComponentName(this, "$classPrefix.LauncherModernIcon")
-        val legacy = ComponentName(this, "$classPrefix.LauncherLegacyIcon")
-        val selected = if (useLegacy) legacy else modern
-        val disabled = if (useLegacy) modern else legacy
+        val aliases = ICON_ALIASES.mapValues { (_, aliasClass) ->
+            ComponentName(this, "$classPrefix.$aliasClass")
+        }
+        val selected = aliases[mode]
+            ?: throw IllegalArgumentException("未知桌面图标模式: $mode")
         packageManager.setComponentEnabledSetting(
             selected,
             PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
             PackageManager.DONT_KILL_APP,
         )
-        packageManager.setComponentEnabledSetting(
-            disabled,
-            PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-            PackageManager.DONT_KILL_APP,
-        )
+        for (alias in aliases.values) {
+            if (alias != selected) {
+                packageManager.setComponentEnabledSetting(
+                    alias,
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.DONT_KILL_APP,
+                )
+            }
+        }
     }
 
     /// 复用后台（headless）FlutterEngine：线控耳机「唤醒播放」被拉起时，
@@ -618,13 +644,28 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.md3music.md3music/app_icon")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    // 新接口：mode ∈ ICON_ALIASES 的键（'modern' / 'legacy' / 'ink_note' …）
+                    "setIcon" -> {
+                        val mode = call.arguments as? String
+                        if (mode == null) {
+                            result.error("INVALID_ARGUMENT", "mode 必须为字符串", null)
+                        } else {
+                            runCatching { setLauncherIcon(mode) }
+                                .onSuccess { result.success(null) }
+                                .onFailure {
+                                    result.error("ICON_SWITCH_FAILED", it.message, null)
+                                }
+                        }
+                    }
+                    // 旧接口兼容：布尔开关映射到 modern / legacy
                     "setLegacyIcon" -> {
                         val useLegacy = call.arguments as? Boolean
                         if (useLegacy == null) {
                             result.error("INVALID_ARGUMENT", "enabled 必须为布尔值", null)
                         } else {
-                            runCatching { setLegacyLauncherIcon(useLegacy) }
-                                .onSuccess { result.success(null) }
+                            runCatching {
+                                setLauncherIcon(if (useLegacy) "legacy" else "modern")
+                            }.onSuccess { result.success(null) }
                                 .onFailure {
                                     result.error("ICON_SWITCH_FAILED", it.message, null)
                                 }
@@ -797,6 +838,12 @@ class MainActivity : FlutterActivity() {
                         val timeout = Runnable { completeFloatingStart(FloatingLyricService.viewAdded) }
                         pendingFloatingTimeout = timeout
                         floatingHandler.postDelayed(timeout, FLOATING_START_TIMEOUT_MS)
+                        // 初始模式必须在 Service.onCreate/addView 之前就写入。
+                        getSharedPreferences(FloatingLyricService.PREFS_STATUS_NAME, MODE_PRIVATE)
+                            .edit()
+                            .putBoolean(FloatingLyricService.KEY_STATUS_MODE,
+                                call.argument<Boolean>("statusBarMode") ?: false)
+                            .apply()
                         val intent = Intent(this, FloatingLyricService::class.java).apply {
                             action = FloatingLyricService.ACTION_UPDATE_LYRIC
                             putExtra(FloatingLyricService.EXTRA_LYRIC, call.argument<String>("lyric") ?: "")
@@ -857,6 +904,15 @@ class MainActivity : FlutterActivity() {
                     startService(intent)
                     result.success(true)
                 }
+                "setStatusBarLyricMode" -> {
+                    val enabled = call.argument<Boolean>("enabled") ?: false
+                    val ok = FloatingLyricService.instance?.handleSetStatusBarMode(enabled) ?: true
+                    if (ok) {
+                        getSharedPreferences(FloatingLyricService.PREFS_STATUS_NAME, MODE_PRIVATE)
+                            .edit().putBoolean(FloatingLyricService.KEY_STATUS_MODE, enabled).apply()
+                    }
+                    result.success(ok)
+                }
                 "hasOverlayPermission" -> {
                     result.success(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) Settings.canDrawOverlays(this) else true)
                 }
@@ -908,6 +964,15 @@ class MainActivity : FlutterActivity() {
                         }
                         call.intArg(FloatingLyricService.EXTRA_CUSTOM_GRAD_END)?.let {
                             putExtra(FloatingLyricService.EXTRA_CUSTOM_GRAD_END, it)
+                        }
+                        call.argument<Double>(FloatingLyricService.EXTRA_STATUS_FONT_DP)?.let {
+                            putExtra(FloatingLyricService.EXTRA_STATUS_FONT_DP, it.toFloat())
+                        }
+                        call.intArg(FloatingLyricService.EXTRA_STATUS_PORTRAIT_WIDTH_PERCENT)?.let {
+                            putExtra(FloatingLyricService.EXTRA_STATUS_PORTRAIT_WIDTH_PERCENT, it)
+                        }
+                        call.intArg(FloatingLyricService.EXTRA_STATUS_LANDSCAPE_WIDTH_PERCENT)?.let {
+                            putExtra(FloatingLyricService.EXTRA_STATUS_LANDSCAPE_WIDTH_PERCENT, it)
                         }
                         call.intArg(FloatingLyricService.EXTRA_CUSTOM_UNPLAYED)?.let {
                             putExtra(FloatingLyricService.EXTRA_CUSTOM_UNPLAYED, it)

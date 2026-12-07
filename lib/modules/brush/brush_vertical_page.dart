@@ -14,6 +14,8 @@ import '../../core/remote/tv_menu_key_shortcuts.dart';
 import '../../core/remote/tv_seek_math.dart';
 import '../../core/services/pip_service.dart';
 import '../../core/utils/app_toast.dart';
+import '../../widgets/scroll_aware_app_bar.dart';
+import '../../widgets/glass/glass_sheet.dart';
 import '../player/dlna_cast_sheet.dart';
 import 'brush_page.dart';
 
@@ -150,7 +152,7 @@ class _BrushVerticalPageState extends State<BrushVerticalPage> {
   void _openCast() {
     final url = _currentVideoUrl;
     if (url == null || url.isEmpty) return;
-    showM3EModalBottomSheet(
+    showGlassM3EModalSheet(
       context: context,
       isScrollControlled: true,
       // 实色背景：与播放页投屏弹层保持一致（全局 M3E 主题默认 0.97 alpha
@@ -374,22 +376,28 @@ class _BrushVerticalPageState extends State<BrushVerticalPage> {
                         tooltip: '返回',
                       ),
                       const Spacer(),
-                      PopupMenuButton<String>(
+                      // ⋮ 菜单：换 m3e_core 的 M3EPopupMenuButton。
+                      // 画笔页是深色画布场景，图标色仍显式传 Colors.white
+                      // （不交给主题，否则深色背景上会看不见）。
+                      // triggerStyle 取 text：原 PopupMenuButton 是裸图标、
+                      // 无容器背景；默认 tonal 会在画布上多出一块色斑。
+                      M3EPopupMenuButton<String>(
                         icon: const Icon(Icons.more_vert, color: Colors.white),
+                        triggerStyle: M3EButtonStyle.text,
                         tooltip: '更多',
                         onSelected: (v) {
                           if (v == 'cast') _openCast();
                           if (v == 'pip') _enterPip();
                         },
-                        itemBuilder: (context) => [
-                          const PopupMenuItem(
+                        itemBuilder: (context) => const [
+                          M3EPopupMenuItem(
                             value: 'cast',
                             child: _MenuRow(
                               icon: Icons.cast,
                               label: '投屏',
                             ),
                           ),
-                          const PopupMenuItem(
+                          M3EPopupMenuItem(
                             value: 'pip',
                             child: _MenuRow(
                               icon: Icons.picture_in_picture_alt,
@@ -410,7 +418,7 @@ class _BrushVerticalPageState extends State<BrushVerticalPage> {
             Positioned(
               left: 0,
               right: 0,
-              bottom: MediaQuery.paddingOf(context).bottom + 24,
+              bottom: glassBottomContentInset(context, min: 24),
               child: const Center(
                 child: IgnorePointer(
                   child: M3EContainedLoadingIndicator(
@@ -707,7 +715,7 @@ class _VerticalVideoPageState extends State<_VerticalVideoPage> {
           Positioned(
             left: 0,
             right: 0,
-            bottom: 0,
+            bottom: glassBottomContentInset(context),
             child: Container(
               padding: const EdgeInsets.fromLTRB(16, 40, 16, 28),
               decoration: const BoxDecoration(
@@ -749,7 +757,7 @@ class _VerticalVideoPageState extends State<_VerticalVideoPage> {
           Positioned(
             left: 0,
             right: 0,
-            bottom: 0,
+            bottom: glassBottomContentInset(context),
             child: Container(
               color: Colors.black54,
               padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),

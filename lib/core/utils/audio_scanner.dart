@@ -76,11 +76,20 @@ List<Map<String, dynamic>> scanAudioFilesInIsolate(List<String> filePaths) {
         continue;
       }
       final metadata = readMetadata(file, getImage: false);
+      // issue #251：本地音乐优先用「文件自身的本地信息」组织专辑。
+      // 内嵌标签是第一优先；标签缺失时按目录结构推断（专辑/曲目 布局），
+      // 而不是一律落到「未知专辑」——后者会让整库塌成一个专辑分组。
+      final tagAlbum = metadata.album?.trim();
+      final tagArtist = metadata.artist?.trim();
       results.add({
         'filePath': path,
         'title': metadata.title ?? _extractTitleFromPath(path),
-        'artist': metadata.artist ?? '未知艺术家',
-        'album': metadata.album ?? '未知专辑',
+        'artist': (tagArtist != null && tagArtist.isNotEmpty)
+            ? tagArtist
+            : (inferArtistFromPath(path) ?? '未知艺术家'),
+        'album': (tagAlbum != null && tagAlbum.isNotEmpty)
+            ? tagAlbum
+            : (inferAlbumFromPath(path) ?? '未知专辑'),
         'durationMs': metadata.duration?.inMilliseconds ?? 0,
         'bitrate': metadata.bitrate ?? 0,
       });
@@ -201,5 +210,83 @@ String _extractTitleFromPath(String path) {
   final lastDot = fileName.lastIndexOf('.');
   if (lastDot > 0) return fileName.substring(0, lastDot);
   return fileName;
+}
+
+/// 常见「本地音乐」根目录名：命中这些目录说明上一层不是专辑名。
+///
+/// 用于 [inferAlbumFromPath] 判断哪一级才像专辑目录 —— 例如
+/// `D:/Music/周杰伦/叶惠美/01.mp3` 的专辑是「叶惠美」，而
+/// `D:/Music/01.mp3` 不该把「Music」当成专辑。
+const Set<String> _kGenericMusicDirs = {
+  'music',
+  'musics',
+  'audio',
+  'audios',
+  'sound',
+  'sounds',
+  'song',
+  'songs',
+  'mp3',
+  'flac',
+  '无损音乐',
+  '音乐',
+  '我的音乐',
+  '本地音乐',
+  '下载',
+  'download',
+  'downloads',
+  'dcim',
+  'recordings',
+  '录音',
+};
+
+/// 从文件路径推断专辑名（metadata 无 album 时回退）。
+///
+/// issue #251：用户希望「本地音乐未匹配在线信息时，直接使用本地文件内部
+/// 标签信息来匹配专辑」。内嵌标签读不到时，业界通行做法是**按目录结构推断**
+/// ——绝大多数人的曲库就是 `专辑/曲目` 或 `艺术家/专辑/曲目` 布局。
+///
+/// 规则：取父目录名；父目录是盘符根 / 常见音乐根目录 / 名为「未知」时返回 null
+/// （交给调用方落「未知专辑」，不伪造专辑名）。
+String? inferAlbumFromPath(String path) {
+  final parts = path.split(RegExp(r'[/\\]')).where((p) => p.isNotEmpty).toList();
+  if (parts.length < 2) return null; // 只有文件名，没有目录可用
+  return _albumFromDirName(parts[parts.length - 2]);
+}
+
+/// 从**目录路径**推断专辑名（SAF 场景：只知道文件所在目录，没有完整文件路径）。
+///
+/// 与 [inferAlbumFromPath] 的区别是取 `docDir` 的**最后一级**而不是父级，
+/// 因为调用方传入的已经是文件所在目录。
+String? inferAlbumFromDir(String docDir) {
+  final parts =
+      docDir.split(RegExp(r'[/\\]')).where((p) => p.isNotEmpty).toList();
+  if (parts.isEmpty) return null;
+  return _albumFromDirName(parts[parts.length - 1]);
+}
+
+String? _albumFromDirName(String raw) {
+  final parent = raw.trim();
+  if (parent.isEmpty) return null;
+  final normalized = parent.toLowerCase();
+  // 盘符（`D:`）或纯根目录：不当作专辑。
+  if (RegExp(r'^[a-z]:$').hasMatch(normalized)) return null;
+  if (_kGenericMusicDirs.contains(normalized)) return null;
+  return parent;
+}
+
+/// 从文件路径推断艺术家名（`艺术家/专辑/曲目` 布局时取祖父目录）。
+///
+/// 只在目录层级足够（≥3 级：艺术家/专辑/文件）且祖父目录不是通用根目录时
+/// 才返回，避免把 `Music/01.mp3` 的「Music」误当艺术家。
+String? inferArtistFromPath(String path) {
+  final parts = path.split(RegExp(r'[/\\]')).where((p) => p.isNotEmpty).toList();
+  if (parts.length < 3) return null;
+  final grand = parts[parts.length - 3].trim();
+  if (grand.isEmpty) return null;
+  final normalized = grand.toLowerCase();
+  if (RegExp(r'^[a-z]:$').hasMatch(normalized)) return null;
+  if (_kGenericMusicDirs.contains(normalized)) return null;
+  return grand;
 }
 

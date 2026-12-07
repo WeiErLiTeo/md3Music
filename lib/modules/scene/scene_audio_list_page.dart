@@ -5,6 +5,7 @@ import 'package:dpad/dpad.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/remote/tv_scroll_region.dart';
+import '../../core/glass/glass_mode.dart';
 
 import '../../providers/player_provider.dart';
 import '../../services/kugou_api/kugou_api_client.dart';
@@ -113,8 +114,19 @@ class _SceneAudioListPageState extends State<SceneAudioListPage> {
 
   @override
   Widget build(BuildContext context) {
+    // 液态玻璃开关翻转时本页必须自己重建（GlassLayer 只换宿主 Scope，
+    // 缓存的子页不会重跑 build）。
+    return ListenableBuilder(
+      listenable: kLiquidGlassEnabled,
+      builder: (context, _) => _buildContent(context),
+    );
+  }
+
+  Widget _buildContent(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return Scaffold(
+      // 玻璃态 body 顶到栏下，栏体透明 + 遮罩才有内容可透出；非玻璃态为 false。
+      extendBodyBehindAppBar: glassAppBarFloats(),
       appBar: ScrollAwareAppBar(
         title: widget.title ?? '场景音乐列表',
         opaque: true,
@@ -135,7 +147,14 @@ class _SceneAudioListPageState extends State<SceneAudioListPage> {
                     horizontalEdge: DpadEdgeBehavior.leave,
                     child: ListView.builder(
                     controller: _scrollController,
-                    padding: const EdgeInsets.only(bottom: 24),
+                    // 顶部：玻璃态让出「顶栏高 + 2×遮罩 overhang」，首行才能滚到
+                    // 栏后被采样且不被渐隐区压暗；玻璃关闭时返回 0，逐像素不变。
+                    // 底部仍显式加系统手势条（显式 padding 关掉了 ScrollView 对
+                    // MediaQuery 的自动补白）。
+                    padding: EdgeInsets.only(
+                      top: glassTopContentInsetWithMask(context),
+                      bottom: glassBottomContentInset(context, min: 24),
+                    ),
                     itemCount: _songs.length + (_loadingMore ? 1 : 0),
                     itemBuilder: (context, i) {
                       if (i >= _songs.length) {

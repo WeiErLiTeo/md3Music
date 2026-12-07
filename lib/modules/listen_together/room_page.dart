@@ -3,10 +3,16 @@ import 'package:flutter/services.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/glass/glass_mode.dart';
 import '../../core/utils/app_toast.dart';
 import '../../data/models/song.dart';
 import '../../providers/listen_together_provider.dart';
 import '../../providers/player_provider.dart';
+import '../../widgets/glass/glass_controls.dart';
+import '../../widgets/glass/glass_dialog.dart';
+import '../../widgets/glass/glass_sheet.dart';
+import '../../widgets/glass/glass_top_mask.dart';
+import '../../widgets/scroll_aware_app_bar.dart';
 import 'widgets/chat_panel.dart';
 import 'widgets/members_sheet.dart';
 import 'widgets/order_song_sheet.dart';
@@ -95,22 +101,12 @@ class _RoomPageState extends State<RoomPage> {
     final lt = context.read<ListenTogetherProvider>();
     final isOwner = lt.session?.isOwner ?? false;
     if (isOwner) {
-      final dismiss = await showDialog<bool>(
+      final dismiss = await showGlassConfirmDialog(
         context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('离开房间'),
-          content: const Text('你是房主。解散房间会结束所有人的一起听；仅离开则房间保留。'),
-          actions: [
-            M3ETextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('仅离开'),
-            ),
-            M3EFilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('解散房间'),
-            ),
-          ],
-        ),
+        title: '离开房间',
+        content: '你是房主。解散房间会结束所有人的一起听；仅离开则房间保留。',
+        cancelText: '仅离开',
+        confirmText: '解散房间',
       );
       // 取消：留在房间，不退出也不出栈
       if (dismiss == null) return;
@@ -127,8 +123,20 @@ class _RoomPageState extends State<RoomPage> {
     _pop();
   }
 
+  /// 液态玻璃判定（每次构建重算；[build] 顶层订阅总开关）。
+  bool get _glassOn => kLiquidGlassSupported && kLiquidGlassEnabled.value;
+
   @override
   Widget build(BuildContext context) {
+    // 同 charts_page.dart：GlassLayer 只换宿主 Scope，缓存子树不会重建，
+    // 页面必须自己订阅开关才能即时换型。
+    return ListenableBuilder(
+      listenable: kLiquidGlassEnabled,
+      builder: (context, _) => _buildContent(context),
+    );
+  }
+
+  Widget _buildContent(BuildContext context) {
     final session = context.watch<ListenTogetherProvider>().session;
     // 会话已被清理：出栈逻辑由 _onSessionChanged/_pop 处理，这里只渲染占位
     if (session == null) {
@@ -152,10 +160,20 @@ class _RoomPageState extends State<RoomPage> {
         if (!didPop) _minimize();
       },
       child: Scaffold(
+        // 玻璃态：内容滚到浮顶栏下，GlassTopMask 才有内容可透出。
+        extendBodyBehindAppBar: _glassOn,
         appBar: AppBar(
           // 独立房间页（非一级 tab）：标题按屏幕中心对齐
           centerTitle: true,
-          leading: IconButton(
+          // 玻璃态栏体透明 + 顶部 alpha 渐变遮罩（与其它页面同款）；
+          // 非玻璃态保持原有 AppBar 外观逐像素不变。
+          backgroundColor: _glassOn ? Colors.transparent : null,
+          elevation: _glassOn ? 0 : null,
+          scrolledUnderElevation: _glassOn ? 0 : null,
+          surfaceTintColor: _glassOn ? Colors.transparent : null,
+          foregroundColor: _glassOn ? cs.onSurface : null,
+          flexibleSpace: _glassOn ? const GlassTopMask() : null,
+          leading: AppIconButton(
             icon: const Icon(Icons.keyboard_arrow_down),
             tooltip: '暂离房间',
             onPressed: _minimize,
@@ -176,7 +194,7 @@ class _RoomPageState extends State<RoomPage> {
             ],
           ),
           actions: [
-            IconButton(
+            AppIconButton(
               tooltip: '成员',
               icon: Badge(
                 // 主题色徽标：计数可读性与 AppBar 协调（默认 error 红与主题冲突）
@@ -191,7 +209,7 @@ class _RoomPageState extends State<RoomPage> {
                 ),
                 child: const Icon(Icons.people_outline),
               ),
-              onPressed: () => showModalBottomSheet(
+              onPressed: () => showGlassModalSheet(
                 context: context,
                 isScrollControlled: true,
                 builder: (_) => const MembersSheet(),
@@ -199,10 +217,18 @@ class _RoomPageState extends State<RoomPage> {
             ),
           ],
         ),
+        // 玻璃态顶栏浮在内容之上：SafeArea 不再另吃一份状态栏高度，
+        // 改由显式内衬把内容压到顶栏之下（含 8dp 呼吸），首行不被遮罩压暗。
         body: SafeArea(
-          child: isLandscape
-              ? _buildLandscape(session, player, song, hasUnreadChat, hasPendingOrders)
-              : _buildPortrait(session, player, song, hasUnreadChat, hasPendingOrders),
+          top: !_glassOn,
+          child: Padding(
+            padding: EdgeInsets.only(
+              top: _glassOn ? glassTopContentInset(context) + 8 : 0,
+            ),
+            child: isLandscape
+                ? _buildLandscape(session, player, song, hasUnreadChat, hasPendingOrders)
+                : _buildPortrait(session, player, song, hasUnreadChat, hasPendingOrders),
+          ),
         ),
       ),
     );
@@ -425,44 +451,57 @@ class _RoomPageState extends State<RoomPage> {
   /// 不必绕道广场页的「回到房间」横幅。
   Widget _controls(RoomSession session, PlayerProvider player) {
     final cs = Theme.of(context).colorScheme;
+    final icon = Icon(
+      session.playbackDetached
+          ? Icons.sync
+          : (player.isPlaying ? Icons.pause_circle : Icons.play_circle),
+    );
+    void onPressed() async {
+      // 脱离态：恢复跟随（清脱离/本机暂停标记并强同步）
+      if (session.playbackDetached) {
+        try {
+          await session.resumeRoomPlayback();
+        } catch (_) {
+          showToast('恢复跟随失败，请稍后重试');
+        }
+        return;
+      }
+      if (session.isOwner) {
+        if (player.isPlaying) {
+          await player.pause();
+        } else {
+          await player.resume();
+        }
+      } else {
+        // 成员分支：暂停/恢复只操作播放器；本机暂停豁免标记由装配层的
+        // onPlaybackStateChangedByUser 出口统一维护（见 _forwardPlaybackStateToRoom）
+        if (player.isPlaying) {
+          await player.pause();
+        } else {
+          await player.resume();
+        }
+      }
+    }
+
     return Row(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        IconButton(
-          iconSize: 48,
-          color: session.playbackDetached ? cs.primary : null,
-          icon: Icon(
-            session.playbackDetached
-                ? Icons.sync
-                : (player.isPlaying ? Icons.pause_circle : Icons.play_circle),
-          ),
-          onPressed: () async {
-            // 脱离态：恢复跟随（清脱离/本机暂停标记并强同步）
-            if (session.playbackDetached) {
-              try {
-                await session.resumeRoomPlayback();
-              } catch (_) {
-                showToast('恢复跟随失败，请稍后重试');
-              }
-              return;
-            }
-            if (session.isOwner) {
-              if (player.isPlaying) {
-                await player.pause();
-              } else {
-                await player.resume();
-              }
-            } else {
-              // 成员分支：暂停/恢复只操作播放器；本机暂停豁免标记由装配层的
-              // onPlaybackStateChangedByUser 出口统一维护（见 _forwardPlaybackStateToRoom）
-              if (player.isPlaying) {
-                await player.pause();
-              } else {
-                await player.resume();
-              }
-            }
-          },
-        ),
+        // 玻璃态换成正圆玻璃按钮（与顶栏按钮同套视觉语汇）；业务分支零改动。
+        _glassOn
+            ? GlassCircleButton(
+                onPressed: onPressed,
+                icon: icon,
+                side: 48,
+                iconSize: 28,
+                iconColor: session.playbackDetached ? cs.primary : cs.onSurface,
+                tooltip: session.playbackDetached ? '恢复跟随' : null,
+              )
+            : IconButton(
+                iconSize: 48,
+                color: session.playbackDetached ? cs.primary : null,
+                icon: icon,
+                onPressed: onPressed,
+              ),
       ],
     );
   }
@@ -484,7 +523,7 @@ class _RoomPageState extends State<RoomPage> {
           icon: Icons.queue_music,
           label: '歌单',
           showDot: hasPendingOrders,
-          onTap: () => showModalBottomSheet(
+          onTap: () => showGlassModalSheet(
             context: context,
             isScrollControlled: true,
             builder: (_) => const OrderSongSheet(),
@@ -496,7 +535,7 @@ class _RoomPageState extends State<RoomPage> {
           showDot: hasUnreadChat,
           onTap: () async {
             session.markChatMessagesSeen();
-            await showModalBottomSheet(
+            await showGlassModalSheet(
               context: context,
               isScrollControlled: true,
               builder: (_) => const ChatPanel(),

@@ -186,7 +186,11 @@ class _FakePlayer extends PlayerProvider {
   Future<void> pause({bool notifyRoom = true}) async => pauseCalls++;
 
   @override
-  Future<void> playOnlinePlaylist(List<Song> songs, int startIndex) async {
+  Future<void> playOnlinePlaylist(
+    List<Song> songs,
+    int startIndex, {
+    String? playingSourcePlaylistId,
+  }) async {
     playPlaylistCalls++;
     _queue = List.of(songs);
     _index = startIndex;

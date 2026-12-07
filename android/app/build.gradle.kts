@@ -215,8 +215,10 @@ dependencies {
     implementation("androidx.core:core-ktx:1.12.0")
     implementation("io.github.proify.lyricon:provider:0.1.70")
     implementation("io.github.proify.lyricon.lyric:model:0.1.70")
-    // SuperLyricApi：基于 Binder 的系统级实时歌词 API（jnitpack，settings.gradle.kts 已声明）
-    implementation("com.github.HChenX:SuperLyricApi:3.4")
+    // SuperLyricApi：基于 Binder 的系统级实时歌词 API（jitpack，settings.gradle.kts 已声明）
+    // 4.0 起接口改为「发布整首文档 + 服务端推钟」，旧的逐行 sendLyric/SuperLyricData 已移除；
+    // 4.0 客户端自带 3.x 兼容层，旧版 SuperLyric 会自动降级到 legacy 通道。
+    implementation("com.github.HChenX:SuperLyricApi:4.0")
     // 方案B阶段1：app 侧 Kotlin 引用 androidx.media3.common 类型（UnstableApi、Player 等）。
     // media3-common 为单一 maven 源（fork 同版本 1.4.1），此处显式依赖以便编译期可见
     // （fork 用 implementation 隐藏了传递依赖）。session/exoplayer 仍是 fork 本地源码，勿加 maven。
@@ -267,3 +269,67 @@ configurations.all {
 flutter {
     source = "../.."
 }
+
+// ── 从 release 构建的插件注册表中剔除 dev-only 插件 ─────────────────────────
+//
+// 背景（Flutter 3.50.1 + AGP 9.1.1）：
+// `integration_test` 属于 pubspec 的 dev_dependencies，`.flutter-plugins-dependencies`
+// 里也正确标记了 `dev_dependency: true`，但 Flutter 工具仍把它写进
+// `android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java`。
+// 而该插件的 android 模块只提供 `build.gradle.kts`、且未被 AGP 9 的插件加载器
+// 作为 subproject 纳入，于是 javac 在编译期报：
+//   error: 找不到符号 dev.flutter.plugins.integration_test.IntegrationTestPlugin
+// 整合 APK 因此无法产出（integration_test 只在集成测试里用，不进正式包）。
+//
+// 处理：在 `compile*JavaWithJavac` 之前把注册表里 integration_test 的那段 try 块
+// 整段删掉（含 catch 日志行），保持文件其余内容与 Flutter 生成结果一致。
+// 不修改 pubspec（不影响 `flutter test` / `flutter drive integration_test`），
+// 也不依赖 Flutter 工具的版本行为。
+val devOnlyPlugins = listOf("dev.flutter.plugins.integration_test")
+
+tasks.matching { it.name.startsWith("compile") && it.name.endsWith("JavaWithJavac") }
+    .configureEach {
+        doFirst {
+            val registrant = file(
+                "src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java"
+            )
+            if (!registrant.exists()) return@doFirst
+            val original = registrant.readText()
+            if (devOnlyPlugins.none { original.contains(it) }) return@doFirst
+
+            // 每个插件在注册表里是固定的 5 行结构：
+            //   try {
+            //     flutterEngine.getPlugins().add(new <pkg>.<Cls>());
+            //   } catch (Exception e) {
+            //     Log.e(TAG, "Error registering plugin <name>, <pkg>.<Cls>", e);
+            //   }
+            val lines = original.lines().toMutableList()
+            val kept = mutableListOf<String>()
+            var i = 0
+            while (i < lines.size) {
+                val line = lines[i]
+                val isDevTryBlock =
+                    line.trim() == "try {" &&
+                        i + 3 < lines.size &&
+                        devOnlyPlugins.any { plugin ->
+                            lines[i + 1].contains(plugin)
+                        }
+                if (isDevTryBlock) {
+                    // 跳过 try/catch 两行 + add 行 + Log.e 行 + 结束大括号行
+                    while (i < lines.size) {
+                        val closed = lines[i].trim() == "}"
+                        i++
+                        if (closed) break
+                    }
+                } else {
+                    kept.add(line)
+                    i++
+                }
+            }
+            registrant.writeText(kept.joinToString("\n"))
+            logger.lifecycle(
+                "[md3] 已从插件注册表剔除 dev-only 插件：${devOnlyPlugins.joinToString()}"
+            )
+        }
+    }
+

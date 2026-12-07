@@ -230,6 +230,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
   /** [UsbDiag] v7：暂停后快速重启渲染器的定位探针。 */
   private long diagStopRenderersMs;
   private boolean diagQuickStartDumped;
+  /**
+   * MD3Music fork（issue #254 取证）：stopInternal 调用栈日志的打印次数上限。
+   */
+  private int diagStopStackCount;
+  /** MD3Music fork（issue #254 取证）：单次 disableRenderer 栈日志的打印次数上限。 */
+  private int diagSingleDisableStackCount;
   private @Player.RepeatMode int repeatMode;
   private boolean shuffleModeEnabled;
   private boolean foregroundMode;
@@ -1603,6 +1609,29 @@ import java.util.concurrent.atomic.AtomicBoolean;
   }
 
   private void stopInternal(boolean forceResetRenderers, boolean acknowledgeStop) {
+    // MD3Music fork（issue #254 取证）：真机上 resume 后 ~661ms 出现
+    // 「sink.pause → flush → codec release → reset」四连，焦点随即被 abandon 且
+    // 不再申请，导致无声；但既有 tag 看不到是谁调的 stop()（连 stopRenderers
+    // 都没打印，说明走的不是渲染器停摆路径，而是这里 → resetInternal →
+    // disableRenderer）。因此打一条**带调用栈**的日志：
+    //   acknowledgeStop=true  → 应用侧显式 stop()（ExoPlayerImpl.stop → MSG_STOP）
+    //   acknowledgeStop=false → 播放器内部停止
+    // 调用栈只在前几次打印，避免自动切歌刷日志。
+    if (diagStopStackCount < 8) {
+      diagStopStackCount++;
+      Log.i(TAG, "stopInternal ack=" + acknowledgeStop
+          + " forceResetRenderers=" + forceResetRenderers
+          + " foregroundMode=" + foregroundMode
+          + " pwr=" + playbackInfo.playWhenReady
+          + " state=" + playbackInfo.playbackState
+          + " posUs=" + playbackInfo.positionUs
+          + "\n" + android.util.Log.getStackTraceString(
+              new Throwable("stopInternal caller")));
+    } else {
+      Log.i(TAG, "stopInternal ack=" + acknowledgeStop
+          + " pwr=" + playbackInfo.playWhenReady
+          + " state=" + playbackInfo.playbackState);
+    }
     resetInternal(
         /* resetRenderers= */ forceResetRenderers || !foregroundMode,
         /* resetPosition= */ false,
@@ -1941,6 +1970,24 @@ import java.util.concurrent.atomic.AtomicBoolean;
     }
     if (!isRendererEnabled(renderer)) {
       return;
+    }
+    // MD3Music fork（issue #254 取证）：上面那段 churn 探针只在「1s 内 20 次
+    // disable」时打栈，而真机是**单次** disable（resume 后 ~661ms 出现
+    // codec: release + sink.reset 四连，且**没有** stopRenderers 行），
+    // 单次路径因此完全无痕。这里补一条限次的一次性栈。
+    if (diagSingleDisableStackCount < 6
+        && playbackInfo.playbackState != Player.STATE_IDLE) {
+      diagSingleDisableStackCount++;
+      StringBuilder dsb = new StringBuilder(
+          "disableRenderer (single) renderer=" + renderer.getName()
+              + " state=" + playbackInfo.playbackState
+              + " pwr=" + playbackInfo.playWhenReady
+              + " posUs=" + playbackInfo.positionUs
+              + " enabledBefore=" + enabledRendererCount);
+      for (StackTraceElement e : new Throwable().getStackTrace()) {
+        dsb.append("\n    at ").append(e);
+      }
+      Log.i(TAG, dsb.toString());
     }
     mediaClock.onRendererDisabled(renderer);
     ensureStopped(renderer);

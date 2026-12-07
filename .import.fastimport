@@ -32938,3 +32938,2926 @@ data 97
 Merge branch 'rust-local-two' of https://github.com/zzyoxml/private_md3music into rust-local-two
 from :3132
 merge :3133
+commit refs/heads/rust-local-force
+mark :3135
+author github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1795611797 +0000
+committer github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1795611797 +0000
+data 32
+chore: update GitHub star trend
+from :3134
+commit refs/heads/rust-local-force
+mark :3136
+author github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1795697018 +0000
+committer github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1795697018 +0000
+data 32
+chore: update GitHub star trend
+from :3135
+commit refs/heads/rust-local-force
+mark :3137
+author vcexml <3356141621@qq.com> 1795763293 +0800
+committer vcexml <3356141621@qq.com> 1795772386 +0800
+data 1554
+feat(windows): 主程序单实例，重复启动唤起已有窗口
+
+便携版此前连点主程序会打开多个窗口：runner 的 wWinMain 从建立之初就直接
+建窗，没有任何跨进程互斥，根启动器又只是 Process.Start 一个新进程。
+
+- 具名互斥体 Local\com.md3music.md3music.single。用 Local\ 而非 Global\：
+  后者要求 SeCreateGlobalPrivilege，普通用户会话创建会失败，反而退化成
+  「完全没有单实例保护」；Local\ 的「当前登录会话内唯一」正是桌面应用语义，
+  RDP 多会话各得一份互不干扰。
+- 闸门排在一切初始化之前：重复实例只唤起已有窗口就 EXIT_SUCCESS，不建
+  COM、不写开始菜单快捷方式、不加载引擎。拿不到锁（ACCESS_DENIED 等）
+  时照常启动——宁可多开一次，也不能让用户完全打不开应用。
+- 唤起目标按窗口类名 FLUTTER_RUNNER_WIN32_WINDOW 精确匹配，不误激活其他
+  程序窗口；不过滤 IsWindowVisible，因为本应用的「关闭」是隐藏到托盘
+  （WM_CLOSE 里 SW_HIDE），按可见性过滤会找不到目标、表现为点了没反应。
+- 找到后按状态分别恢复：最小化走 SW_RESTORE，托盘隐藏必须 SW_SHOWNORMAL
+  （SW_RESTORE 对 SW_HIDE 的窗口不会显示出来）；再临时置顶绕过前台锁后
+  SetForegroundWindow 并闪烁任务栏。
+
+验证：连点 5 次后存活实例 1 个，其余 5 个进程 ExitCode=0 秒退；关闭到托盘
+后再启动，窗口句柄从 0 变为非 0（成功唤起）。
+from :3136
+commit refs/heads/rust-local-force
+mark :3138
+author vcexml <3356141621@qq.com> 1795772360 +0800
+committer vcexml <3356141621@qq.com> 1795772386 +0800
+data 1437
+fix(android): release 构建剔除 dev-only 插件，修复 APK 编译失败
+
+Flutter 3.50.1 + AGP 9.1.1 组合下 `flutter build apk` 无法产出 APK：
+
+  GeneratedPluginRegistrant.java:59: 找不到符号
+    dev.flutter.plugins.integration_test.IntegrationTestPlugin
+
+原因：
+- `integration_test` 属于 pubspec 的 dev_dependencies，`.flutter-plugins-dependencies`
+  里也正确标记了 dev_dependency: true，但 Flutter 工具仍把它写进
+  `android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java`；
+- 该插件的 android 模块只提供 build.gradle.kts，未被 AGP 9 的插件加载器作为
+  subproject 纳入，javac 因此在编译期找不到符号。
+
+注：不是本次改动引入，是切到 Flutter 3.50.1 后暴露的环境问题（3.47.5 时构建正常）。
+
+处理：
+在 `compile*JavaWithJavac` 之前，把注册表里 integration_test 的那段 try/catch
+整段剔除（含 catch 日志行），其余内容保持与 Flutter 生成结果一致。
+
+选择这个方案的理由：
+- 不改 pubspec —— `flutter test` / `flutter drive integration_test` 照常可用；
+- 不依赖 Flutter 工具的版本行为，升级后仍然成立；
+- 只影响构建产物，源文件仍由 Flutter 正常生成（该文件本身被 gitignore）。
+
+验证：`.\scripts\md3.ps1 android-fast` 构建成功，产出
+MD3Music-6.4.1-lite-arm64-v8a-fast.apk（27.8 MB，versionCode 2056）。
+from :3137
+commit refs/heads/rust-local-force
+mark :3139
+author vcexml <3356141621@qq.com> 1795773399 +0800
+committer vcexml <3356141621@qq.com> 1795773399 +0800
+data 1562
+feat(local-music): 标签缺失时按目录结构推断专辑/艺术家（#251）
+
+issue #251：本地音乐未匹配在线信息时，希望直接用**文件自身的本地信息**
+组织专辑，而不是整库塌进「未知专辑」。
+
+原实现的兜底是死值：`metadata.album ?? '未知专辑'`。内嵌标签读不到时
+（m4a 的 moov box 在文件尾部被截断、MediaStore 未索引、非标准标签等）
+所有歌曲都会归进同一个「未知专辑」，本地音乐页的专辑视图因此失去意义。
+
+改动：
+- 新增 `inferAlbumFromPath` / `inferArtistFromPath`：标签缺失时按目录结构
+  推断（`专辑/曲目`、`艺术家/专辑/曲目` 两种常见布局都覆盖）；
+- 新增 `inferAlbumFromDir`：SAF 场景只知道文件所在目录，取目录最后一级
+  而非父级（直接复用 FromPath 会多退一层）；
+- 过滤 19 个通用音乐根目录名（Music / Download / 音乐 / 下载 / 无损音乐…），
+  不把根目录误当专辑名；盘符根与纯文件名一律返回 null，交给调用方落
+  「未知专辑」，不伪造数据；
+- 文件系统扫描（audio_scanner）与 SAF 扫描（local_music_repository）都接上，
+  内嵌标签仍为第一优先，推断只在标签为空时生效。
+
+优先级：内嵌标签 > 目录结构推断 > 「未知专辑」。
+
+验证：新增 8 个断言覆盖两种目录布局、通用根目录过滤、盘符边界与层级不足
+场景，`flutter test test/data/repositories/local_music_local_info_priority_test.dart`
+全部通过。
+from :3138
+commit refs/heads/rust-local-force
+mark :3140
+author vcexml <3356141621@qq.com> 1795773447 +0800
+committer vcexml <3356141621@qq.com> 1795773447 +0800
+data 1914
+fix(local-music): 外部编辑器改完标签后刷新缓存（#250）
+
+issue #250：本地无歌词的 m4a 用 Lyrico 改完后仍不显示歌词。
+
+根因是**三层缓存都不会失效**，而且刷新时机也不对：
+
+1. `LocalLyricLoader.loadForSongAsync` 只要 `cachedLyrics` 非空就直接返回，
+   完全不看文件是否已被改过；
+2. 歌曲的 title/artist/album/localLyrics 是**扫描那一刻的快照**，同时持久化在
+   shared_preferences（local_music_cached_songs）里，只重读文件不会改变访问器
+   看到的值；
+3. Lyrico 是**外部 Activity**：`launchLyricoEdit` 只能确认「已成功拉起」，
+   没有编辑完成回调。原实现即便如此也没做任何刷新；若只在拉起后立即刷新，
+   那次必然读到用户还没改完的文件。
+
+改动：
+- `local_lyric_loader`：普通文件路径**总是重读**（内嵌标签与同名 lrc 都可能
+  被改过）；重读无结果时才回退快照，避免临时 IO 问题把已有歌词弄丢。
+  `content://` 等读不了内嵌标签的来源仍沿用快照。
+- 新增 `LocalTagRefreshService`：监听 `AppLifecycleState.resumed`，在用户
+  **真正从 Lyrico 返回应用**时才刷新 —— 这是外部编辑器唯一可靠的完成时机。
+- `LocalMusicRepository.refreshTagsForPaths`：只重解析受影响的那几个文件并
+  合并回持久化缓存，不触发全库重扫（大曲库重扫代价极高）。
+- `LibraryProvider.refreshLocalTags`：同步内存索引与专辑/艺术家/文件夹分类，
+  否则 UI 拿到的仍是旧数据。
+- `song_list_item`：Lyrico 拉起成功后登记路径，等回前台刷新。
+
+验证：新增 3 个断言覆盖「无路径沿用快照 / content:// 沿用快照 / 文件不存在时
+回退快照不丢歌词」，`flutter test test/data/repositories/local_music_local_info_priority_test.dart`
+11 项全部通过。
+from :3139
+commit refs/heads/rust-local-force
+mark :3141
+author vcexml <3356141621@qq.com> 1795773513 +0800
+committer vcexml <3356141621@qq.com> 1795773513 +0800
+data 1870
+fix(android): content:// 兜底缓存的扩展名推断与完整性判定（#249）
+
+本地音乐从 MediaStore 取不到可直读路径时会把音频拷到 App 私有目录做兜底
+缓存，原实现有两个缺陷：
+
+1. `guessExt` 在 MIME 为 null 或 `application/octet-stream` 时一律返回 "mp3"。
+   实测把 .m4a 源文件缓存成 `<hash>.mp3`。字节流不受影响（Media3 靠嗅探选
+   解复用器，仍能解码），但音质标签与所有按扩展名判断的逻辑被误导。
+2. 命中缓存只判 `length > 0`。拷贝被中断（进程被杀/空间不足）留下的截断文件
+   会被永久复用；m4a 的 moov box 常在文件尾部，截断即无法解析，表现为
+   「这首歌永远打不开」。
+
+改动：
+- `guessExt` 增加 `displayName` 回退：MIME 缺失或不认识时用文件名真实扩展名，
+  最后才兜底 "mp3"（保持旧行为的最后一级）；
+- 抽出纯函数 `extensionFor(mime, displayName)` 与
+  `isCachedFileComplete(exists, actualLength, expectedSize)` 便于单测；
+- 完整性只用「小于」判截断，**不用等值**：MediaStore 的 SIZE 在部分设备上
+  过时或不准，等值校验会把本可播放的缓存判成损坏、每次播放重拷整首；
+- 拷贝改为「先写 `.part` 临时文件 → 校验非空 → 原子改名」，中断的拷贝永远
+  不会成为正式缓存；改名失败时若旧缓存仍可用则退回旧缓存（优于整首失败）；
+- 改名顺序不先删旧缓存：万一 rename 失败，旧文件（可能仍可用）不被毁掉；
+  POSIX 上 renameTo 本就覆盖目标，同一文件系统内即原子操作。
+
+验证：新增 `MediaStoreCacheExtTest`，覆盖「MIME 优先于误导性文件名」「MIME 为
+octet-stream 时用文件名兜底」「截断缓存判为不可用」「SIZE 偏高时仍判可用」等场景。
+from :3140
+commit refs/heads/rust-local-force
+mark :3142
+author github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1795782775 +0000
+committer github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1795782775 +0000
+data 32
+chore: update GitHub star trend
+from :3141
+commit refs/heads/rust-local-force
+mark :3143
+author vcexml <3356141621@qq.com> 1795832907 +0800
+committer vcexml <3356141621@qq.com> 1795832933 +0800
+data 1370
+fix(just_audio): 焦点抑制下 play() 空转导致恢复播放无效（#254）
+
+issue #254 报「切歌/暂停恢复后无声，resume 反复点也无效、只能 force-stop」。
+审查确认报告者的病因推断（AudioPlayer 实例丢失）不成立，但原生侧确有两处
+真实缺陷会让播放器卡在「UI 在播、系统无声」的粘滞态：
+
+1. play() 在 playWhenReady=true 时直接 early return。而播放器被 Media3
+   焦点抑制时，只设 playbackSuppressionReason、pwr 仍为 true —— 于是 Dart
+   层所有 play()/resume() 全部变成空操作：UI 位置按墙钟外推、系统侧却没有
+   活跃 AudioTrack，只有 force-stop 能恢复。现在检测到抑制即补一次
+   setPlayWhenReady(true)，真正重新申请焦点；仍拿不到则退回 pwr=false，
+   Dart 侧据此正确显示暂停，而不是一直假装在播。
+
+2. setIgnoreAudioFocus / setForceKeepPlaying 是全进程 static，却被每个
+   实例的 dispose() 无条件复位。交叉淡化回收辅播放器、换源触发 idle、任一路
+   出错自动 deactivate，都会把仍在播的主播放器的「跳过 Media3 焦点处理」保护
+   悄悄摘掉，下一次 LOSS_TRANSIENT 直接落进抑制态。改为仅在最后一个实例销毁
+   时复位；unregisterPlayer 相应前移到判定之前，否则 isEmpty() 永远为假。
+from :3142
+commit refs/heads/rust-local-force
+mark :3144
+author vcexml <3356141621@qq.com> 1795832916 +0800
+committer vcexml <3356141621@qq.com> 1795832933 +0800
+data 1281
+fix(player): 暂停/停止后补写目标音量，修无声残留态（#254）
+
+issue #254 的另一条真实成因（纯 Dart 层）：
+bortCrossfade(keepVolume: true) 由 pause()/stop() 触发，刻意跳过音量恢复
+以免暂停前音量先弹上去；但此后没有任何补写，而 PlayerProvider 的恢复淡入只在
+「暂停淡入淡出」开启时才写音量（该开关默认关闭）。于是「淡化/淡出中被暂停 →
+再点播放」得到 playing=true、进度在走、却完全无声，且反复点播放也修不回来
+（再没有代码会写这个音量）。
+
+改动：
+- pause()/stop() 在**已生效之后**补写目标音量 —— 此时静音，写入不可闻，
+  既保留 keepVolume「别在暂停前弹上去」的原意，又保证下次恢复一定有声；
+- 补写统一走 _applyVolumes，与伴唱比例、响度归一衰减同口径；
+- 交叉淡化斜坡推进中保持沉默（斜坡与外部 setVolume 抢同一通道正是切歌爆音/
+  音量忽大忽小的已知来源），交给斜坡自行收尾；
+- 判据抽成纯函数 canRestoreVolumeAfterSilence 便于单测。
+
+测试：新增 test/core/services/audio_silent_recovery_test.dart 钉住「非淡化
+可补写 / 淡化中必须沉默」。flutter analyze 0 error。
+from :3143
+commit refs/heads/rust-local-force
+mark :3145
+author vcexml <3356141621@qq.com> 1795835174 +0800
+committer vcexml <3356141621@qq.com> 1795835174 +0800
+data 1209
+fix(windows): 启动器不再整块重建环境变量，修重复键导致的崩溃（#253）
+
+便携版根启动器的旧写法 start.EnvironmentVariables["PATH"] = ... 有两个坑：
+
+1. getter 会把当前进程**全部**环境变量枚举一遍再整块重建（本机实测 98 个），
+   纯属无谓开销；
+2. 对畸形环境不健壮：若环境块里存在仅大小写不同的重复键（如 http_proxy 与
+   HTTP_PROXY 同时存在），getter 内部构造 Hashtable 会抛 ArgumentException
+   （Hashtable.Insert），启动器直接崩成 0xE0434352（.NET 未处理异常）。
+
+注意反直觉点：EnvironmentVariables 的实际类型是 StringDictionaryWithComparer
+（大小写不敏感），**直接对索引器赋值本身不会崩**，崩在 getter 建表那一步。
+
+改法：UseShellExecute=false 时子进程本就继承父进程环境块，因此改自己的 PATH
+再启动即可，等价且更省。
+
+实测（用 CreateProcessW 直接构造真重复键环境块；注意不能用 cmd set —— 同名变量
+会被覆盖，造不出真重复键）：
+  旧启动器 + 真重复键 → exit=0xE0434352（崩溃）
+  新启动器 + 真重复键 → exit=0x00000000（正常）
+from :3144
+commit refs/heads/rust-local-force
+mark :3146
+author vcexml <3356141621@qq.com> 1795835214 +0800
+committer vcexml <3356141621@qq.com> 1795835214 +0800
+data 1562
+fix(windows): 启动器加系统版本闸门，替代「丢失 api-ms-win-*」弹窗（#253）
+
+issue #253 的「无法启动此程序，因为计算机中丢失
+api-ms-win-core-console-l1-2-0.dll」不是包坏了，而是最低系统版本没声明：
+
+解析 App\md3Music.exe 的 PE 导入表可确认它真实依赖该 api set（以及
+api-ms-win-crt-* 等），这些 api set 随 Windows 10 1703（build 15063）才进入系统。
+Win10 1607 / build 14393 / LTSB 2016 上双击必然失败，用户只能看到一个
+指向系统 DLL 的弹窗，无法判断是「系统太老」还是「下载损坏」。
+
+改动：
+- 启动器用 RtlGetVersion 读 build，低于 15063 弹可读提示并返回 3；
+- 另用 LoadLibraryW 探测该 api set 是否可加载（系统组件被精简的场景）。
+
+两个必须避开的下沉坑：
+- 不能用 Environment.OSVersion / GetVersionEx：受兼容性清单影响会谎报。
+  本机实测 Environment.OSVersion 返回 6.2.9200（Win8），真实是 build 26300，
+  按它判断会把所有机器都误拦。
+- 不能用 File.Exists 判断 api set：System32 下没有同名实体文件（api set 由
+  加载器按 apiset schema 解析到真实宿主 DLL），File.Exists 恒为假会全拦。
+  本机实测该路径 Test-Path 为 false。
+
+读不到 build（调用失败）时放行，不因探测失败去拦用户。
+
+实测：本机 build 26300 通过闸门、自检 exit=0、正常拉起子进程成功；
+判据表 14393→BLOCK / 15063→PASS / 17763→PASS / 19045→PASS / 26300→PASS / 0→PASS。
+from :3145
+commit refs/heads/rust-local-force
+mark :3147
+author vcexml <3356141621@qq.com> 1795835263 +0800
+committer vcexml <3356141621@qq.com> 1795835263 +0800
+data 1114
+feat(windows): 便携版启动器自动开启崩溃转储，为 0xC0000409 取证（#253）
+
+issue #253 的问题 2「托盘出现约 2 秒后进程自动退出，退出码 0xC0000409」
+（STATUS_STACK_BUFFER_OVERRUN / __fastfail）目前**无法定位** —— 缺的就是崩溃转储。
+这种情况下任何代码改动都是猜测，只会掩盖问题。
+
+启动器因此为 App\md3Music.exe 写当前用户级的 WER LocalDumps 配置：
+  HKCU\...\Windows Error Reporting\LocalDumps\md3Music.exe
+    DumpFolder = %LOCALAPPDATA%\MD3Music\crash-dumps  (ExpandString)
+    DumpType   = 1  (mini dump：够还原调用栈，体积可控)
+    DumpCount  = 5
+
+设计要点：
+- 走 HKCU 而不是 HKLM：不需要管理员权限，不弹 UAC；
+- 只在同名键**不存在**时写入，不覆盖用户已有配置；
+- 写失败静默吞掉 —— 拿不到注册表权限不能拦住启动；
+- 传 --md3-no-crash-dumps 可跳过（排障时用来做对照）。
+
+实测：正常启动后键与目录均正确生成（DumpFolder/DumpType=1/DumpCount=5）；
+带 --md3-no-crash-dumps 启动则完全不写键。
+from :3146
+commit refs/heads/rust-local-force
+mark :3148
+author vcexml <3356141621@qq.com> 1795835269 +0800
+committer vcexml <3356141621@qq.com> 1795835269 +0800
+data 1095
+docs(windows): 写明最低系统 1703，并补 W21 启动器专题（#253）
+
+- README 常见问题补上运行门槛：**Windows 10 1703（build 15063）或更高，x64**，
+  并说明更老系统会看到「丢失 api-ms-win-*」弹窗及其原因；同时告知崩溃转储位置
+  %LOCALAPPDATA%\MD3Music\crash-dumps，方便用户提 issue 时附 .dmp。
+- docs/agents/windows-desktop.md 新增 W21「便携版根启动器」，记录三个必须避开的
+  坑（都是本机实测结论，不是推断）：
+    1. 版本判断必须用 RtlGetVersion —— Environment.OSVersion 本机返回 6.2.9200
+       （谎报成 Win8），真实 build 26300，按它会把所有机器误拦；
+    2. api set 存在性只能用 LoadLibrary 探测 —— System32 下没有同名实体文件，
+       File.Exists 恒为假会全拦；
+    3. 构造「大小写重复键」回归不能用 cmd set（同名变量会被覆盖，造不出真重复键），
+       必须 CreateProcessW 直接传手工拼的环境块。
+  另记录 WER LocalDumps 的 HKCU 口径与 --md3-no-crash-dumps 开关。
+from :3147
+commit refs/heads/rust-local-force
+mark :3149
+author vcexml <3356141621@qq.com> 1795839271 +0800
+committer vcexml <3356141621@qq.com> 1795839271 +0800
+data 1743
+feat(login): 登录后延时 10s 自动签到，避免无会员无法听歌
+
+此前自动签到**只**在 App 启动的 _autoConnect 链路里调用。用户「先开着 App、
+后来才登录」时全程不会签到 → 没有畅听会员 → 听歌被拦，且 App 内没有任何
+入口提示这件事。
+
+改动：
+- 新增 _schedulePostLoginSignIn()，登录成功后延时 10s 触发
+  autoReceiveVipIfNeeded()（含概念版双签到）；
+- 接入两条登录成功收敛点：completeThirdPartyLogin（手机/多账号/微信/QQ）
+  与 checkQrCode（App 扫码）；
+- 对外暴露 kPostLoginSignInDelay 常量，便于 UI 文案与文档引用。
+
+为什么延时而不是立即：登录瞬间资料与凭证刚落地，紧接着还有一串首屏请求
+（用户信息、歌单、签到日历）。同帧打签到接口容易撞上二次安全验证（20028）
+或触发接口风控。留 10s 让首屏稳定后再补签到。
+
+取消语义（容易漏的部分，已一并处理）：
+- logout / removeAccount / switchAccount → 取消待执行任务，否则会拿残留凭证
+  给已登出或已切走的账号补签；
+- dispose → 取消，否则 provider 销毁后仍会跑一次请求，并可能因
+  notifyListeners 抛「used after dispose」；
+- Timer 回调内再判一次 _isLoggedIn，作为第二道保险。
+
+测试：新增 test/providers/kugou_post_login_signin_test.dart，用 fake_async
+精确控时钉住四条语义：
+  1) 9.9s 时签到请求数为 0；2) 越过 10s 恰好触发；
+  3) 10s 内登出不签到；4) 10s 内切号则旧任务作废；5) 阈值常量恒为 10s。
+flutter analyze 0 issue；既有 kugou 回归（provider / third_party_login /
+account_switch_navigation）30 例全绿。
+from :3148
+commit refs/heads/rust-local-force
+mark :3150
+author vcexml <3356141621@qq.com> 1795841920 +0800
+committer vcexml <3356141621@qq.com> 1795841920 +0800
+data 1167
+fix(login): 切换账号后补签到，修多账号切换永远签不上到
+
+2026-11-28 真机日志：12:22:25 切到账号 884062510 之后几分钟仍无任何签到请求。
+
+根因：switchAccount 里只有 _cancelPendingSignIn()（取消上一个账号的定时
+任务），却从未为新账号调度。于是多账号用户在账号间切换时，切过去的那个号
+永远签不上到，拿不到畅听会员，听歌被拦。
+
+这与「登录后 10s 自动签到」是两条独立路径：登录收敛点只有
+completeThirdPartyLogin（手机/多账号/微信/QQ）与 checkQrCode（App 扫码），
+switchAccount 是第三条，上一轮漏掉了它。
+
+改动：
+- switchAccount 成功分支末尾补 _schedulePostLoginSignIn()，走同一套
+  10s 延时与取消语义；
+- 新增 kSignInSchedulingEntryPoints 常量，把三个必须调度签到的收敛点
+  固化下来，供回归测试锁定——以后新增登录方式忘了接线会直接测出来。
+
+真机验证（Redmi 24117RK2CC / Android 17）：
+  12:50:16 ✅ 已切换到账号: 2561143112
+  12:50:26 [SIGN_IN][auto] claim: {status: 1, error_code: 0}   ← 10.4s，真领取成功
+from :3149
+commit refs/heads/rust-local-force
+mark :3151
+author vcexml <3356141621@qq.com> 1795841972 +0800
+committer vcexml <3356141621@qq.com> 1795841972 +0800
+data 1608
+fix(login): 297002 视为「今日已升级」，修日历不打勾与资料不刷新
+
+真机日志（2026-11-28）显示自动签到的两个请求都走 502 包装体：
+  claim   → {status: 0, error_code: 131001}
+  upgrade → {status: 0, error_code: 297002, error_msg: 已经领取过升级vip奖励}
+
+claim 的 131001 本来就在白名单里，但 upgrade 只认 20030/131001，漏掉 297002
+后判定为失败。后果不是「没发请求」，而是发完请求后整段逻辑被跳过：
+
+  await _markSignedToday();    // ← 日历打勾
+  await _fetchUserInfo();      // ← 资料刷新
+  await getVipMonthRecord();   // ← 会员记录刷新
+
+用户体感就是「没有自动签到、签到日历也不打勾」。
+
+改动：
+- 自动路径的 upgrade 判定补 297002，并补上文案兜底
+  （_containsUpgradeDoneHint）——手动路径本来就有这个兜底，两条口径现在一致；
+- 手动路径（_signInYouthVip）同样补 297002；
+- 给自动签到补日志：这条链路此前**完全静默**，出问题时只能靠裸 502 反推。
+  现在会打 [SIGN_IN][auto] claim: ... 与「判定成功，标记今日已签并刷新资料
+  与打卡记录」，失败也有对应留痕；
+- 新增测试：mock 出与真机同形的 502 + 297002，断言仍标记已签；另覆盖
+  「所有登录方式都必须触发自动签到」三条路径。
+
+真机验证（Redmi 24117RK2CC / Android 17，已签到账号的幂等场景）：
+  12:54:59 response=502 {error_code: 297002}
+  12:54:59 [SIGN_IN][auto] 判定成功，标记今日已签并刷新资料与打卡记录
+from :3150
+commit refs/heads/rust-local-force
+mark :3152
+author vcexml <3356141621@qq.com> 1795851535 +0800
+committer vcexml <3356141621@qq.com> 1795851535 +0800
+data 2307
+fix(just_audio): 焦点判据改用真实持有态，修 #254 修复未生效
+
+上一版（63e08a4）用 playbackSuppressionReason != NONE 判断是否要重新申请
+焦点，被报告者 2026-11-28 的手表日志证伪 —— 真机现场的 suppression 是 0，
+该条件恒为假，修复一次都没执行。
+
+真机时间线（SU8M / Android 8.0 / MT6737M）：
+  24.285  abandonAudioFocus()            ← stop() 传 IDLE 触发放弃，焦点栈变空
+  24.302  player: state=2 pwr=true        ← pwr 仍是 true
+  24.334  startRenderers QUICK pwr=true suppression=0  ← 抑制是 NONE
+  24.348  sink.pause()                    ← 13ms 后被暂停
+  之后 5 秒内再无任何 play，直到无声
+
+根因：stop() 走 updateAudioFocus(pwr, STATE_IDLE)，shouldHandleAudioFocus(IDLE)
+为 false → 放弃焦点（系统焦点栈变空），但 **pwr 保持 true**。于是
+「pwr=true + suppression=NONE + 无焦点」成为一个用 pwr / suppression 都发现
+不了的畸形状态；而 pwr=true 又恰好命中 play() 的 early-return，再没人
+requestAudioFocus。
+
+改动：
+- AudioFocusManager 新增 hasAudioFocus()（读 audioFocusState == HAVE_FOCUS）
+  与 isAudioFocusIgnored()；
+- ExoPlayer 接口新增 hasAudioFocus()，ExoPlayerImpl 实现（走应用线程校验），
+  SimpleExoPlayer 透传；
+- AudioPlayer.play() 判据改为 !isAudioFocusIgnored() && !hasAudioFocus()，
+  丢焦点时补一次 setPlayWhenReady(true)。
+
+为什么要排除 isAudioFocusIgnored：「允许与其他应用同时播放音频」模式本来就
+不持有焦点（updateAudioFocus 每次直接 abandon 并返回 PLAY_WHEN_READY），
+只看 hasAudioFocus 会误判成丢焦点并反复下发 setPlayWhenReady。
+
+验证：
+- :just_audio:compileDebugJavaWithJavac 通过；
+- 手机（Redmi 24117RK2CC / Android 17）实测正常播放、连切五首、酷狗抢焦点
+  后恢复均正常，maxAmplitude/posUs 持续前进，无回归；
+- 修复分支在手机上不可达（该机无声态是 pwr=false，走 Media3 原生恢复路径），
+  #254 的实际效果仍需手表验证。
+
+已知残留：手机上构造的「酷狗抢焦点」场景得到 pwr=false + 位置冻结，与手表
+的 pwr=true + 无焦点是两条不同分支，故本机无法证明本修复对 #254 有效。
+from :3151
+commit refs/heads/rust-local-force
+mark :3153
+author github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1795866827 +0000
+committer github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1795866827 +0000
+data 32
+chore: update GitHub star trend
+from :3152
+commit refs/heads/rust-local-force
+mark :3154
+author vcexml <3356141621@qq.com> 1795867195 +0800
+committer vcexml <3356141621@qq.com> 1795867291 +0800
+data 1384
+feat(just_audio): 给 stop/disableRenderer 补调用栈取证日志（#254）
+
+issue #254 排查中，真机（SU8M / Android 8.0）出现过 resume 后 ~661ms
+「sink.pause → flush → codec release → reset」四连，焦点随即被 abandon
+且不再申请，导致无声。但既有日志在所有 tag 里都看不到是谁调的 stop()：
+连 stopRenderers 都没打印，说明走的不是渲染器停摆路径。
+
+补三条限次（8/8/6 次）带调用栈的日志：
+
+1. ExoPlayerImpl.stop() → 打印 pwr/state/posUs + 调用栈；
+2. ExoPlayerImplInternal.stopInternal() → 打印 ack（true=应用侧显式 stop，
+   false=播放器内部停止）+ 调用栈；
+3. ExoPlayerImplInternal.disableRenderer() → 「disableRenderer (single)」
+   + 调用栈，带 renderer/state/pwr/posUs/enabledBefore。
+
+第 3 条是关键：原有 churn 探针只在「1s 内 disable 20 次」时打栈，
+而真机遇到的是**单次** disable，完全无痕。现在单次也会打印。
+
+限次是为了不让自动切歌场景把日志刷爆。
+
+实测价值：正是靠这三条栈，报告者抓到了
+  ExoPlayerImpl.stop() ← MediaSessionStub ← MediaSessionImpl
+  .onMediaButtonEvent ← MediaSessionService.onStartCommand
+即「桌面系统媒体小部件的 KEYCODE_MEDIA_STOP 被映射成 player.stop()」，
+这条证据直接定位了后续两笔修复的根因。
+from :3153
+commit refs/heads/rust-local-force
+mark :3155
+author vcexml <3356141621@qq.com> 1795867270 +0800
+committer vcexml <3356141621@qq.com> 1795867291 +0800
+data 2266
+fix(just_audio): legacy onStop 降级为 pause + IDLE 死锁自愈（#254）
+
+真机根因（SU8M / Android 8.0，报告者抓到调用栈）：
+
+  桌面系统媒体小部件发 KEYCODE_MEDIA_STOP
+    → MediaSessionImpl.applyMediaButtonKeyEvent
+    → MediaSessionLegacyStub.onStop() → PlayerWrapper.stop()
+    → ExoPlayerImpl.stop()
+    → updateAudioFocus(pwr, STATE_IDLE) → abandonAudioFocus()（焦点栈清空）
+    → stopInternal → resetInternal → disableRenderer → codec: release
+    → setState(IDLE)
+
+之后任何 play（界面 resume / MCP play_song / 媒体键）都会：
+  load() 取 shouldPlayWhenReady = getPlayWhenReady() = **false**
+  → setMediaSources + prepare 进 BUFFERING，但没人把 pwr 置 true
+  → 而 IDLE 态下 setPlayWhenReady(true) 也不会申请焦点
+    （shouldHandleAudioFocus(IDLE)=false）
+  → pwr 恒 false → 永不 requestAudioFocus → 无声死锁，只能 force-stop
+
+报告者实测：stop 之后 requestAudioFocus 计数恒为 1（停在 stop 之前那次），
+pwr=false 心跳 28 次、pwr=true 仅 1 次。
+
+三处改动：
+
+1. MediaSessionLegacyStub.onStop() 不再调 player.stop()，改为 pause 语义
+   （Util.handlePauseButtonAction）。外部控制器的「停止」在本 App 就是「停止
+   出声但保留可恢复性」——位置、会话、焦点都保住，下次 play 直接恢复；真正的
+   销毁仍走 Dart 的 dispose 路径。这是切断触发源。
+
+2. AudioPlayer.play() 检测到「STATE_IDLE 但时间线非空」时先 prepare() 把状态
+   推出 IDLE，再 setPlayWhenReady(true)，让 updateAudioFocus 真正
+   requestAudioFocus。这是死锁自愈。
+
+3. AudioPlayer.load() 增加恢复判据：换源前处于 IDLE 且本实例播过（everPlayed）
+   则恢复播放意图。给已经进入死锁的实例兜底，无需 force-stop。
+
+判据不会误伤三种场景：正常暂停切歌是 state=READY（不进分支）；冷启动首播
+everPlayed=false（不干预）；只有「被外部 stop 成 IDLE 且播过」才恢复。
+
+验证：:just_audio:compileDebugJavaWithJavac 通过；三处改动逻辑已逐场景推演。
+#254 的实际效果仍需手表真机验证（复现路径：桌面媒体卡片按暂停 → 再播放）。
+from :3154
+commit refs/heads/rust-local-force
+mark :3156
+author vcexml <3356141621@qq.com> 1795912699 +0800
+committer vcexml <3356141621@qq.com> 1795912699 +0800
+data 1831
+fix(just_audio): KEYCODE_MEDIA_STOP 键码路径也降级为 pause（#254）
+
+上一版只改了 MediaSessionCompat.Callback.onStop 那条 legacy 路径，
+漏掉了 media button 键码这条**独立的**第二条路径。报告者用对照实验证明：
+
+  02:39:27.287  abandonAudioFocus()    ← 手动 input keyevent 86
+  02:39:27.331  requestAudioFocus()    ← 44ms 自愈生效（IDLE 自愈起作用）
+  02:39:35.207  ExoPlayerImpl.stop() pwr=true state=3
+                at MediaSessionImpl.applyMediaButtonKeyEvent(1363)
+  02:39:35.208  abandonAudioFocus()    ← 没有 re-request，死亡
+
+同一入口 onMediaButtonEvent，手动发的 STOP 走 LegacyStub.onStop（已改 pause
+且能自愈），而系统派发的 STOP 走 applyMediaButtonKeyEvent 的
+KEYCODE_MEDIA_STOP 分支（仍是 stopForControllerInfo → PlayerWrapper.stop()）。
+
+根因链（报告者实测闭环）：vendor SystemUI com.jx.sysui（uid 1000，持有
+BIND_NOTIFICATION_LISTENER_SERVICE）反复 cancel 本 App 的媒体通知（每秒多次，
+因为 App 每次进度/封面更新都会 enqueue）；Android 8 的 MediaSessionService
+在「媒体通知被移除」时向 session 派发 KEYCODE_MEDIA_STOP，于是落到本分支，
+stop() → IDLE + abandonAudioFocus → 无声死锁。报告者禁用该 vendor UI 后所有
+场景恢复，验证了这条链。
+
+改动：KEYCODE_MEDIA_STOP 分支改为 pause 语义（pwr=true 时 pause，
+pwr=false 时幂等无操作），与 LegacyStub.onStop 保持同一口径。保留渲染器、
+位置与会话，vendor UI 的通知清理风暴即无害化。
+
+验证：:just_audio:compileDebugJavaWithJavac 通过；导出树源码确认该分支已无
+stopForControllerInfo 调用（仅注释提及），实际调用 pauseForControllerInfo。
+公开版包内确认不含私有原生模块。
+from :3155
+commit refs/heads/rust-local-force
+mark :3157
+author vcexml <3356141621@qq.com> 1795912903 +0800
+committer vcexml <3356141621@qq.com> 1795912903 +0800
+data 1487
+docs(agents): 新增播放链路失守模式专题，改播放链路必读
+
+issue #254 从「无声」到闭环，经历 4 次错误归因、3 次修复未命中。把教训
+固化成专题，避免重犯：
+
+1. 四种「UI 在走、系统无声」的形态（焦点抑制 / 焦点已丢 / IDLE 死锁 /
+   音量残留），Dart 侧表现完全一致但修法完全不同，必须先取日志区分。
+2. 4 次误判逐条记录：
+   - 相信报告者的病因推断（no active AudioPlayer 其实是设计内 pending）；
+   - 把 media3 哨兵值 1e12 当成时间戳损坏（真实位置 = 打印值 − 1e12）；
+   - 用 dumpsys state=0 推断实例丢失（只说明那一帧 IDLE）；
+   - 用 cmd set 构造重复键测试环境变量（同名覆盖，实验本身无效）。
+3. 3 次修复未命中：suppression 判据恒假 / 改在不可达分支 / 只覆盖两条
+   STOP 路径之一。
+4. 两条独立的 KEYCODE_MEDIA_STOP 路径（legacy onStop 与
+   applyMediaButtonKeyEvent），改一处会出现「手动按键正常、系统派发仍死」。
+5. 取证基础设施：三条调用栈日志的位置与用途，以及系统侧三条必查证据。
+6. 环境特异性：本机（Android 17 / Win11）无法验证低端旧机问题，
+   手机测出的 pwr=false 与手表的 pwr=true 是不同分支。
+7. 修改播放链路的强制检查清单与回归清单。
+
+同时在 AGENTS.md 任务表、docs/agents/README.md、media-session.md 三处接入索引。
+from :3156
+commit refs/heads/rust-local-force
+mark :3158
+author github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1795953796 +0000
+committer github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1795953796 +0000
+data 32
+chore: update GitHub star trend
+from :3157
+commit refs/heads/rust-local-force
+mark :3159
+author dwj <1004661197@qq.com> 1796002502 +0800
+committer vcexml <3356141621@qq.com> 1796003062 +0800
+data 1357
+feat(android): 新增悬浮歌词状态栏模式，支持横竖屏独立宽度（PR #258）
+
+原提交：dwj <1004661197@qq.com>（PR #258），因目标分支为公开树
+rust-local-force，与私有主线无共同祖先，本次按功能手工适配到 rust-local-two，
+保留原作者信息。
+
+功能：酷狗风格的状态栏歌词。通过悬浮窗在状态栏区域绘制透明单行歌词，
+播放器切后台仍可显示；与原有桌面歌词面板共用启停开关、两种渲染模式互斥，
+桌面模式仍为默认且行为不变。
+
+- 横屏、竖屏各自独立的显示宽度（占当前屏幕宽度百分比，默认 30% / 55%）
+- 字号五档（12/14/16/18/22，默认 14dp）与配置持久化
+- 含「调整尺寸后歌词消失」「重启后字号恢复异常」两处修复
+
+适配说明（与公开树的差异）：
+- 保留 MainActivity 中 MetadataWriterPlugin 注册——公开树的剥离结果不能
+  带到私有树；
+- 面板的错误提示由 SnackBar 改为原生 showToast()，与本项目通知约定一致；
+- 重新生成设置搜索索引（新增「状态栏歌词字号」条目）。
+
+验证：flutter analyze 0 error；Kotlin 编译通过；PR 自带 3 个宽度测试通过；
+极速 APK 构建成功（27.9 MB）并确认包含 StatusBarLyricView /
+setStatusBarLyricMode / handleSetStatusBarMode。
+from :3158
+commit refs/heads/rust-local-force
+mark :3160
+author vcexml <3356141621@qq.com> 1796003048 +0800
+committer vcexml <3356141621@qq.com> 1796003062 +0800
+data 262
+docs(readme): 贡献者致谢补充 dwj20011206（PR #258）
+
+状态栏歌词功能（悬浮窗实现、横竖屏独立宽度，PR #258）由 dwj20011206 贡献。
+README 两处补齐：致谢章节记录功能来源，贡献者头像墙加入其主页链接。
+from :3159
+commit refs/heads/rust-local-force
+mark :3161
+author Koshca <155223948+Saul-Soul@users.noreply.github.com> 1796003753 +0800
+committer vcexml <3356141621@qq.com> 1796003753 +0800
+data 1788
+feat(player): 增加歌单来源持久化与封面播放交互（PR #196）
+
+原提交：Koshca <155223948+Saul-Soul@users.noreply.github.com>（PR #196）。
+
+- PlayerStateRepository 增加播放来源歌单标识的读写与清理，队列替换时保存、
+  冷启动可读；歌单页与收藏页整单播放入口统一传 globalCollectionId ?? id
+- 收藏页歌单封面改为四态交互：空闲单击预览（3 秒超时退回）、预览再单击播放、
+  播放中单击暂停/恢复
+- 新增 playlist_cover_morph.dart（三角↔波形连贯形变，挂共享
+  PlayerFrameDriver，TickerMode/前后台即摘）与对应测试
+- 收藏页三个 Tab 空态统一 AppEmptyState；分组操作收进 ⋯ 弹层
+- 歌单编辑由页面改为弹窗（playlist_edit_page → playlist_edit_dialog）
+- 新增 scripts/tools/dev-fast.ps1（rust-check/rust-test/dart-analyze/dart-test）
+- 删除 .qoder/repowiki 生成知识库；重整 AGENTS.md 与 docs/agents 各专题
+
+本地适配（与 PR 分支的差异）：
+- 文档冲突按「保留主线新增内容」解决（rendering-performance 的 17 条、
+  troubleshooting 4.20、windows-desktop 目录、lyric-animation-params）；
+- jniLibs 的 libkugou_server.so 保留主线版本（本机构建 2026-11-30 9:17，
+  体积大于 PR 分支产物）；
+- 补入 PR 遗漏合入的 playlist_edit_dialog.dart，并删除旧
+  playlist_edit_page.dart 与其测试（PR 已重命名）。
+
+验证：flutter analyze 0 error；playlist / user / providers 串行测试全通过。
+
+已知问题（PR 自带，未修改）：test/modules/user/favorites_page_sort_sync_test.dart
+按工具提示「编辑模式」查找按钮，而实现的分组头按钮 tooltip 是「更多操作」，
+该 5 个用例在 PR 分支同样失败。
+from :3160
+commit refs/heads/rust-local-force
+mark :3162
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1794668651 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1794668651 +0800
+data 282
+feat: 新增 Android 液态玻璃外观功能
+
+- 引入 prism_ui 依赖实现玻璃组件
+- 新增液态玻璃全局开关及设置项
+- 适配底栏、播放器等页面控件为玻璃样式
+- 新增玻璃组件本地化支持
+- 玻璃模式下悬浮播放器随开关自动联动
+from :2933
+commit refs/heads/rust-local-force
+mark :3163
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1794672020 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1794672020 +0800
+data 294
+feat: 新增液态玻璃绘制质量档位设置
+
+新增标准/极致两个绘制质量档位，支持全局切换并持久化保存
+适配所有页面的布局调整，配合顶栏渐变遮罩实现玻璃效果
+新增玻璃控制组件与相关工具方法，优化悬浮播放器位置适配
+from :3162
+commit refs/heads/rust-local-force
+mark :3164
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1794673508 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1794673508 +0800
+data 73
+feat: 为多个页面添加液态玻璃返回按钮并优化相关组件
+from :3163
+commit refs/heads/rust-local-force
+mark :3165
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1794674135 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1794674135 +0800
+data 295
+refactor: 统一玻璃模式下顶栏图标按钮样式
+
+在 glass_controls 中新增统一图标尺寸常量 kGlassBarIconSide，替换各页面中使用的 IconButton 为 AppIconButton，移除旧的尺寸计算逻辑，确保玻璃模式下顶栏图标大小一致，优化视觉统一性。
+from :3164
+commit refs/heads/rust-local-force
+mark :3166
+author Little-White3110 <53994162+Little-White3110@users.noreply.github.com> 1794722178 +0800
+committer GitHub <noreply@github.com> 1794722178 +0800
+data 61
+Merge branch 'liquid-glass-2' into feat/android-liquid-glass
+from :3165
+merge :2951
+commit refs/heads/rust-local-force
+mark :3167
+author Little-White3110 <53994162+Little-White3110@users.noreply.github.com> 1794722192 +0800
+committer GitHub <noreply@github.com> 1794722192 +0800
+data 99
+Merge pull request #191 from Little-White3110/feat/android-liquid-glass
+
+Feat/android liquid glass
+from :2951
+merge :3166
+commit refs/heads/rust-local-force
+mark :3168
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795505642 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795505642 +0800
+data 533
+merge(rust-local-two): 将 Rust 主线 190 个提交合入液态玻璃分支
+
+冲突解决要点（两侧工作全部保留）：
+- responsive_layout: 合并进度源 _collapse + 车机断点逻辑与玻璃开关叠加；
+  _buildGlassDock 与 _buildCachedNavBar 并存；滚动吸附时长常量保留
+- brush/launchpad: 顶栏图标按钮统一 AppIconButton（保留定位 key、sideGutter）
+- secondary_mini_player: 同时导入 bottom_chrome_scope / bottom_chrome_sink
+- user_center_page: 采用共享 showExpiredAccountDialog
+from :3166
+merge :3126
+commit refs/heads/rust-local-force
+mark :3169
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795511453 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795511453 +0800
+data 1093
+fix(layout): 悬浮元素玻璃 Dock 抬升改为随收起进度连续衰减
+
+- 新增 resolveGlassDockRaise：抬升量 = dockSlotHeight × (1 − chromeCollapse)，替代旧的布尔二选一，消除路由转场末端与滚动吸附到位帧间的整段跳变（报障「先向上再向下 / 瞬移向下」即此）
+- secondary_mini_player 胶囊改用该连续量，读取 BottomChromeScope.chromeCollapseOf 快照，坞位不存在时兜底 1.0 使抬升归零，与旧布尔口径一致
+- coverflow 底部歌曲信息条同量上移，门控与胶囊存在性对齐：kSecondaryPlayerEnabled 关闭或沉浸（无 Dock）时返回 0，逐像素回落旧行为
+- library 页加号避让量在原有 playerInset + 12 上叠加同一份 glassRaise，避免胶囊压住加号
+- 非玻璃路径（含 TV 等一切不渲染 Dock 的布局）恒返回 0；collapse 非有限值按 Dock 在场兜底全抬，槽位高非有限或 ≤0 时归零
+- 补充 resolveGlassDockRaise 单元测试，覆盖完整抬升、线性减半、归零、端点钳制、非有限值兜底与玻璃关闭等场景
+from :3168
+commit refs/heads/rust-local-force
+mark :3170
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795513111 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795513111 +0800
+data 865
+feat(glass): 新增玻璃悬浮按钮 GlassFab 并调整平台判断口径
+
+- 新增 GlassFab：等价 M3EFab 中等档（直径 56dp、图标 24、圆角 16），玻璃开启时换正圆 LiquidGlass 加 ElasticPress 按压反馈，关闭时回落 M3EFab，图标颜色取 IconTheme 并回落 onSurface
+- kLiquidGlassSupported 平台判断由 dart:io 的 Platform.isAndroid 改为 defaultTargetPlatform == TargetPlatform.android，与全仓既有门控同源，flutter_test 默认目标平台即 android 使玻璃分支可在单测覆盖
+- library_page 悬浮按钮由 M3EFab 换成 GlassFab，补充 tooltip「扫描本地音乐」，注释同步说明玻璃分支自绘手势无焦点环
+- 新增 glass_fab_test 覆盖玻璃开/关两分支：非玻璃时回落 M3EFab 且点击触发回调，玻璃开启时仅挂载玻璃分支并验证 tooltip 与点击回调
+from :3169
+commit refs/heads/rust-local-force
+mark :3171
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795524965 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795524965 +0800
+data 1475
+feat(search): 搜索页接入液态玻璃，搜索框与类型切换行换玻璃件
+
+- 搜索框在玻璃模式下外套 prism LiquidGlass 胶囊，输入行为、防抖、历史、中文菜单与清除键沿用原 M3 SearchBar 真身；关闭时逐像素回落现状
+- 结果类型切换行在玻璃模式下换成 prism NavigationDock 本体，与底部导航同款实现，含按压缩镜、拖动跟手、松手吸附；TV 构建回落 TabBar 保持遥控焦点语义
+- 顶栏玻璃模式置透明，让整帧背景捕获把滚动内容折射进输入框胶囊与切换行，与底部 Dock 同款透过效果
+- 专辑详情、有声书搜索与搜索页路由形态的返回键统一走 glassBackLeading 正圆玻璃，关闭时回落 Material 自动 leading
+- _TabBarDelegate 由固定 TabBar 改为通用 child + extent + glass 字段，玻璃分支不垫底色、内容逐帧透出
+- 页面整树经 ListenableBuilder 订阅 kLiquidGlassEnabled，设置页翻转开关即时换型
+- 新增 glass_search_glyphs.dart，提供歌曲、专辑、歌手、歌单、歌词五个页签的 24×24 描边 Glyph 映射，未登记文案回落音符
+- kGlassBarIconSide 从 36 提到 40 与 Dock 选中透镜同量级；AppIconButton 留白改为对称 EdgeInsets.all(6)，宿主保持正方避免正圆被撑成椭圆
+- 新增 search_glass_test.dart，覆盖玻璃关回落、玻璃开拖动吸附触发类型切换、路由形态返回键与点击标签发出对应类型请求
+from :3170
+commit refs/heads/rust-local-force
+mark :3172
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795530309 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795530309 +0800
+data 776
+fix(ui): 修复液态玻璃下弹层末行被胶囊压住与搜索 Dock 死白
+
+- 库页底部弹层新增 sheetGlassInset：按壳层同源口径（Dock 抬升随收起过渡连续衰减 + 胶囊本体 64 + 间隙 12）抬高弹层底部留白，避免最后一行被悬浮胶囊或底栏压住；玻璃关或无浮舱时为 0，逐像素沿用现状
+- 搜索页 Dock 渲染改为 ClipRect + OverflowBox：保持自然布局宽度，仅露出「行高 + 投影位」高度，extent 由 insetOf+8 改为 heightOf+8，消除切换行与内容之间的死白，同时避免压 extent 触发库内 Flex 溢出
+- 新增 local_music_fab_clearance_test：验证玻璃开启、Dock 槽位高 94 时主页加号完整露出在悬浮胶囊之上，底缘距屏底不小于 94 + 64 + 8
+from :3171
+commit refs/heads/rust-local-force
+mark :3173
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795535848 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795535848 +0800
+data 1303
+feat(glass): 液态玻璃新增自定义档位与全参数调节
+
+- 新增 GlassTier 三档（标准/极致/自定义）替换原质量档 kLiquidGlassQuality，持久化键不变，新增 'custom' 值向前兼容
+- 新增 GlassStyleOverrides 全量参数覆盖对象（着色光学/磨砂折射/高光边缘/细线/底色共 20+ 槽位），JSON 序列化持久化，坏数据逐槽回落
+- 设置页新增「液态玻璃自定义」三级子页：配色风格四选一（柔和/染色/鲜艳/单色）、饱和度/亮度/对比补偿/磨砂模糊/雾面占比/雾面半径/折射强度/倒角弯曲/色散/高光强度/高光边宽/高光尾迹/端部聚焦/高光加亮/端点阴影/高光模糊/内描细线/外描占比等滑杆，以及玻璃底色取色器与恢复默认
+- 自定义档传给 prism 时按极致处理，保留完整参数空间（含 haze/dispersion 不被标准档剥离）
+- glassPillStyleOf 统一 mini player、search page、AppIconButton、GlassFab 四处调用点的样式来源，非自定义档直接返回 prism pill 预设
+- 各玻璃面板订阅 kGlassStyleOverrides，拖动参数即时生效；玻璃关闭时也可调参，数据持久保存，开启后沿用
+- 启动载入顺序固定为档位→自定义覆盖→总开关，避免开启帧先按默认画再跳
+from :3172
+commit refs/heads/rust-local-force
+mark :3174
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795539615 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795539615 +0800
+data 873
+feat(glass): 新增玻璃态二次确认弹窗并替换全站 AlertDialog
+
+- 新增 showGlassConfirmDialog 适配层：玻璃开走 prism 液态玻璃对话框，玻璃关逐像素还原 Material AlertDialog
+- 玻璃态弹窗落在根导航器上，复用 prism AlertMotionRouteMixin 的 iOS 26 弹性入场与玻璃遮罩动效
+- 玻璃态下转发应用字体与当前主题配色，避免深色模式遮罩过淡、字体退回系统默认
+- 支持 destructive 与 filled 参数：破坏性操作确认键转红，填充样式保留原有 error 背景
+- 将频道、歌单、评论、设置、用户中心等 20 余处确认弹窗统一迁移到新适配层
+- 登录引导弹窗改为异步等待确认结果后再跳转，避免在弹窗关闭前直接 push 路由
+- 补充 glass_dialog 单元测试与搜索页清空历史集成测试，覆盖玻璃开关两种路径
+from :3173
+commit refs/heads/rust-local-force
+mark :3175
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795540719 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795540719 +0800
+data 522
+feat(artist): 为歌手页写真按钮行增加玻璃模式支持
+
+- 新增 GlassCircleButton 组件，支持自定义直径、图标色与禁用态淡显
+- 歌手页写真底缘三按钮在玻璃开启时切换为玻璃圆钮，尺寸与间距保持一致
+- 玻璃开关与档位通过 ListenableBuilder 订阅，设置页切换后即时生效
+- 禁用态仅淡图标不套 Opacity，避免破坏玻璃面板的背景采样
+- 修复 TV 焦点下按钮禁用时无法聚焦的问题，统一 onSelect 与 onPressed 动作
+from :3174
+commit refs/heads/rust-local-force
+mark :3176
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795543115 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795543115 +0800
+data 448
+feat(glass): 详情页顶栏按钮适配液态玻璃与 alpha 渐变过渡
+
+歌单/听书详情/专辑/歌手页顶栏图标按钮换成正圆玻璃件，排序钮增加
+glass 模式并保持 M3E 下拉锚点；顶栏背景由 Color.lerp 改为 surface
+alpha 渐变（与主页一致），玻璃模式下透明让内容从栏下透出。
+歌手页遮罩跟随标题进度淡入淡出，不常驻。
+
+新增排序按钮玻璃模式 widget 测试。
+from :3175
+commit refs/heads/rust-local-force
+mark :3177
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795544708 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795544708 +0800
+data 339
+fix(glass): 修复三处液态玻璃质量问题
+
+悬浮播放器透明度改用 LiquidGlassFade，避免普通 Opacity 生成离屏层破坏玻璃背景采样；玻璃弹窗 SurfaceLevel 改由当前主题配色计算，深色模式不再回落浅色档；prismThemed 补转发应用字体，避免玻璃控件排版退回系统默认。
+from :3176
+commit refs/heads/rust-local-force
+mark :3178
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795544712 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795544712 +0800
+data 226
+docs(glass): 新增液态玻璃适配缺口审查报告
+
+按弹层、控件、页面结构、规范符合度四维度记录适配现状与缺口清单，附本次三处质量修复说明、验证结果与建议落地顺序。
+from :3177
+commit refs/heads/rust-local-force
+mark :3179
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795546768 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795546768 +0800
+data 1242
+feat(glass): 落地顶栏按钮、底部弹层与页签的液态玻璃适配
+
+按审查报告 §2.1-2.3 完成三块适配：
+
+1. 顶栏裸按钮统一换 AppIconButton/AppBackButton/AppTextButton（11 个文件），
+   消除「返回键已是玻璃、actions 仍是 Material」的同页不一致。
+2. 新增 glass_sheet 适配层（showGlassModalSheet/showGlassM3EModalSheet 双入口），
+   全仓 64 处底部弹层调用切换（原生 17 + M3E 47）。玻璃关逐参数回落原函数，
+   玻璃开走 prism 玻璃托盘 + LiquidGlassFade 入场；补透明 Material 祖先与
+   有界高度，保证既有 builder（ListTile/ListView/Expanded）行为不变。
+3. 新增 GlassTabBar 适配组件，6 个页面接入（library/favorites/blacklist/
+   ip_detail/sheet_square/import_playlist）。不绑定 controller 类型以兼容
+   material_ui 与 flutter/material 两套 TabController；library 顶栏高度改按
+   Dock 实际高度计算，不再用 116/64 硬编码。
+
+新增测试 glass_sheet_test（3 例）、glass_tab_bar_test（4 例）。
+全项目 flutter analyze 0 error；玻璃相关测试 27/27 通过。全量测试失败集合
+与 HEAD 基线逐条比对一致（均为既有问题，无本次回归）。
+from :3178
+commit refs/heads/rust-local-force
+mark :3180
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795573546 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795573546 +0800
+data 1070
+fix(glass): 修复页签不跟手/不透底、本地音乐搜索框、弹层动效
+
+1. 页签跟手与透底：GlassTabBar 从 prism NavigationDock 改为
+   「原生 TabBar 装进玻璃胶囊」。Dock 只吃离散 selectedIndex，左右滑
+   内容时指示器不跟随；原生 TabBar 指示器由 controller.animation 驱动，
+   天然逐帧跟手。指示器换成 iOS 26 风格圆角滑块，颜色取主题 primary。
+2. 透不过内容：library / favorites 的 AppBar 此前沿用主题实底 surface，
+   现改玻璃态透明 + GlassTopMask + extendBodyBehindAppBar，并补回
+   glassTopContentInset 避免首屏被栏压住。
+3. 本地音乐搜索框：补上玻璃胶囊（fillColor 玻璃态透明 + LiquidGlass
+   外层），与搜索页同口径。
+4. 弹层动效：入场改用 SpringSimulation 弹簧（500ms，带轻微过冲），
+   位移按剩余量平方衰减；关闭用加速下落不回弹。旧版是线性平移。
+
+测试：glass_tab_bar_test 重写（含跟手断言），glass_sheet_test 保留。
+全项目 analyze 0 error。
+from :3179
+commit refs/heads/rust-local-force
+mark :3181
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795574901 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795574901 +0800
+data 833
+fix(glass): 页签回滚 Dock 版、搜索页底部净空、弹层加回弹
+
+1. 页签：按用户反馈回滚到 prism NavigationDock 方案（原生 TabBar
+   套玻璃胶囊观感更差），保留 Dock 的原有视觉；library 的
+   _headerHeight 等配套逻辑一并恢复。
+2. 搜索页被遮挡：曲目/歌词/专辑/歌手/歌单五个结果列表都没有为
+   玻璃 Dock 抬升留出底部净空，最后几项被压住。统一改用
+   glassBottomContentInset(context, min: AppSpacing.sm)。
+3. 弹层回弹：之前想靠 SpringSimulation 做过冲，但 AnimationController
+   值域是 [0,1]，过冲会被 clamp 掉，所以看不到回弹。改为在面板内部用
+   Curves.easeOutBack 驱动位移（过冲由曲线产生），透明度单独走 easeOut
+   避免闪。移除无用的 custom simulation。
+from :3180
+commit refs/heads/rust-local-force
+mark :3182
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795576594 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795576594 +0800
+data 1485
+feat(glass): 页签角标与顶栏工具条、弹层拖拽收起、顶栏渐变遮罩
+
+1. 弹层支持拖动收起：面板顶部加拖拽区（把手 + 28dp 留白），
+   拖动直接改 route controller 的值，松手按速度/位移决定收起或弹回。
+   此前只有点空白遮罩能关，无法拖动。
+2. 收藏页 / 本地音乐页透底：两页 AppBar 改玻璃态透明 + GlassTopMask，
+   并开 extendBodyBehindAppBar；body 顶部补偿改为**含 bottom 页签区**的
+   完整 AppBar 高度（上一版只补了状态栏+工具栏，分类区压在列表上，
+   看起来脏）。收藏页的页签高度按 Dock/TabBar 实际值算。
+3. 页签角标：GlassTabBar 新增 badges（下标 → 文案），按 Dock 的
+   edgeMargin/barPadding/maxItemExtent 反推图标中心，画在图标右下角。
+   本地音乐接曲目数与文件夹数。
+4. 顶栏工具条：随机播放/定位/排序从曲目列表上方一行移到页面顶栏同一行
+   （SongsToolbarController 共享状态，SongsToolbarActions 渲染）。
+   收藏 tab / 远程存储仍用列表内自带行（showHeaderActions）。
+5. 删除按钮改正圆玻璃：folders_page 的移除索引、songs_page 的
+   随机/定位改 AppIconButton（此前是裸 IconButton，非正圆）。
+
+全项目 analyze 0 error；glass_sheet/glass_tab_bar/favorites/search 测试 13/13 通过。
+library 模块 5 个失败用例经 stash 基线复跑确认属既有问题，非本次引入。
+from :3181
+commit refs/heads/rust-local-force
+mark :3183
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795578719 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795578719 +0800
+data 961
+fix(glass): 顶栏内衬下沉到滚动视图，页签玻璃可采样滚动内容
+
+上一版用固定 SizedBox 占位避让顶栏，内容被永久挡在页签下方、
+滚不到栏后面，玻璃页签背后只剩底色（真机反馈「页签底下透不过
+内容」的真正根因）。
+
+- 移除 library / favorites body 顶部的固定占位；
+- 顶部内衬改为传进各 tab 的滚动视图 padding（SongsPage.topInset、
+  AlbumsPage / ArtistsPage / FoldersPage / _LocalFavoritesTab 同名参数、
+  favorites 的 _listTopInset），内容可以滚到栏下被玻璃采样，首屏
+  又不会压在搜索框/页签上；
+- GlassTopMask 新增 height 参数：顶栏带 bottom（搜索框+页签）时只
+  覆盖「状态栏+工具栏」，否则 flexibleSpace 会把页签区一起糊住。
+
+flutter analyze 全项目 0 error；玻璃相关测试 19/19 通过。
+local_music_controls 的 1 个失败经 stash 基线复跑确认属既有问题。
+from :3182
+commit refs/heads/rust-local-force
+mark :3184
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795580909 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795580909 +0800
+data 1029
+fix(glass): 本地音乐搜索框/排序按钮玻璃化，弹层拖拽跟手与把手形态
+
+1. 本地音乐搜索框：上一轮回滚 Dock 版时把玻璃分支一起撤掉了
+   （2bb3bb71 加的、4d2bba9f 撤的），重新补回：fillColor 玻璃态透明 +
+   LiquidGlass 胶囊包裹（与搜索页同口径）。
+2. 排序按钮：M3ESortButton 顶栏使用处补 glass: true，触发器换正圆玻璃。
+3. 弹层拖拽「先向上再向下」：拖拽中位移也在走 easeOutBack，其过冲区间
+   让位移变负（面板先弹上去）。现在拖拽中走线性 1:1（用 dragging
+   ValueNotifier 区分，pane 是独立 StatelessWidget 需显式传入），
+   只有入场/松手弹回才走 easeOutBack 的回弹。
+4. 把手「长条贯穿左右」：SheetDragHandle 的 28dp 宽被外层
+   SizedBox(width: ∞) 的紧约束撑满。改为 Center 松约束，把手按自身
+   28dp 居中，拖拽命中区仍是整行。
+
+flutter analyze 0 error；glass_sheet / m3e_sort_button 测试 5/5 通过。
+from :3183
+commit refs/heads/rust-local-force
+mark :3185
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795582689 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795582689 +0800
+data 639
+fix(glass): 玻璃圆钮改走 corners 分支恢复正圆与 rim 质感
+
+AppIconButton/GlassFab/GlassCircleButton 此前用 _CircleClipper 给 LiquidGlass 传圆形裁剪路径。prism 里 clipper 会把面板切到 LiquidGlassOutline 分支：该分支 assert 禁用阴影、也不画 rim 高光，圆形玻璃失去边缘立体感，真机上看着不是正圆。去掉 clipper，让 LiquidGlass 走默认 corners 分支：40x40 方块四角半径取 shortestSide/2 就是内切正圆，且 rim 高光、阴影、折射全部保留。_CircleClipper 已无调用方，删除。flutter analyze 0 error；玻璃控件测试 15/15 通过。
+from :3184
+commit refs/heads/rust-local-force
+mark :3186
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795591870 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795591870 +0800
+data 2371
+fix(launchpad): 按压反馈改 MD3 原生 ink，修复点已固定板块后触摸全死
+
+现象：开启液态玻璃后，从 LaunchPad 点「已固定」板块跳转，新页面触摸全无
+响应，但 App 未卡死（动画、返回键正常）。
+
+根因与液态玻璃无关，是自绘按压波遗留的既有缺陷：
+- 按下时往根 Overlay 插一层铺满全屏的 CustomPaint。RenderCustomPaint 在
+  painter 未覆写 hitTest 时 hitTestSelf 默认返回 true，该装饰层吞掉全屏
+  指针事件。
+- 正常路径下松手 280ms 回缩结束会撤层；但点「已固定」板块走切 tab，
+  ResponsiveShell 的 IndexedStack 关掉被切走 tab 的 TickerMode，回缩
+  ticker 被静音、AnimationStatus.dismissed 永不触发，撤层永不执行，浮层
+  永久驻留。
+- 返回键走根 PopScope、不经命中测试，故表现为「没卡死、只是点不动」。
+- 「未固定」板块走 push 路由、tab 不变，ticker 不被静音，因此不发作。
+
+改法：整条删掉自绘波，卡片改为 Material → Listener → InkWell。
+- InkWell 不传 splashFactory，交主题决定（Android 非 web = InkSparkle，
+  其余 = InkRipple），与 now_playing_bar 的既有口径一致。
+- Material 加 borderRadius + clipBehavior，ink 收在卡片圆角内。
+- 不再有任何覆盖层，上述「切 tab 静音 ticker → 浮层残留」从结构上消失。
+- onTapCancel 不能当松手用：长按被识别时 tap 判负会触发它，接上会提前
+  杀掉父级定时器使长按失效；改用只监听抬手/取消的 Listener 兜这一层。
+
+顺带修掉同类问题：LaunchPadPage._pressTimer 是普通 Timer、不受 TickerMode
+约束，长按期间切走 tab 仍会对不可见页面执行启用/取消固定。补 deactivate()
+作废 + 到点前复核可见性。
+
+验证：
+- flutter analyze lib/modules/launchpad/ test/modules/launchpad/：0 issue
+- flutter test test/modules/launchpad/：9/9 通过
+- 对照实验：还原旧实现跑新增两条回归用例均失败（探针收不到点击、定时器
+  越界执行启用），换回新实现均通过，确认用例覆盖根因
+- 全量 flutter test 与基线逐条比对，唯一差异集中在 full_player_landscape
+  _controls_test.dart；该文件在旧实现下失败同一组且单跑会漂移（既有 flaky），
+  无本次引入的回归
+from :3185
+commit refs/heads/rust-local-force
+mark :3187
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795599374 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795599374 +0800
+data 833
+feat(glass): 为字段式下拉组件新增液态玻璃适配层
+
+- 新增 GlassDropdownMenu 组件，以 prism 锚定玻璃菜单替换 M3E 私有面板，支持玻璃胶囊字段与自定义触发器
+- 将 TvDropdownMenu 扩展为三分支构建，触屏玻璃开时自动切换至玻璃分支，并保持选中契约一致
+- 将设置页与 USB 格式下拉的 M3EDropdownMenu 调用收敛至 TvDropdownMenu 统一入口
+- 为 M3ESortButton 玻璃分支实现排序方向分区，修复正序/倒序同时勾选的回归
+- 修复本地音乐排序下拉在玻璃关闭后仍显示玻璃菜单的问题，使其跟随全局开关
+- 为评论页范围筛选提供 glassField 选项，保持字段原风格仅展开项玻璃化
+- 新增玻璃下拉、排序按钮及本地音乐工具栏的测试用例，覆盖契约与回归场景
+from :3186
+commit refs/heads/rust-local-force
+mark :3188
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795600862 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795600862 +0800
+data 1345
+fix(glass): 评论弹层去双把手/实色补丁，控件玻璃化与原生语义对齐
+
+歌曲/歌单/专辑评论弹层替换玻璃入口后，调用方 builder 的自绘把手与
+实色容器原样保留，导致双把手、大片无玻璃：
+
+1. 删 8 处自绘把手（comments_view/album/playlist×2/伴奏/榜单/曲谱/
+   AI推荐），把手统一归玻璃 pane；标题行保留（仍是 DraggableSheetHeader
+   的拖拽调高区，与 pane 把手的收起语义不重叠）。
+2. 删 3 处实色 surface Container（歌单评论/相似歌单/专辑评论），内容
+   直接坐在玻璃上，顶角由 pane 28dp 圆角提供；标题区 Divider 一并删除
+   （实线会切开玻璃）。
+3. 评论区控件玻璃态玻璃化：范围下拉 glassField:true（字段换 GlassDropdown
+   玻璃胶囊，AM 皮肤半透明白保留）；排序分段 MD3 玻璃态传透明 decoration
+   （filled 未选中默认 surfaceContainer 实色，m3e_core toggle:573），选中
+   浅 primary 胶囊；写评论按钮保留 MD3 filled 实色（语义强调操作）。
+4. 拖拽语义与 MD3 原生一致：内容滚到底继续拖调高度（Flutter 原生）、
+   标题行拖调高、点遮罩收起。
+
+更新 comment_sort_filter_bar_test 玻璃字段断言。flutter analyze 全项目
+0 error；玻璃相关测试 39/39 通过。
+from :3187
+commit refs/heads/rust-local-force
+mark :3189
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795601858 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795601858 +0800
+data 716
+fix(glass): 删除播放器弹层残余自绘把手，入场动画去掉回弹保持原版观感
+
+6 处漏删的自绘把手（发送评论 compose、full_player/am 界面设置二级
+菜单、评论显示设置、播放中心），与玻璃 pane 的把手叠成双把手。
+全部删除，把手只留 pane 顶部一个。
+
+弹层入场位移从 easeOutBack（带过冲回弹）改回 easeOut，与原生
+showModalBottomSheet 观感一致——用户要求回弹效果不要、保持原版。
+拖拽中仍为线性 1:1 跟手。
+
+顺带删除 playback_center_sheet 因把手删除而失效的局部 cs 变量。
+flutter analyze 全项目 0 error；glass_sheet/playback_center/
+comments 相关测试 19/19 通过。
+from :3188
+commit refs/heads/rust-local-force
+mark :3190
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795610782 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795610782 +0800
+data 721
+feat(launchpad): 让水波纹承担长按进度反馈
+
+- 新增 LongPressRippleFactory，将 ink 扩散节奏拉长至 2s，与长按总时长一致，波纹铺满即动作落地
+- 卡片改用自定义 splashFactory，并关闭 InkWell 自带触感反馈，避免长按识别时系统震动打断观感
+- 通过全局 kLaunchPadCardPressed 标志区分长按识别与真实松手，修复松手后波纹继续外扩的问题
+- 移除 _pressingTabId 中无意义的 setState，避免整页重建
+- 补充 6 个测试用例，覆盖进度波纹接线、按满动作、单击无长尾、无震动、识别后继续扩散及松手回缩
+- 更新审计文档，记录水波纹即长按进度条的设计背景与验证结果
+from :3189
+commit refs/heads/rust-local-force
+mark :3191
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795612878 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795612878 +0800
+data 861
+feat(glass): 全量收敛开关控件至液态玻璃适配层
+
+- 将播放页、本地音乐菜单等 41 处 SwitchListTile 与裸 Switch 替换为 AppSwitchTile 与 AppSwitch，消除玻璃面板内实色开关的割裂
+- 为 AppSwitchTile 新增 dense 与 contentPadding 参数，映射至 prism 列表行的行高与内边距，保持开关切换时行高不跳变
+- 禁用态统一由 onChanged 为 null 表达，不额外引入 enabled 参数，也不给整行套 Opacity，避免玻璃采样失败变灰块
+- 保留 flutter/material 三处 SwitchListTile 不改，因其依赖不同 Material 类型，迁移属独立任务
+- 新增 glass_switch_tile_test 覆盖玻璃开关两分支的参数透传、整行点击与禁用态，并验证运行中切换立即换型
+- 全量测试无新增失败，flutter analyze 无新增告警，跨库守卫保持全绿
+from :3190
+commit refs/heads/rust-local-force
+mark :3192
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795616144 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795616144 +0800
+data 3690
+fix(glass): 本地音乐文件夹/收藏页签顶栏按钮点不动
+
+用户反馈：玻璃态下切到「文件夹」页签，列表上方那行
+「N 个文件夹 + 多选 / 全选 / 移除」被 alpha 遮罩盖住且点不动。
+
+根因不是遮罩吃手势，是**位置**：
+1. 玻璃态开了 extendBodyBehindAppBar，body 从 y=0 开始；
+2. Scaffold 把 appBar 画在 body 之后；
+3. AppBar 内部是 Material(type: canvas)，其 _RenderInkFeatures
+   .hitTestSelf 返回 absorbHitTest，而 absorbHitTest =
+   type != MaterialType.transparency，默认 true —— 整个顶栏矩形
+   （含透明区域）吞掉指针事件。
+那一行的 y 区间正落在工具栏高度内，视觉被 GlassTopMask 糊住、
+点击被 Material 吸收，两件事同时发生。
+
+改法与「曲目」页签对齐（操作上提 AppBar.actions），不采用
+IgnorePointer / 抬 zIndex 之类的绕法——后者挡不住 Material 的
+吸收，或把按钮垫到顶栏之上破坏玻璃采样与视觉层级。
+
+1. 新增 lib/modules/library/folders_toolbar.dart：
+   FoldersToolbarController（selecting / selected / removing，
+   syncFolders 每帧回填可见集合并剔除已消失项、列表清空时自动
+   退出多选）+ FoldersToolbarActions（常态「多选」；多选态
+   「全选 · 移除 · 退出」）。glass 开正圆玻璃，关逐像素回落
+   Material；本行无以玻璃开关为构造参数的子组件，故不需要
+   ListenableBuilder(kLiquidGlassEnabled)（§7.5.2 那个坑只在
+   M3ESortButton.glass 这类传参型组件上存在）。
+2. folders_page.dart：本地三个状态字段删除，改用注入 controller；
+   新增 toolbar / showHeaderActions（对齐 SongsPage 既有约定），
+   默认 true 保留独立形态。参数文档写明：宿主用透明浮顶栏时
+   必须传 false。
+3. 收藏页签同一根因，一并修掉：_LocalFavoritesTab 接 toolbar，
+   转给 SongsPage(toolbar:, showHeaderActions: false)，顶栏挂
+   SongsToolbarActions。
+4. SongsToolbarController 新增 hasSongs（页面回填），空态
+   （没有收藏 / 搜索无匹配）时顶栏不挂那组按钮，避免「有排序
+   按钮但下面什么都没有」。
+5. 曲目页与收藏页**各持一份** controller，不共用：该 controller
+   的 onShuffle / onLocate / hasSongs 都是单槽位，共用时后挂载者
+   覆盖前者。已实测：两处都传 _songsToolbar 时，切到收藏页后
+   SongsToolbarActions 一个都不渲染（曲目页回填的 hasSongs 被
+   冲掉）；排序状态也会串。已在注释里写明，避免后人「优化」成
+   一个。
+
+验证：
+- flutter analyze lib/modules/library/：0 issue（全项目 301 条
+  warning/info 均为历史遗留，改动文件零命中）
+- 新增 folders_toolbar_test.dart 10/10、favorites_toolbar_test.dart
+  5/5 通过，端到端用例**用不带作用域的 finder** 点用户手指位置的
+  按钮，断言点击真实生效
+- 对照实验：① 把接线还原成改造前形态，端到端用例在第一条断言即
+  失败（按钮 rect 落在 AppBar rect 内、点击后 Checkbox 数为 0）；
+  ② 把两处改成共用一份 controller，「排序状态互不污染」用例立即
+  失败
+- test/modules/library/ 全量 8 失败，与 HEAD 497efba9 独立 worktree
+  基线逐条一致（library_header_layout 横屏 3 条、local_fm_visual_
+  alignment 4 条、local_music_controls 加号占位 1 条），无本次引入
+  的回归
+- 相邻玻璃测试 17/17；既有「文件夹全选→移除」全流程与文件夹详情
+  导航用例保持通过
+- 无设备连接（adb devices 为空），真机观感待装包确认
+from :3191
+commit refs/heads/rust-local-force
+mark :3193
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795620273 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795620273 +0800
+data 627
+fix(glass): 修复深色模式下拉展开时先闪浅色玻璃的问题
+
+- 新增 _GlassAnchoredPopupRoute 覆写 buildTransitions，将 prism 主题包到形变层入口，使 platter 配色跟随当前明暗档
+- 提取 prismThemeDataFrom 供调用方上下文推导主题并缓存，避免 prism.ThemeData 无 == 导致弹层子树重挂
+- 深色模式下菜单落定后的 SurfaceLevel 由误判 card 修正为 block，与浅色档 card 对齐
+- 新增深色与浅色两条回归用例，断言过渡层主题、端到端亮度及层级配色一致
+- 全量玻璃相关用例 70/70 通过，flutter analyze 保持 0 error
+from :3192
+commit refs/heads/rust-local-force
+mark :3194
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795623552 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795623552 +0800
+data 876
+feat(discover): 为发现页二级详情页适配液态玻璃顶栏
+
+- 每日推荐、刷歌推荐、新歌速递及听歌识曲页顶栏改为浮于内容之上，启用 alpha 渐变遮罩 GlassTopMask
+- 播放全部按钮从 body 满宽 FilledButton 移至 AppBar 右上角，玻璃开启时使用正圆玻璃钮 AppIconButton，关闭时回落 Material 形态
+- 列表顶部按 glassTopContentInset 补足内边距，避免首行内容被浮顶栏遮挡
+- 新碟上架页同样接入液态玻璃顶栏，网格顶部补栏高防止首行封面被压
+- 将三个详情页类从私有改为公开（DailyRecommendDetailPage、HomeDiscoverDetailPage、NewSongDetailPage），便于测试直接引用
+- 新增 discover_detail_glass_test.dart 回归测试，覆盖玻璃开关形态切换、播放全部位置与空数据隐藏、点击播放触发 playOnlinePlaylist 等场景
+from :3193
+commit refs/heads/rust-local-force
+mark :3195
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795625070 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795625070 +0800
+data 601
+feat(glass): 为多个页面适配液态玻璃顶栏布局
+
+- charts_page 显式设置 padding 并补充顶栏与底栏让位，替代自动补白
+- ip_page 加载态与空态增加顶栏高度内边距，避免内容被顶栏遮挡
+- search_page 在玻璃模式下为 AppBar 挂载 GlassTopMask 渐变遮罩，关闭玻璃时不生效
+- sheet_square_page 玻璃态下 extendBodyBehindAppBar 并计算顶栏总高，固定筛选栏让位
+- sheet_square_page 收紧玻璃返回键 leading 槽位至 52，使圆钮居中
+- sheet_square_page 列表底部改用 glassBottomContentInset 适配玻璃底栏
+from :3194
+commit refs/heads/rust-local-force
+mark :3196
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795626580 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795626580 +0800
+data 741
+fix(glass): 修复玻璃页签横滑时指示器不跟随的问题
+
+- 将 GlassTabBar 改为 StatefulWidget，新增 indexAnimation 与 indexOf 参数，订阅 TabController.animation 以在父页不重建时驱动 Dock 指示器
+- 区分点按与横滑：点按时下标先行跳到目标，横滑时下标等松手落定才更新，避免指示器被动画中途的旧值拉回上一页
+- 横滑过半页时指示器即时切到相邻页签，无需等待松手
+- 在 build 或 layout 阶段收到动画通知时延后到帧末重建，避免 markNeedsBuild 抛错
+- 更新 ip_detail、library、sheet_square、blacklist、favorites 五个页面传入新参数
+- 补充横滑切页、过半页即时切换及点按不回弹的测试用例
+from :3195
+commit refs/heads/rust-local-force
+mark :3197
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795630223 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795630223 +0800
+data 934
+fix(glass): 修复排行榜/编辑精选/曲谱页液态玻璃顶栏遮挡与返回键变形
+
+- 排行榜、编辑精选、曲谱页订阅 kLiquidGlassEnabled：GlassLayer 切换时
+  只换宿主 Scope，缓存的页面子树不重建，导致冷启动载入玻璃开关后
+  extendBodyBehindAppBar/顶部内衬停留在旧值，首屏内容被浮顶栏压住。
+- GlassTabBar.preferredSize 玻璃态返回真实高度 70dp（此前固定 48dp），
+  与实际渲染一致；此前多出的 22dp 挤压 AppBar toolbar，把曲谱页返回键
+  从正圆压成 44x22 横向扁椭圆。widget 测试实测修复前后 2.00 -> 1.00。
+- 排行榜列表/网格顶部内衬 sm(8) 提到 xl(24)，越过 GlassTopMask 的
+  20dp overhang，首行不再被渐变尾巴压住。
+- 曲谱页 body 改 Stack：列表从 y=0 铺满供玻璃页签/下拉采样，筛选栏浮在
+  顶栏下方，不再用固定顶部占位挡住滚动内容。
+from :3196
+commit refs/heads/rust-local-force
+mark :3198
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795656270 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795656270 +0800
+data 709
+fix(glass): 统一二级页顶栏遮罩与留白口径
+
+发现页二级页（每日推荐/刷歌推荐/新歌速递）、新碟上架、听歌识曲、
+热门歌单改用 ScrollAwareAppBar（对齐听书页），消除裸 AppBar 的
+elevation 边界导致的遮罩断层；播放全部移至右上角玻璃圆钮，
+删除新歌速递被遮住的「共 N 首」计数行。
+
+新增 glassTopContentInsetWithMask（顶栏高 + 2×遮罩 overhang），
+排行榜/列表/编辑精选等页面顶部留白统一采用该口径，
+首行不再压在 alpha 渐隐区下。
+
+配套更新 discover_detail_glass_test：断言走 ScrollAwareAppBar、
+首行留白约 40dp，并验证播放全部位置与起播动作。
+from :3197
+commit refs/heads/rust-local-force
+mark :3199
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795659112 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795659112 +0800
+data 706
+fix(glass): 液态玻璃下悬浮播放器避让底部按钮与弹层
+
+悬浮胶囊是 Navigator 之外的顶层浮层，玻璃开启时会压住页面底部
+固定按钮（一起听创建/加入房间、账号管理等）与所有玻璃弹层的
+底部操作区。新增统一避让函数并接入玻璃弹层系统层，逐页补齐
+同类风险点。
+
+- 新增 floatingPlayerBottomAvoidance：集中玻璃/Dock 抬升/胶囊高度口径
+- 玻璃弹层统一让出胶囊空间，键盘弹出时归零，移除 library 局部 workaround
+- 一起听/账号/收藏/已购/场景/频道/IP/搜索/brush 等底部 UI 逐页避让
+- 新增单测覆盖开关门控、抬升量、胶囊叠加与无 scope 回落
+from :3198
+commit refs/heads/rust-local-force
+mark :3200
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795668378 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795668378 +0800
+data 603
+feat(glass): 优化玻璃标签栏角标定位并修复库页面底部避让
+
+- 重构玻璃标签栏角标定位，改用与 prism 同源的几何推导，修复多页签时角标偏离图标的问题
+- 角标改为定宽锚点盒居中，使徽章中心稳定钉在图标右下角内侧，不随位数漂移
+- 为库页面（专辑、艺术家、文件夹、歌曲）底部增加悬浮胶囊 Dock 抬升量，避免末项被遮挡
+- 新增角标定位的 widget 测试，验证角标半压半出图标且不脱离
+- 添加悬浮 MiniPlayer 上拉展开时下层页面透视效果的实施计划文档
+from :3199
+commit refs/heads/rust-local-force
+mark :3201
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795670249 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795670249 +0800
+data 520
+feat(glass): 新增 GlassDockCrop 裁剪窗以完整显示按压放大与投影
+
+- 新增 GlassDockCrop 组件，将布局占位与可见绘制窗分离，避免按压放大和镜片投影被平切
+- 搜索页切换行与 GlassTabBar 改用 GlassDockCrop，布局占位保持原槽位高，不挤压上方工具栏
+- 可见窗上下各放余量（上 12dp、下 28dp），顶部对齐不变，静态位置与改动前一致
+- 补充单元测试覆盖布局占位、可见窗尺寸、上移偏移及零余量退化场景
+from :3200
+commit refs/heads/rust-local-force
+mark :3202
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795671858 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795671858 +0800
+data 490
+feat(settings): 设置页接入液态玻璃顶栏样式
+
+- 用 ListenableBuilder 监听 kLiquidGlassEnabled，切换开关时顶层 build 重建，顶栏遮罩与 body 内衬同帧换型
+- 玻璃态下 AppBar 背景透明、关闭 elevation 边界并叠加 GlassTopMask 渐变遮罩，非玻璃态保持原样式不变
+- 开启 extendBodyBehindAppBar 让 body 延伸到顶栏下，单栏与双栏布局均按 glassTopContentInsetWithMask 设置顶部内衬，避免首项被渐隐区遮挡
+from :3201
+commit refs/heads/rust-local-force
+mark :3203
+author Little-White3110 <53994162+Little-White3110@users.noreply.github.com> 1795672365 +0800
+committer GitHub <noreply@github.com> 1795672365 +0800
+data 99
+Merge pull request #201 from Little-White3110/feat/android-liquid-glass
+
+Feat/android liquid glass
+from :3167
+merge :3202
+commit refs/heads/rust-local-force
+mark :3204
+author vcexml <3356141621@qq.com> 1795682017 +0800
+committer vcexml <3356141621@qq.com> 1795682017 +0800
+data 644
+feat(glass): 液态玻璃开关并入 AM 播放页开关，便携版可用
+
+以 ThemeProvider.useAmStylePlayer（use_am_style_player）为唯一真值：
+- _loadAmStylePlayer / setUseAmStylePlayer 同步写 kLiquidGlassEnabled，
+  风格卡、TV 普通开关、引导页等所有切换入口自动联动；
+- kLiquidGlassSupported 放开 Windows、排除 TV；冷启动等待
+  amStylePlayerReady 后再载入档位，避免强制值被旧持久化覆盖；
+- 设置页移除独立「液态玻璃 UI」开关，保留档位与自定义参数入口，并重建搜索索引；
+- AM / Apple Music 风格卡描述补充「液态玻璃效果」。
+from :3203
+commit refs/heads/rust-local-force
+mark :3205
+author vcexml <3356141621@qq.com> 1795682023 +0800
+committer vcexml <3356141621@qq.com> 1795682023 +0800
+data 661
+fix(glass): 修复 Windows/Pad 悬浮播放器被抬高、下方留白
+
+实测（DBG 浮层）hostPb=91 slot=91 raise=91：胶囊被抬两次——
+Positioned(bottom: raise) 一次 + 胶囊内部 SafeArea 再吃同一份
+padding.bottom 一次，合计约 182px，故悬于屏幕中下部、下方大片空白。
+- _buildGlassDock：槽位高与 Dock 本体改用「剥掉宿主 76dp 预留」的系统
+  底部 inset 计算（62+21+8≈91），并被局部 MediaQuery 保持 Dock 与槽位同口径；
+- 胶囊：玻璃态宽屏（isPadLayout）把胶囊读到的 padding.bottom 清零，
+  只保留 Positioned 抬升对齐 Dock 顶；手机路径零变化。
+from :3204
+commit refs/heads/rust-local-force
+mark :3206
+author vcexml <3356141621@qq.com> 1795684411 +0800
+committer vcexml <3356141621@qq.com> 1795684411 +0800
+data 346
+feat(glass): 本地音乐页签补齐专辑/艺术家/收藏数量角标
+
+玻璃态页签条原只显示曲目与文件夹计数，补齐其余三项：
+- 专辑/艺术家取 LibraryProvider.albums/artists；
+- 收藏口径与 _LocalFavoritesTab 一致（未过滤本地歌曲 × 本地收藏 id）；
+- 非玻璃态走原 TabBar 不受影响。
+from :3205
+commit refs/heads/rust-local-force
+mark :3207
+author vcexml <3356141621@qq.com> 1795763293 +0800
+committer vcexml <3356141621@qq.com> 1795763293 +0800
+data 1554
+feat(windows): 主程序单实例，重复启动唤起已有窗口
+
+便携版此前连点主程序会打开多个窗口：runner 的 wWinMain 从建立之初就直接
+建窗，没有任何跨进程互斥，根启动器又只是 Process.Start 一个新进程。
+
+- 具名互斥体 Local\com.md3music.md3music.single。用 Local\ 而非 Global\：
+  后者要求 SeCreateGlobalPrivilege，普通用户会话创建会失败，反而退化成
+  「完全没有单实例保护」；Local\ 的「当前登录会话内唯一」正是桌面应用语义，
+  RDP 多会话各得一份互不干扰。
+- 闸门排在一切初始化之前：重复实例只唤起已有窗口就 EXIT_SUCCESS，不建
+  COM、不写开始菜单快捷方式、不加载引擎。拿不到锁（ACCESS_DENIED 等）
+  时照常启动——宁可多开一次，也不能让用户完全打不开应用。
+- 唤起目标按窗口类名 FLUTTER_RUNNER_WIN32_WINDOW 精确匹配，不误激活其他
+  程序窗口；不过滤 IsWindowVisible，因为本应用的「关闭」是隐藏到托盘
+  （WM_CLOSE 里 SW_HIDE），按可见性过滤会找不到目标、表现为点了没反应。
+- 找到后按状态分别恢复：最小化走 SW_RESTORE，托盘隐藏必须 SW_SHOWNORMAL
+  （SW_RESTORE 对 SW_HIDE 的窗口不会显示出来）；再临时置顶绕过前台锁后
+  SetForegroundWindow 并闪烁任务栏。
+
+验证：连点 5 次后存活实例 1 个，其余 5 个进程 ExitCode=0 秒退；关闭到托盘
+后再启动，窗口句柄从 0 变为非 0（成功唤起）。
+from :3206
+commit refs/heads/rust-local-force
+mark :3208
+author vcexml <3356141621@qq.com> 1795764187 +0800
+committer vcexml <3356141621@qq.com> 1795764259 +0800
+data 1937
+revert: 回退液态玻璃开关并入 AM 播放页开关（修复 Windows 启动卡顿）
+
+Revert 79b0435e。该提交为让 Windows 便携版也能用液态玻璃，把
+kLiquidGlassSupported 从仅 Android 放开到 Windows，但 prism_ui 的宿主层
+（_LiquidGlassHostLayer.addToScene）每帧都执行 _capture()：用
+picture.toImageSync() 同步光栅化整帧背景，再逐采样带做
+saveLayer + ImageFilter.blur，并把结果 markNeedsPaint 回写。
+
+启动时会与首帧上屏、首屏内容布局抢同一个光栅化时机。实测（Intel UHD 630 +
+GameViewer 虚拟显示器共存）：
+
+  指标            玻璃关闭      玻璃开启
+  窗口出现        420ms         ~600ms
+  4s 累计 CPU     2766ms        5078ms
+  16s 累计 CPU    2781ms(静止)  19672ms(仍在涨)
+  闲置内存        160MB         533MB
+
+表现为「任务栏图标先出现，白屏数秒、界面卡住点不动」。延迟挂载宿主无法规避：
+试过首帧后延迟 600ms / 1.4s 再挂，只要挂上，首屏内容加载期间就持续全屏重捕获，
+16 秒后才静止。
+
+回退后恢复：
+- kLiquidGlassSupported 仅 Android，Windows 与 TV 不支持；
+- 设置页重新有独立的「液态玻璃 UI」开关；
+- AM 播放页开关不再联动玻璃（两者独立控制）；
+- 冷启动恢复读 settings_liquid_glass_enabled，不再等 amStylePlayerReady。
+
+验收：窗口出现 370-400ms，3000ms 时发现页四个区块均为真实内容、封面全部
+加载、底部播放条正常；启动 16s 累计 CPU 约 6.6s、内存约 305MB。
+
+若将来要在 Windows 重新启用玻璃，必须先解决 prism 捕获层开销（只在玻璃组件
+可见时捕获 / 降分辨率捕获 / 捕获结果跨帧复用），不能只放开平台开关。
+
+同时新增排查复盘 docs/2026-11-27-windows-startup-glass-regression.md，
+含 git bisect 量化判据、五个测量陷阱与全部对照实验数据。
+from :3207
+commit refs/heads/rust-local-force
+mark :3209
+author vcexml <3356141621@qq.com> 1795766294 +0800
+committer vcexml <3356141621@qq.com> 1795766294 +0800
+data 1891
+feat(glass): Windows 便携版启用液态玻璃（宿主延迟到首帧后挂载）
+
+79b0435e 曾为让便携版用上玻璃而放开 Windows 门控，但 prism 的
+_LiquidGlassHostLayer.addToScene 每帧都跑 _capture()：picture.toImageSync()
+同步光栅化整帧背景，再逐采样带 saveLayer + ImageFilter.blur 并 markNeedsPaint
+回写。宿主随首帧一起挂上时，会与首帧上屏、首屏内容布局抢同一个光栅化时机，
+表现为白屏数秒、界面卡住点不动（实测 16s 累计 CPU 19672ms、内存 533MB）。
+该提交已被 revert（a9060d3a）。
+
+本次在不改 prism_ui 的前提下让玻璃可用：把宿主挂载推迟到首帧之后。
+
+- GlassLayer 改为 StatefulWidget：initState 注册 addPostFrameCallback，
+  回调里 setState 置 _firstFrameDone；在此之前即使 enabled 也只渲染 child，
+  启动关键路径完全不带捕获层。
+- kLiquidGlassSupported 恢复 Windows（TV 仍排除）。
+
+关键取舍：**只延迟宿主挂载，不延迟开关值**。此前试过延迟写
+kLiquidGlassEnabled（600ms / 1.4s），那会让整棵子树从「非玻璃分支」切到
+「玻璃分支」，触发更重的重建，实测延迟 1.4s 后仍是白屏。本次组件树结构不变，
+只在首帧后多挂一层。
+
+实测（各 3 轮）：窗口出现 32~35ms（与关闭时 34~35ms 持平），1500ms 时
+颜色数 60~66（关闭时 45~56，说明玻璃 UI 已渲染）。
+
+已知代价：首帧之后玻璃宿主照常每帧捕获，启动后数秒内 CPU 持续消耗
+（实测 3s 内 3109ms）、内存约 275MB。这是 prism 捕获层的固有开销，因此
+设置页开关文案标注「开启后 Windows 便携版启动会变慢」。
+
+同时修正 5 处仍写着「仅 Android」的过时注释（Windows 已支持玻璃），
+开关文案去掉「仅 Android 生效」并补上 Windows 启动代价提示。
+from :3208
+commit refs/heads/rust-local-force
+mark :3210
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795797212 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795797212 +0800
+data 1053
+feat(layout): 新增液态玻璃宽屏同排布局，胶囊与 Dock 并排居中
+
+- 新增 glass_wide_row.dart 纯几何解算，统一壳层 Dock、胶囊真身与形态交棒端点的槽位几何
+- 宽屏（宽 > 高且 ≥ 640dp）下胶囊与 Dock 并排一行，整组水平居中，底部只占一段高度
+- 壳层每帧发布几何到 glassDockRowSlot，另两端读取同一份，避免项数口径差导致胶囊与 Dock 错位
+- 同排形态下 Dock 不参与面板下沉，避免拖动胶囊展开时右侧 Dock 无故位移
+- 同排时页面避让恒零，仅按 MediaQuery.padding.bottom 避让一次，防止列表底部出现空带
+- 无胶囊（无歌/车机/沉浸）时 Dock 独占一行并居中，不留半行空白
+- 滚动跟手仅限竖屏生效，横屏下底栏保持常驻，避免滚动收起导致底栏无故消失
+- 新增 glass_wide_row_test 与 glass_wide_row_layout_test 覆盖判据矩阵、几何对齐与端到端布局
+- 补充 glass-bottom-layout.md 文档，说明形态判据、几何常量与三端消费约定
+from :3209
+commit refs/heads/rust-local-force
+mark :3211
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795799639 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795799639 +0800
+data 704
+fix(player): 修复玻璃态二级路由胶囊被系统导航条压住的问题
+
+- 修复二级路由无 BottomChromeScope 时 resolveGlassDockRaise 兜底返回 0，导致胶囊贴屏幕底边被 Taskbar 遮挡
+- 在 resolveGlassCapsuleSlot 中新增 dockRaise 参数，堆叠端底距改为 max(dockRaise, safeBottom)，Dock 不在场时落到 safeBottom 下限
+- 新增 kGlassCapsuleRestGap 常量（12dp）统一卡片自身底内边距，避免槽位与可见本体重复计算
+- 玻璃态下胶囊 padding.bottom 一律清零，底距由槽位完整承担，消除 SafeArea 双重抬升
+- 补充玻璃态二级页面底部净空测试，覆盖 raise 为 0、省略、临界值及单调下降场景
+from :3210
+commit refs/heads/rust-local-force
+mark :3212
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795802174 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795802174 +0800
+data 980
+feat(layout): 为横屏胶囊收起行程加入缓入与回弹
+
+- 新增 glassCapsuleTravelShape 缓入曲线（Cubic 0.65,0,0.35,1），使胶囊先滞后、等 Dock 沉下再追上，避免横向压过在场 Dock
+- 新增 glassCapsuleBounceEnvelope 回弹包络（sin(π·t^2.2)），峰值晚到 t≈0.83，过冲发生在 Dock 离场后
+- 过冲量按行程长度 5% 折算，上限 24dp，防止长行程甩出屏幕；端点恒等，交棒端点继续对齐
+- 底距与圆盘横移不参与回弹，保持线性，避免胶囊顶进导航条
+- 新增 GlassCapsuleSlot.wide 字段区分几何接管与收起进度，摆位改用 wide 而非 row，修复收起末帧 32dp 硬跳
+- 宽屏玻璃堆叠端底距补上 kGlassCapsuleRestGap，竖屏维持 safeBottom，避免双份空白
+- 系统移除动画（disableAnimations）下跳过回弹，退化为线性
+- 补充单元与 widget 测试：端点精确、缓入成立、过冲上限、边界收口、收起末端不跳变
+from :3211
+commit refs/heads/rust-local-force
+mark :3213
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795804106 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795804106 +0800
+data 526
+fix(layout): 修复玻璃胶囊动画中向上跳动的问题
+
+- 横排形态下底距改为恒取 max(同排基线, 系统净空)，与 collapse 完全无关，消除堆叠端 raise 与插值相乘形成的驼峰
+- 回弹只作用于真正有行程的方向，宽度无行程时不再施加过冲，避免胶囊鼓动
+- 将 kBottomChromeToggleDuration 从 260ms 放宽到 500ms，缓解横屏长行程动画过快的问题
+- 更新测试以覆盖零垂直位移场景，并同步调整等待时长以匹配新的动画时长
+from :3212
+commit refs/heads/rust-local-force
+mark :3214
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795806192 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795806192 +0800
+data 557
+fix(layout): 修复胶囊回弹在返程初期发生的问题
+
+- 回弹包络进度改为按运动方向取值，返程用 1 减进度，确保过冲发生在行程末端
+- 过冲方向按行程方向取符号，返程时不再出现往回拽的视觉错误
+- 在 BottomChromeScope 中新增 collapseAscending 字段，用于传递收起进度的运动方向
+- 更新 resolveGlassCapsuleSlot 接口，新增 ascending 参数，默认值为 true 保持既有行为
+- 补充返程回弹位置与方向的单元测试，覆盖 t 接近 0 和 1 的边界场景
+from :3213
+commit refs/heads/rust-local-force
+mark :3215
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795841603 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795841603 +0800
+data 584
+fix(layout): 修复底栏收起时胶囊瞬移的问题
+
+- 新增 glassSystemBottomInset 统一读取 viewPadding.bottom，替代旧的 padding 与 viewPadding 取小逻辑
+- 修复 Scaffold 在底栏在场时移除 body padding.bottom 导致胶囊下沉至屏幕底边的问题
+- 修复底栏移除瞬间 padding 突然补回引发胶囊瞬移的缺陷
+- 更新 responsive_layout 与 secondary_mini_player 使用稳定净空读数，避免宿主预留导致双抬升
+- 补充 glassSystemBottomInset 的单元测试覆盖常规、预留、底栏在场、Windows 及非有限值场景
+from :3214
+commit refs/heads/rust-local-force
+mark :3216
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795844977 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795844977 +0800
+data 589
+fix(player): 修复滚动收起后点击胶囊封面起点未刷新的问题
+
+- 在 mini_player 点击路径中主动调用 remeasureMiniSources，确保封面与文字探针重新上报当前位置
+- 在 secondary_mini_player 点击路径中先重测封面起点，再登记胶囊锚点，最后采集场景快照，三者同取当前结算布局
+- 修复滚动收起 navbar 后直接点击胶囊进入播放页时，面板起点与用户点击位置不一致的问题
+- 新增测试用例覆盖 navbar 收起后点击胶囊的场景，验证封面起点与锚点均刷新到当前位置
+from :3215
+commit refs/heads/rust-local-force
+mark :3217
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795846134 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795846134 +0800
+data 427
+fix(player): 修复非玻璃胶囊收起时触底瞬移的问题
+
+- 新增 resolveSmoothBottomInset 计算平滑底部净空，取 max(ambient, viewPadding × collapse)
+- 非玻璃胶囊改用 MediaQuery 覆盖 padding.bottom，避免壳层阶跃值导致的瞬移
+- 端点与旧实现逐值相同，路由转场与应用级宿主路径零回归
+- 补充单元测试覆盖线性平滑、端点守恒、非有限输入等场景
+from :3216
+commit refs/heads/rust-local-force
+mark :3218
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795855376 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795855376 +0800
+data 786
+feat(listen-together): 为一起听页面适配液态玻璃模式
+
+- 广场页玻璃态改用玻璃页签、玻璃搜索胶囊与玻璃按钮栏，列表内容从浮层背后滚过以提供折射面
+- 房间页玻璃态改用透明顶栏加顶部遮罩，播放控制键换成玻璃圆形按钮，内容避开状态栏高度
+- 听众点播确认窗玻璃态走 prism 玻璃对话框，末位动作自动实心主色，非玻璃态逐像素回落原实现
+- 新增 AppOutlinedButton 与 GlassPillButton 组件，分别对应描边按钮与带折射面的胶囊按钮
+- 玻璃页签新增「我的房间」标签图标映射，与广场/我的房间切换控件共用同一套文案
+- 新增玻璃适配测试覆盖广场页、房间页与确认窗的两态切换及运行时开关翻转
+from :3217
+commit refs/heads/rust-local-force
+mark :3219
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795856546 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795856546 +0800
+data 535
+fix(listen_together): 修复底部操作栏在导航栏收起时被抬高的动画问题
+
+- 将 _CreateRoomBar 改为 StatefulWidget，订阅 BottomChromeScope 的收起动画逐帧更新底部内边距
+- 使用 AnimatedBuilder 包裹 Padding，仅重建内边距层，按钮子树跨帧复用避免性能开销
+- 将玻璃与非玻璃按钮的构建逻辑统一为条件表达式，消除重复的 createChild 和 joinChild 常量
+- 修正注释中关于滚动视图内衬位置的描述，从列表首个 SizedBox 改为 listPadding
+from :3218
+commit refs/heads/rust-local-force
+mark :3220
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795859187 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795859187 +0800
+data 782
+fix(ip): 修复编辑精选详情页玻璃页签透不出背景的问题
+
+- 为页面订阅 kLiquidGlassEnabled，使玻璃开关翻转时 extendBodyBehindAppBar、栏体透明与顶部内衬同帧换型
+- 玻璃态启用 extendBodyBehindAppBar 并设置 AppBar 透明背景，关闭 M3 滚动着色，让页签背后有内容可被玻璃采样
+- 添加 GlassTopMask 遮罩，高度限定为状态栏加工具栏，避免盖住页签区
+- 新增 _glassTabTopInset 内衬，下沉进五个页签的滚动视图，高度取 GlassTabBar.glassHeight 与组件同源，防止首行被压住
+- 非玻璃态保持原有主题栏体与布局，逐像素与改动前一致
+- 新增 ip_detail_glass_test.dart 覆盖玻璃开、关与运行时切换共 6 个用例，配套回归 42/42 通过
+from :3219
+commit refs/heads/rust-local-force
+mark :3221
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795860744 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795860744 +0800
+data 671
+feat(scene): 为场景与榜单子页接入液态玻璃顶栏
+
+- 排行榜子榜单页改用 ScrollAwareAppBar 并共享滚动控制器，玻璃态下 body 延伸到栏下，首行让出顶栏与遮罩高度
+- 场景音乐根页、详情页、歌单/视频/音乐列表页订阅玻璃开关，翻转时即时重建，避免缓存子树停在旧内衬值
+- 各列表顶部内衬改用 glassTopContentInsetWithMask，玻璃关闭时回落原值，保证逐像素不变
+- 榜单页新增玻璃返回键，替换原裸 AppBar 的自动 leading，保留二级页返回能力
+- 新增 charts_scene_glass_test 回归钉，覆盖玻璃开/关、运行时翻转及返回键形态
+from :3220
+commit refs/heads/rust-local-force
+mark :3222
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795864636 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795864636 +0800
+data 848
+feat(player): 为 MV 播放页与弹幕输入条接入液态玻璃适配
+
+- 新增 MvGlassVideoControls 作为 Chewie 自定义控件，玻璃态下中央三钮与底部控制条换玻璃面板，非玻璃态回落 AdaptiveControls 保持逐像素一致
+- 页面顶层订阅 kLiquidGlassEnabled，玻璃开时启用 extendBodyBehindAppBar 与 GlassTopMask，列表让出顶栏高度，非玻璃保持原布局
+- 右上角按钮组与弹幕开关、画中画按钮在玻璃态换 GlassCircleButton，显隐改用 prism.LiquidGlassFade 避免 OpacityLayer 离屏采样失败
+- 弹幕输入条玻璃态下输入框外套液态玻璃胶囊，关闭态显示 GlassPillButton 开启入口，发送按钮用主题主色区分
+- 新增 mv_player_glass_test.dart 回归测试，覆盖玻璃开关两态切换、运行时翻转与弹幕输入条两态装配
+from :3221
+commit refs/heads/rust-local-force
+mark :3223
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795872198 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795872198 +0800
+data 823
+feat(player): 视频浮层改用合成器级毛玻璃采样真实视频帧
+
+- 新增 VideoFrostGlass 与 VideoFrostCircleButton，用 BackdropFilter 直接采样视频纹理，替代 prism 玻璃的 picture 捕获方案
+- 玻璃态右上角按钮组改为整组共享一块毛玻璃板，板内三颗裸图标钮，替代三颗独立玻璃圆钮
+- 玻璃态中央三钮与底部控制条改用 VideoFrostGlass 实现，显隐动画从 prism 图层淡出改为 AnimatedOpacity
+- 玻璃态下将 Chewie 局部 platform 覆盖为 iOS，豁免其黑色压暗浮层，使毛玻璃能采样未压暗的视频帧
+- 玻璃关时按平台显式分派 chewie 原生控件，避免被 platform 覆盖误导为 CupertinoControls
+- 新增测试钉住 VideoFrostGlass 的 ClipRRect + BackdropFilter 结构，防止误改回 prism 面板
+from :3222
+commit refs/heads/rust-local-force
+mark :3224
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795884746 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795884746 +0800
+data 973
+feat(player): 视频浮层改用液态玻璃面板并新增折射 shader 留档
+
+- 将 VideoFrostGlass 从纯毛玻璃升级为液态玻璃面板：BackdropFilter 高斯模糊真实视频帧，叠加 prism 边缘光学装饰（rim 高光带、暗线轮廓、色散彩边），并移除 tintAlpha 参数改用固定 0.35 暗色 scrim
+- 新增 _tunedStyleOf 对视频场景调优玻璃样式：rim 下限 0.5、dispersion 下限 0.3、bevel 下限 28，保证低频视频画面上边缘光学可见且不推翻档位参数
+- 新增 _GlassOpticsPainter 以纯几何绘制 prism 边缘光学（CPU 渐变近似），不依赖背景采样，规避 Windows Impeller OpenGL 后端 backdrop 采样为空的问题
+- 新增 shaders/liquid_glass_refraction.frag 完整移植 prism 玻璃视觉配方（折射、haze、rim、色散、暗线、clash 自适应），留档待 Android 真机验证 backdrop 采样后按平台启用
+- 更新 pubspec.lock 中 posix 包的 sha256 校验值
+from :3223
+commit refs/heads/rust-local-force
+mark :3225
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795891359 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795891359 +0800
+data 919
+feat(glass): 弹层玻璃恒为标准档，极致/自定义档只作用常驻界面
+
+- 新增 GlassPopupStandardScope 弹层子树标记：glassPillStyleOf 命中即固定返回标准 pill 样式并预剥离 haze/dispersion（复刻 prism 0.1.2 私有 _standard，升级需核对）
+- prism 的 quality 只在 app 级宿主捕获读一次、嵌套 Scope 改不了捕获；已剥离样式在宿主 _standard 变换下恒等，任意档位下弹层渲染与标准档逐像素一致
+- _GlassSheetRoute / _GlassAlertRoute 包 scope 覆盖全部底部弹层与对话框；锚定弹层路由嵌套 prism standard Scope，形变层 coarse 走标准路径
+- 对话框/菜单用库内 alert/menu/regular 预设本就不含 haze/dispersion，各档渲染天然一致，无需处理
+- 新增 5 个测试：极致/自定义档弹层样式锁定、弹窗 child 在 scope 内、宿主极致档时菜单子树质量档钉在 standard
+from :3224
+commit refs/heads/rust-local-force
+mark :3226
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795892115 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795892115 +0800
+data 942
+docs(build): 收录真机 debug 部署技能，对齐 lite/full/tv 与 Impeller 默认开口径
+
+- 新增 docs/skills/md3music-debug-deploy/SKILL.md（与用户目录技能副本同源）：Rust 重编 → debug 包 → adb 覆盖安装 → 产物级/运行时验证全流程
+- flavor 体系对齐当前 gradle 配置：lite（无 dart-define）/ full（MD3_FULL）/ tv（MD3_TV、.tv 包名），作废旧 standard/depth3d 与 ENABLE_DEPTH_3D 口径
+- Impeller 改为 gradle 属性默认开启（build.gradle.kts:127），作废 MD3_ENABLE_IMPELLER 环境变量 + 停 daemon 旧流程；Skia 版才需 -Pmd3EnableImpeller=false
+- GlassConfig 日志判据补充：液态玻璃开关未开时不打印，无输出≠构建失败
+- 新增实测经验：lite 包 3D/分离插件注册失败是预期隔离、新类名可作 kernel_blob 字面量判据、装后核对 lastUpdateTime
+- build-and-test.md §3.2 增加指向该技能的入口链接
+from :3225
+commit refs/heads/rust-local-force
+mark :3227
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795968401 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795968401 +0800
+data 693
+fix(glass-sheet): 修复弹层底部避让重复计入胶囊高度的问题
+
+- 新增 capsuleOverSheet 判定，仅当弹层推在内层导航器且胶囊可见时让出胶囊高度，修复根导航器弹层底部多出 76dp 空带的问题
+- 将系统手势条净空改为显式计入，通过 min(padding.bottom, viewPadding.bottom) 计算，避免 SafeArea 与避让项双份计入
+- 在 _GlassSheetPane 中移除 SafeArea 对路由继承 padding.bottom 的消费，改用 MediaQuery.removePadding 剥除宿主注入的胶囊预留与 Dock 槽位
+- 补充根导航器弹层、壳层内层弹层有歌/无歌、系统手势条净空四类场景的单元测试，锁定避让口径不回归
+from :3226
+commit refs/heads/rust-local-force
+mark :3228
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1795969249 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1795969249 +0800
+data 541
+feat(coverflow): 支持液态玻璃顶栏与返回按钮样式
+
+- 页面包裹 ListenableBuilder 监听 kLiquidGlassEnabled，玻璃开关翻转或冷启动载入时强制重建自身
+- 玻璃态下 extendBodyBehindAppBar 设为 true，竖屏 body 顶到顶栏之下，封面卡片从栏后滚过供玻璃顶栏采样
+- 横屏沉浸态返回键在玻璃态下改用 AppBackButton 正圆玻璃钮，非玻璃态保留原 IconButton
+- 关闭玻璃时 extendBodyBehindAppBar 为 false，body 从栏底开始，行为与改动前逐像素一致
+from :3227
+commit refs/heads/rust-local-force
+mark :3229
+author vcexml <3356141621@qq.com> 1796008270 +0800
+committer vcexml <3356141621@qq.com> 1796008270 +0800
+data 319
+fix(deps): 钉住 prism_ui 0.1.0 修复 ScrollCacheExtent 编译失败
+
+0.1.1 起 prism_list/route_motion_hold 丢失 rendering 导入，widgets 层不导出
+ScrollCacheExtent，导致 Windows 构建 kernel 编译必挂；0.1.0 可正常编译。
+liquid glass 等核心文件与 0.1.3 一致，降级无行为差异。
+from :3228
+commit refs/heads/rust-local-force
+mark :3230
+author vcexml <3356141621@qq.com> 1796012079 +0800
+committer vcexml <3356141621@qq.com> 1796012079 +0800
+data 492
+fix(glass): 壁纸开启时跳过顶栏渐变遮罩，消除深色矩形
+
+GlassTopMask 复用 prism FloatingHeader 画 surface@0.9 遮罩，壁纸+液态玻璃同时开启时会盖住壁纸，形成与页面主体割裂的深色实心矩形。壁纸开启时从源头跳过遮罩（透明色经 withValues(alpha:0.9) 会变近实心黑，无法绕过），并加 ProviderNotFoundException 容错兼容隔离子树/单测。该组件为 Android/Windows 共用，修法对两端同时生效。
+from :3229
+commit refs/heads/rust-local-force
+mark :3231
+author vcexml <3356141621@qq.com> 1796012817 +0800
+committer vcexml <3356141621@qq.com> 1796012817 +0800
+data 301
+merge(liquid-glass-2): 将液态玻璃 69 个提交合入主线 rust-local-two
+
+# Conflicts:
+#	docs/agents/README.md
+#	docs/agents/windows-desktop.md
+#	lib/modules/settings/settings_search_index.g.dart
+#	lib/modules/user/favorites_page.dart
+#	lib/modules/user/playlist_edit_dialog.dart
+#	pubspec.lock
+from :3161
+merge :3230
+commit refs/heads/rust-local-force
+mark :3232
+author vcexml <3356141621@qq.com> 1796015222 +0800
+committer vcexml <3356141621@qq.com> 1796015222 +0800
+data 1153
+feat(audio): 接入 ALAC 软解，修复本地 m4a 无声（#249）
+
+Android 平台与 media3 1.4.1 均不提供 ALAC 解码器，设备 MediaCodec 也没有 audio/alac 条目，导致 Apple 无损 m4a（如用户反馈的两个 96kHz/44.1kHz 文件）能解析出轨道却静默无声。
+
+仿照仓内既有 libflac 扩展方案，聚合 Apple 官方参考解码器（macosforge/alac，Apache-2.0）：
+- jni/alac/：ALACDecoder 及依赖的 dp/ag/matrix 解码器 + ALACBitUtilities，新增 alac_jni.cpp 桥接
+- jni/Android.mk：ndk-build 构建 libalacJNI.so，产物提交到 jniLibs 四个 ABI
+- decoder/alac/：AlacLibrary / AlacDecoderJni / AlacDecoder / AlacAudioRenderer / AlacDecoderException
+- AudioPlayer：在 libflac 之后追加 AlacAudioRenderer（仅 audio/alac 被选中，其余格式不受影响）
+- DefaultRenderersFactory：同步注册（与 flac 同款反射位置）
+
+离线验证：用同一份解码器源码编主机版逐帧解码两个问题文件，20/20 帧成功、cookie 解析正确（frameLength=4096 bitDepth=24 2ch）。APK 编译通过，libalacJNI.so 已打入四个 ABI。真机播放验证待设备接入。
+from :3231
+commit refs/heads/rust-local-force
+mark :3233
+author vcexml <3356141621@qq.com> 1796018068 +0800
+committer vcexml <3356141621@qq.com> 1796018068 +0800
+data 1725
+fix(audio): 修正 ALAC 24bit 输出字节序与 16bit 转换，修复沙沙噪声（#249）
+
+上一版接入后真机实测：一个文件持续沙沙噪声、另一个嘣一声即无声。逐层定位到三处：
+
+1. 24bit 输出字节序读反（沙沙噪声的根因）
+   ALACDecoder 的 20/24bit 输出是每样本 3 字节 packed，字节位置由 matrix_dec.c 的
+   HBYTE/MBYTE/LBYTE 决定，而它只在 TARGET_RT_BIG_ENDIAN 下取大端——该宏在 Android
+   恒未定义，实际是**小端**（p[2] 才是高字节）。按大端读会把最低字节当最高字节，
+   输出只剩低 8 位有效：设备日志 peak=255 正是铁证；改为小端后 peak 恢复到
+   1.4~2.5 万量级，AudioTrack 由 [zero] 变 [fine]。
+
+2. 把 bitDepth 强改成 16 会让解码器输出全零
+   Apple 解码器的定点缩放按原始位深计算，改 mConfig.bitDepth=16 后解出全零并返回
+   -50。正确做法是按真实位深解码、由 JNI 自行降位到 16bit。
+
+3. 输出格式必须与 supportsFormat 声明一致
+   getOutputFormat(AlacDecoder) 原按 cookie 的 24bit 返回，而 supportsFormatInternal
+   声明 16bit，sink 拒绝后 ExoPlayer 收敛成笼统的 code=1000。统一为
+   ENCODING_PCM_16BIT。
+
+另外：ALAC 渲染器改为排在渲染器数组**最前**（MediaCodecAudioRenderer 对 audio/alac
+会「声称支持但初始化失败」，报 4003）；native 侧对 frameLength/声道数做前置校验、
+缓冲按 ≥8192 帧分配，避免错位 cookie 造成 SIGSEGV（dyn_decomp 越界）。
+
+真机验证（Redmi 24117RK2CC / Android 13）：两个问题文件均正常出声，
+alac out nonzero=8192/8192 peak=16482~25122，AudioTrack [fine] f 持续增长 z=0。
+from :3232
+commit refs/heads/rust-local-force
+mark :3234
+author vcexml <3356141621@qq.com> 1796018638 +0800
+committer vcexml <3356141621@qq.com> 1796018638 +0800
+data 1221
+fix(lyric): 大体积 m4a 的内嵌歌词改读 moov，修复播放页暂无歌词（#249）
+
+现象：本地高码率 ALAC m4a（实测 45~95MB）内嵌了 ©lyr 歌词，歌词编辑页能看到
+（那里走扫描快照 song.localLyrics），但播放页显示「暂无歌词」。
+
+根因：LocalLyricLoader._readEmbeddedLyrics 有一道 16MB 的整文件读取闸门
+（_maxEmbeddedReadBytes，防 OOM），超过就直接 return null 当作无内嵌歌词。
+而无损 m4a 动辄几十 MB，于是播放页永远读不到内嵌歌词。
+
+修法：新增 _readMp4Lyrics，针对 m4a/m4b/mp4 手动解析：先扫顶层 box 找到 moov
+的偏移与长度（支持 trailing-moov 封装与 64 位 box 长度），只读 moov 那一小段，
+再在 moov 内定位 ©lyr → data box 取 UTF-8 文本。读取量与整首文件体积无关，
+既绕开闸门又不引入 OOM 风险。通用 metadata 路径保持原样（其它格式行为不变）。
+
+回归：test/core/utils/local_lyric_loader_test.dart 新增两条
+- L10 超过 16MB 闸门的 m4a 仍能读到 moov 内嵌 ©lyr（构造 20MB 文件）
+- L11 moov 位于文件尾部的 m4a 也能读到 ©lyr
+全部 13 个用例通过。真机复核待设备接入。
+from :3233
+commit refs/heads/rust-local-force
+mark :3235
+author vcexml <3356141621@qq.com> 1796019820 +0800
+committer vcexml <3356141621@qq.com> 1796019820 +0800
+data 2041
+fix(widget): 桌面小组件封面持久化，修复进程回收后封面丢失
+
+现象：2×2 与其它桌面小组件的封面「经常丢失」——同一首歌，桌面上时有时无，
+点开 App 后又能恢复。设备（Redmi 24117RK2CC / Android 13）实测复现：
+am force-stop 后触发 APPWIDGET_UPDATE，日志固定是 artNull=true artUrl=null，
+小组件只剩占位底。
+
+根因（两处叠加）：
+1. 三个小组件（4×1 音乐 / 2×2 封面 / 概念版）的封面都只存在伴生对象的
+   cachedArtwork 位图里 —— 进程内存静态变量。系统回收进程后归零，而桌面
+   随时会重新拉取 RemoteViews（周期刷新 / 开机 / 启动器重建），于是封面消失。
+   同一进程内播放时正常，正是「时有时无」的来源。
+2. 即便记住封面 URL 也不够：putCoverCache 只在 http(s) 下载路径里调用，
+   本地内嵌封面与 content:// 封面从不落盘，磁盘上没有可恢复的东西。
+
+修法：
+- 新增 WidgetArtworkState：把「封面位图 + 来源 URL」集中到一处，URL 持久化到
+  SharedPreferences（cover_widget_state/art_url）。三个 Provider 的
+  cachedArtwork / cachedArtUrl 改为转发它的 getter/setter，既有调用点语义不变。
+- resolveArtwork(context)：内存优先，为空时用持久化 URL 走
+  AudioPlaybackService.readCachedCoverFromDisk 从 cache/cover_cache/ 解码恢复，
+  成功即回填内存；三个 Provider 的 updateWidget 都改用它。
+- AudioPlaybackService：加 readCachedCoverFromDisk（纯本地解码、不联网），并在
+  封面加载完成后统一 putCoverCache 落盘 + WidgetArtworkState.setArtwork
+  —— 本地与 content:// 封面从此也有磁盘副本。
+
+真机验证：播歌产生封面 → force-stop 杀进程 → 触发小组件刷新（全新进程
+pid 29830）→ 日志 WidgetArt art restored from disk cache url=content://...、
+updateWidget ... artNull=false artHash=...，封面正常显示
+（修复前恒为 artNull=true artUrl=null）。
+from :3234
+commit refs/heads/rust-local-force
+mark :3236
+author vcexml <3356141621@qq.com> 1796020435 +0800
+committer vcexml <3356141621@qq.com> 1796020435 +0800
+data 1801
+fix(widget): 兜底封面链路补齐小组件同步，无封面时清空避免张冠李戴
+
+真机反馈「2×2 小组件还是空白的」。排查发现是两个独立缺陷：
+
+1. injectCover 兜底链路完全不更新小组件
+   App 在后台被系统拒绝启动前台服务时（ForegroundServiceStartNotAllowedException），
+   封面走 MainActivity 转调的 AudioPlaybackService.injectCover 兜底路径。该方法只往
+   media3 会话注入封面，既不落盘也不写小组件状态，于是小组件只有文字、封面空白。
+   修法：抽出 widgetCoverWriter(context, display, artUrl)，把「落盘 + 写
+   WidgetArtworkState + 刷新三个小组件」收成一处；主链路（updateNotification 的
+   后台封面加载）与 injectCover 都调它，消除两处口径分叉。
+
+2. 封面源失败时小组件保留上一首的封面（张冠李戴）
+   真机日志实测：切到小程序下载的本地 mp3 时，MediaStore 缩略图
+   （Failed to create thumbnail）与内嵌封面（embeddedPicture=null）同时失败，封面源
+   全空。但小组件仍显示上一次缓存的 artUrl，用户看到「歌名变了、封面还是上一首的」。
+   修法：封面加载失败 / 抛异常 / 无有效封面源三条分支统一调 clearWidgetArtwork，
+   把状态置空并刷新，小组件回落到占位底，与「当前歌曲确实没有封面」一致。
+
+伴随的整理：putCoverCacheForWidget 作为 companion 内的静态落盘实现（injectCover
+是静态方法，没有 service 实例可用）；尺寸换算用 companion 的 resizeCoverBitmap。
+
+编译验证：:app:compileLiteReleaseKotlin BUILD SUCCESSFUL；打包后装机，日志确认
+小组件恢复正常显示（artNull=false），用户复测确认「正常显示了」。
+from :3235
+commit refs/heads/rust-local-force
+mark :3237
+author vcexml <3356141621@qq.com> 1796023398 +0800
+committer vcexml <3356141621@qq.com> 1796023398 +0800
+data 118
+feat(album): 专辑详情页展示发行时间与语言，修复 copyWith 丢 globalCollectionId（discussion #252）
+from :3236
+commit refs/heads/rust-local-force
+mark :3238
+author vcexml <3356141621@qq.com> 1796030572 +0800
+committer vcexml <3356141621@qq.com> 1796030959 +0800
+data 1129
+fix(glass): Windows 玻璃改等原生首帧信号再挂载，修复首屏白屏七八秒
+
+开启液态玻璃时 GlassLayer 原先在 Dart 首帧回调后就挂 prism 玻璃宿主，但 Dart first_frame 不等于引擎真正提交首帧；带捕获的那一帧正是触发 uncloak 的引擎首帧，prism 每帧 toImageSync 全屏捕获与首帧提交抢光栅化，首帧被挤到 7.4s（玻璃关 2.1s），表现为窗口先出现、预览白屏、七八秒才出内容。
+
+- glass_mode.dart：Windows 冷启动偏好经 setLiquidGlassEnabled 暂存，markWindowsGlassStartupReady 在原生首帧信号到达后统一放行
+- glass_layer.dart：Windows 等待 MethodChannel md3music/startup 的 firstFrameCommitted 信号再挂宿主；其他平台保留两帧门控
+- windows/runner：原生启动探针 native_startup_probe.h + SetNextFrameCallback 首帧回调发信号（uncloak 后送达）
+- glass_layer_startup_test.dart：启动门控时序测试
+- 排查文档第十一节与 windows-desktop.md：记录真实结论与踩坑
+
+实测玻璃开引擎首帧 1989/2159ms（修复前 5900~7440ms），与玻璃关持平。
+from :3237
+commit refs/heads/rust-local-force
+mark :3239
+author vcexml <3356141621@qq.com> 1796031486 +0800
+committer vcexml <3356141621@qq.com> 1796031486 +0800
+data 173
+fix(settings): 移除液态玻璃「Windows 便携版启动会变慢」过时提示
+
+原生首帧信号门控修复后玻璃开启不再拖慢启动，该提示已失实。
+from :3238
+commit refs/heads/rust-local-force
+mark :3240
+author vcexml <3356141621@qq.com> 1796031492 +0800
+committer vcexml <3356141621@qq.com> 1796031492 +0800
+data 214
+refactor(settings): 主题模式三档合并为一行显示
+
+浅色/深色/跟随系统三个芯片同排，ThemeMode 三态显式映射避免 values[index] 错位；跟随CarWith 保留为手机端正交开关。
+from :3239
+commit refs/heads/rust-local-force
+mark :3241
+author vcexml <3356141621@qq.com> 1796032658 +0800
+committer vcexml <3356141621@qq.com> 1796032658 +0800
+data 77
+fix(audio): 本地 m4a 音质徽章按容器名显示 M4A，不再误报 AAC
+from :3240
+commit refs/heads/rust-local-force
+mark :3242
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796057671 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796057671 +0800
+data 453
+fix(apple_lyrics): 背景增透模式下辉光提亮字本体
+
+背景增透的条带取色落在中间调，与强调字本体同色的辉光透不过半透明字，观感为辉光提不亮本体。只在 backgroundBloom + gradientFill 时把辉光层 ramp 与降级 tint 朝白提升 0.75，正文/未强调区与 extra 加算层口径保持原过曝取色。补充纯函数与 ramp 亮度对比测试，并锁定 wordGradient/lineUniform 零回归。
+from :3241
+commit refs/heads/rust-local-force
+mark :3243
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796059713 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796059713 +0800
+data 64
+feat(lyrics): add inline-scroll geometry and smoothstep helpers
+from :3242
+commit refs/heads/rust-local-force
+mark :3244
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796059918 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796059918 +0800
+data 59
+feat(lyrics): add smoothstep inline scroll to WordRenderer
+from :3243
+commit refs/heads/rust-local-force
+mark :3245
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796060362 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796060362 +0800
+data 63
+feat(lyrics): wire inline scroll viewport into AppleLyricsView
+from :3244
+commit refs/heads/rust-local-force
+mark :3246
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796102000 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796102000 +0800
+data 69
+feat(lyrics): clamp tall-line scroll target to keep line top visible
+from :3245
+commit refs/heads/rust-local-force
+mark :3247
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796102101 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796102101 +0800
+data 57
+fix(lyrics): clamp tall-line scroll target in controller
+from :3246
+commit refs/heads/rust-local-force
+mark :3248
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796102239 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796102239 +0800
+data 71
+fix(lyrics): anchor inline scroll to actual line center for tall lines
+from :3247
+commit refs/heads/rust-local-force
+mark :3249
+author github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1796046662 +0000
+committer github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1796046662 +0000
+data 32
+chore: update GitHub star trend
+from :3241
+commit refs/heads/rust-local-force
+mark :3250
+author vcexml <3356141621@qq.com> 1796086246 +0800
+committer vcexml <3356141621@qq.com> 1796086246 +0800
+data 88
+fix(audio): 本地 m4a 音质徽章直接显示 M4A，不再按码率推断为高音质
+from :3249
+commit refs/heads/rust-local-force
+mark :3251
+author vcexml <3356141621@qq.com> 1796090706 +0800
+committer vcexml <3356141621@qq.com> 1796090706 +0800
+data 614
+feat(favorites): 收藏页页签随页面滚动收起——上滑完全滚走、回顶恢复
+
+页签从 AppBar.bottom 移入 body 顶部：NotificationListener 只认纵向滚动（放过 TabBarView 横滑），pixels>120 收起、<20 展开（滞回防抖，仅目标态变化时 setState）；AnimatedSize 200ms easeInOut 折叠过渡，收起时高度归 0、列表自动长高。页签与 TabBarView 同走 ContentWidth 左右基线对齐；_listTopInset 恒 0（页签不再覆盖列表）；_onTabChanged 补 setState 保证选中态重建。玻璃透出、GlassTopMask、extendBodyBehindAppBar 均保留。
+from :3250
+commit refs/heads/rust-local-force
+mark :3252
+author vcexml <3356141621@qq.com> 1796090706 +0800
+committer vcexml <3356141621@qq.com> 1796090706 +0800
+data 706
+feat(library): 本地音乐页搜索栏上滑收纳为图标+筛选排序一行
+
+搜索框+分类行（原 AppBar.bottom）下沉为 body 内 AnimatedSize 可折叠 header（200ms easeInOut Clip.hardEdge）；滚动同阈值 120/20 滞回，折叠前先撤输入焦点防输入法悬空。折叠态搜索图标追加进顶栏 actions，与随机/定位/排序/Folders 同排，点击先展开 header 再 requestFocus（TV 走 _expandTvSearch 同理，TV 下避免与分类行首图标重复）。appBarTotalHeight 简化为状态栏+工具栏（分类区高度不再计入，避免折叠留白/展开压内容），删除无引用的 _headerHeight 与 dart:math import。玻璃透出与 TV 门控保留。
+from :3251
+commit refs/heads/rust-local-force
+mark :3253
+author vcexml <3356141621@qq.com> 1796092261 +0800
+committer vcexml <3356141621@qq.com> 1796092261 +0800
+data 397
+fix(library): 各分类列表不再垫顶栏高度，修复安卓页签与首曲间距过大
+
+分类区已移入 body 内可折叠 header，列表从 header 下方开始；此前玻璃态按状态栏+工具栏给各列表页垫 topInset，安卓状态栏比普通内衬高出一截，表现为页签与首曲之间空隙过大（Windows 无状态栏故正常）。5 处 topInset 统一改为 0。
+from :3252
+commit refs/heads/rust-local-force
+mark :3254
+author vcexml <3356141621@qq.com> 1796092298 +0800
+committer vcexml <3356141621@qq.com> 1796092298 +0800
+data 377
+fix(library): 桌面端顶栏随机/定位/排序按钮不随横屏方向隐藏
+
+SongsToolbarActions 的显隐条件含 !isLandscape，Windows 窗口方向恒为横屏导致便携版本地音乐顶栏没有随机/定位/排序三个按钮（手机正常）。曲目页与本地收藏页两处条件改为 (!isLandscape || isDesktopPlatform)，桌面平台不受方向限制。
+from :3253
+commit refs/heads/rust-local-force
+mark :3255
+author vcexml <3356141621@qq.com> 1796094504 +0800
+committer vcexml <3356141621@qq.com> 1796094504 +0800
+data 179
+chore(update): 关于页官网地址改为 md3music.ccwu.cc
+
+updateOfficialWebsiteUrl 是全版本「关于」页官网入口的唯一来源，改为 https://md3music.ccwu.cc/。
+from :3254
+commit refs/heads/rust-local-force
+mark :3256
+author vcexml <3356141621@qq.com> 1796095699 +0800
+committer vcexml <3356141621@qq.com> 1796095699 +0800
+data 401
+发现页区块默认全部显示并重调默认顺序
+
+- 移除移动端默认隐藏逻辑，全平台默认五个区块全部显示
+- 枚举顺序改为 personalFm、daily、newSongs、newAlbums、homeDiscover
+- 简化 platformDefaults 为常量配置，不再依赖平台判断
+- 宽屏左右配对改为（每日，新歌）与（新碟，刷歌）
+- 同步更新测试断言与拖拽重排参数
+from :3255
+commit refs/heads/rust-local-force
+mark :3257
+author WhiteMoon319 <3287047638@qq.com> 1796086735 +0800
+committer vcexml <3356141621@qq.com> 1796100728 +0800
+data 2588
+feat(lyric): 适配 SuperLyricApi 4.0 的整首文档发布
+
+SuperLyricApi 4.0 把接口从「逐行推送」改成「发布整首文档 + 服务端推钟」：
+宿主只调用 publish(Lyric)/clear()，当前行、播放进度、暂停/停止全部由
+system_server 侧的 PlaybackClock 依 MediaSession 推算。原先的
+SuperLyricHelper.sendLyric(SuperLyricData) 逐行推送路径在 4.0 下已不存在
+（3.x 数据模型只保留在兼容层里，由客户端自动降级，宿主无需感知）。
+
+- 依赖 SuperLyricApi 3.4 → 4.0；proguard keep 由 com.hchen.superlyricapi.*
+  放宽到 .**，覆盖 v4/model/wire 子包
+- 新增 SuperLyricPublisher：publish/clear/status 在后台单线程串行执行
+  （Binder + @WorkerThread，且切歌时「清空」与「发布新文档」的帧顺序必须
+  与调用顺序一致）；buildLyric 为纯函数，负责把 Dart 载荷收敛成构造器能
+  接受的 Lyric/Line/Word —— 行按 start 升序、时间非负、end 不早于 start、
+  逐字升序，逐字残缺则整行丢弃逐字（残缺文本与行文本对不上，服务端清洗层
+  也会整行丢掉）
+- MethodChannel 由 sendLyric 改为 publishLyric/clearLyric/status；删除
+  3.x 的 SuperLyricHelper.registerPublisher（4.0 由 AAR 清单里的
+  superlyricapi_version_code 决定准入等级，首次 publish 自动登记）
+- Dart 侧改为只在歌词就绪 / 切歌 / 推送偏好变化 / 元数据回写 / 过滤口径
+  变化这五个点发整首文档，行切换不再推送；去重签名包含歌词内容，避免
+  「初稿 LRC → 终稿 KRC」行数与前末行起始时间完全相同被误判为重复而丢掉
+  逐字数据；行尾按下一行起点截断，符合服务端行时序校验
+- 无歌、无有效歌词行、曲名空白时改为 clear：空白曲名会被服务端按
+  REJECTED_MALFORMED 拒收
+- 新增 11 个 JVM 单测，覆盖行序、负时间、end 倒挂、逐字乱序、残缺逐字、
+  空白曲名/空行拒发与 400 行 × 20 逐字的全量文档
+
+验证：
+- dart analyze：0 error（仅剩改动前既有的一条 info）
+- :app:compileLiteDebugKotlin / :app:compileFullDebugKotlin：通过
+- :app:testFullDebugUnitTest：166 项全绿（含新增 11 项）
+- :app:assembleLiteRelease（R8 + 资源收缩 + lintVital）：通过；产物清单内
+  superlyricapi_version_code=40，即服务端按 V4 准入
+- 真机行为（整首显示、逐字、切歌/seek、翻译/罗马音切换、无词清空）需在
+  装有 SuperLyric 的设备上确认
+
+Co-authored-by: vcexml <3356141621@qq.com>
+from :3256
+commit refs/heads/rust-local-force
+mark :3258
+author vcexml <3356141621@qq.com> 1796103915 +0800
+committer vcexml <3356141621@qq.com> 1796103915 +0800
+data 520
+feat(ui): 液态玻璃选中态与点击高亮透明化
+
+- fork prism_ui 0.1.0 到 third_party/prism_ui（GPL-3.0，与项目 AGPL-3.0 兼容）
+- _Lens 玻璃态 platter 改透明，移除选中态灰色/紫色胶囊，仅保留图标文字与抬升折射体现焦点
+- 关闭 _HoverHighlight 悬停灰底与 _Destination 焦点灰圈/描边
+- 上游 0.1.0/0.1.2 无 lens 颜色配置字段，无法用 ColorScheme 定点实现
+- 仅影响液态玻璃开启时的 prism 导航组件，非玻璃态与全局配色不变
+from :3257
+commit refs/heads/rust-local-force
+mark :3259
+author vcexml <3356141621@qq.com> 1796104826 +0800
+committer vcexml <3356141621@qq.com> 1796104826 +0800
+data 771
+fix(player): 修复 Windows 冷启动液态玻璃下悬浮播放器未强制开启
+
+Windows 首帧提交前 setLiquidGlassEnabled(true) 只写待生效值
+_pendingWindowsGlassEnabled，不写 notifier；而冷启动装载悬浮播放器开关
+(_loadSecondaryPlayerEnabled / _loadSecondaryPlayerOnPrimary) 读的是
+kLiquidGlassEnabled.value，此时仍为 false，导致「玻璃强制开悬浮播放器」
+失效，一级页面不渲染悬浮胶囊。
+
+新增 kLiquidGlassEnabledOrPending getter（notifier 值 ∨ 待生效值），
+两处冷启动判断改读该 getter，并补充玻璃启动测试的回归断言。
+非 Windows 无首帧暂存，getter 恒等于 notifier 值，行为不变。
+
+验证：dart-analyze error=0；glass_layer_startup_test 3/3 通过。
+from :3258
+commit refs/heads/rust-local-force
+mark :3260
+author vcexml <3356141621@qq.com> 1796107974 +0800
+committer vcexml <3356141621@qq.com> 1796107974 +0800
+data 451
+feat(player): 悬浮胶囊补齐桌面歌词按钮并去掉重复开关
+
+- 悬浮 mini 播放器胶囊行加入 PlayerBarLyricButton（全平台，不设门控），点击走 toggleDesktopLyricFromBar 同步通知栏；交叉过渡浮层仍淡出收宽，交棒给胶囊真身避免叠画。
+
+- 删除设置页桌面歌词分组里重复的『允许左右移动』开关，外观面板已有同一项；同步重生成 settings_search_index.g.dart。
+from :3259
+commit refs/heads/rust-local-force
+mark :3261
+author vcexml <3356141621@qq.com> 1796107980 +0800
+committer vcexml <3356141621@qq.com> 1796107987 +0800
+data 460
+fix(ui): 液态玻璃下骨架屏扫光降频，避免捕获层逐帧重抓卡死
+
+- 根因：玻璃宿主每帧全屏 toImageSync 抓图+模糊，骨架每帧重绘产生新 Picture 使捕获指纹失效，鱼骨视觉上卡住。
+
+- 修复：ShimmerLoading 在 kLiquidGlassEnabled 开启时把推进降到 ~60ms 一拍（阈值非 16 的整数倍），一次推进累计时间以保持扫光总时长不变；切玻璃时重置累加器。补降频用例。
+from :3260
+commit refs/heads/rust-local-force
+mark :3262
+author vcexml <3356141621@qq.com> 1796110175 +0800
+committer vcexml <3356141621@qq.com> 1796110175 +0800
+data 60
+feat(update): 用官网链接替代镜像下载网站入口
+from :3261
+commit refs/heads/rust-local-force
+mark :3263
+author vcexml <3356141621@qq.com> 1796110179 +0800
+committer vcexml <3356141621@qq.com> 1796110179 +0800
+data 48
+fix(ui): 骨架屏扫光周期 1500ms -> 1000ms
+from :3262
+commit refs/heads/rust-local-force
+mark :3264
+author vcexml <3356141621@qq.com> 1796110183 +0800
+committer vcexml <3356141621@qq.com> 1796110183 +0800
+data 70
+fix(glass): 液态玻璃捕获层节流重抓，避免冷启动卡死
+from :3263
+commit refs/heads/rust-local-force
+mark :3265
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796113875 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796113875 +0800
+data 73
+Merge remote-tracking branch 'origin/rust-local-two' into rust-local-two
+from :3248
+merge :3264
+commit refs/heads/rust-local-force
+mark :3266
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796124905 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796124905 +0800
+data 1299
+feat(glass): 为「我的」板块五个二级页接入页面级液态玻璃
+
+- 播放历史、听歌排行、已购三页的切换条统一封装为 GlassSegmentBar，玻璃态走 prism NavigationDock 并带计数角标，非玻璃态逐像素回落 M3EToggleButtonGroup
+- 五页均订阅 kLiquidGlassEnabled 重建，避免开关翻转后 extendBodyBehindAppBar、栏体透明与顶部内衬停在旧值
+- 玻璃态顶栏改为透明栏体 + GlassTopMask 渐隐遮罩，body 延伸到栏下，列表显式补顶部内衬与底部系统净空
+- 计数从列表首行移到页签角标，播放全部上提到顶栏 actions，TV 构建保持原布局与遥控焦点语义
+- 听歌统计页数据源切换条改为浮层范式，内容页让出顶栏与切换条高度；年度总结页无滚动列表，仅栏体、遮罩与年份行让位
+- 修复 GlassTabBar 角标在项数少于 5 时按屏宽铺满推算导致整体左移的问题，改为按 prism 药丸收窄居中规则计算锚点
+- 歌词渐变赋色新增行末白化余量：末字进度超 70% 后颜色曲线前沿外推一个白化带宽，保证行末字唱完时过曝成白，扫光亮度带不变
+- 新增 glass-pages.md 文档与 user_pages_glass_test.dart 回归钉，覆盖五页玻璃开关、运行时翻转与角标几何
+from :3265
+commit refs/heads/rust-local-force
+mark :3267
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796129101 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796129101 +0800
+data 762
+feat(cloud): 云盘页适配液态玻璃并重构容量卡
+
+- 云盘页玻璃态改为浮层头部，列表铺满 body 并从 y=0 开始，滚动内容可从玻璃胶囊背后经过
+- 容量卡、搜索框、播放按钮在玻璃态下换成 prism.LiquidGlass 面板，非玻璃态逐像素回落
+- 播放全部从计数行移至容量卡右侧的 48×48 方形按钮，玻璃态走 ElasticPress + LiquidGlass，非玻璃态走 M3EFilledButton
+- 修复百分比文案为「37%」而非「% 37」，并为环形数字添加 tabularFigures 避免入场动画抖动
+- 容量卡底部增加 AppSpacing.sm 下边距，防止玻璃面板与搜索胶囊贴死
+- 新增 cloud_music_page_glass_test.dart 覆盖玻璃开关、浮层布局、按钮形态与百分比文案
+from :3266
+commit refs/heads/rust-local-force
+mark :3268
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796129671 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796129671 +0800
+data 494
+feat(settings): 设置页搜索框适配液态玻璃
+
+- 玻璃态下搜索框外套 prism 液态玻璃胶囊，填充改透明让外层成为可视层
+- 关闭玻璃时逐像素沿用原样式，填充回落 surfaceContainerHighest 半透明实色
+- 输入行为、中文输入菜单、清除键全部沿用原 TextField，不另造搜索框
+- 新增回归测试覆盖玻璃开/关及运行时翻转，共 3 条用例
+- 更新 glass-pages 文档，补充页面内输入框的统一适配规范
+from :3267
+commit refs/heads/rust-local-force
+mark :3269
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796129831 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796129831 +0800
+data 142
+Revert "fix(glass): 液态玻璃捕获层节流重抓，避免冷启动卡死"
+
+This reverts commit 38e4467b3a2dc6c9a0c3f24beb9f0b220f72d4e7.
+from :3268
+commit refs/heads/rust-local-force
+mark :3270
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796131585 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796131585 +0800
+data 638
+feat(settings): 设置页搜索框改为固定浮层并抽取测量组件
+
+- 玻璃态下搜索框从 ListView 移出，改为固定浮层，列表铺满 body 从其后滚过，避免背后空白导致玻璃实色
+- 新增 MeasureSize 组件，抽取云盘页私有测量实现，供设置页复用，避免重复代码
+- 设置页浮层头部高度通过 MeasureSize 实测，列表 padding 动态让位，解决搜索框换行或隐藏时首行被压住的问题
+- 顶栏到搜索框间距改为 1× overhang，避免 2× 造成过大空白
+- 补充测试：验证搜索框不随列表滚动、玻璃态列表铺满 y=0 且间距合理
+from :3269
+commit refs/heads/rust-local-force
+mark :3271
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796132892 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796132892 +0800
+data 511
+fix(glass): 收紧浮层头部顶部内衬，去掉遮罩 overhang 留白
+
+- 将设置页与云音乐页的 _floatingTopInset 改为仅返回 glassTopContentInset(context)，不再叠加 kGlassTopOverhang
+- 浮层头部（玻璃卡片/胶囊）顶边直接贴到栏底，消除顶栏与卡片之间 32dp 的空白
+- 更新 glass-pages.md 文档，记录 2×、1×、0× 三档内衬的实测间距与真机反馈
+- 调整设置页搜索框玻璃测试，将顶栏到搜索框间距上限从 32dp 收紧到 12dp
+from :3270
+commit refs/heads/rust-local-force
+mark :3272
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796141166 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796141166 +0800
+data 1461
+refactor(glass): 抽取 GlassFloatingHeader，收敛五页浮层头部样板
+
+设置页（单列+双列）、云盘页、听歌统计、曲谱页此前各写一套
+Stack + Positioned + MeasureSize 浮层样板，头部高度三处写死
+（_filterBarHeight = 56、AppSpacing.xxxl、_kGlassSearchRowHeight = 60）。
+本次抽成公共组件 lib/widgets/glass_floating_header.dart，让位改用实测。
+
+两个实现要点（都踩过）：
+- 让位必须经 MediaQuery.padding.top 注入，不能在外层套 Padding —— 后者会把
+  滚动视口往下推，玻璃背后又是空白（实测 124dp）；前者由 ListView 消费成
+  padding.top，视口仍从 y=0 铺满。
+- topInset 必须由调用方在页面 context（Scaffold 之上）算好传入：body 内
+  viewPadding.top 被 Scaffold 清成 0，内衬会少一整个状态栏（实测 56 而非 80）。
+
+一起听页结构不同（内衬分散 8 处、context 在 Scaffold 之上、底部另有浮层
+按钮栏），未套组件，但拆掉孤立的 60：真实构成为 6+4+48+4+6 = 68，原先少算
+8dp；现由三个 const 相加推导，改任一内边距让位自动跟上。
+
+另记 build-and-test.md：lite 包「混入 TV 焦点符号」是自检误报（DpadFocusable
+在普通页面合法且注释中出现），判定依据与处置口径见文档。
+
+验证：settings/user/sheet/listen_together 共 423 通过，13 条为既有基线失败；
+dart-analyze lib test 0 error。
+from :3271
+commit refs/heads/rust-local-force
+mark :3273
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796142699 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796142699 +0800
+data 1700
+refactor(glass): 抽 glassAppBar 五件套工厂，消除内衬重复 getter
+
+玻璃页的顶栏四行样板（透明栏体 / scrolledUnderElevation / surfaceTintColor /
+GlassTopMask）此前每页手写一遍，各处还有细微漂移。新增
+glassAppBar(context, ...) + glassAppBarMaskHeight(context) 收成一处，
+玻璃关时四项自动回落 null，逐像素等于改造前。
+
+maskHeight 两种形态不可混：顶栏只有工具栏时不传（遮罩铺满整条栏）；有
+AppBar.bottom（页签条 / 切换条）时必须传 glassAppBarMaskHeight，否则遮罩把
+bottom 一起糊住，它就不透内容。
+
+顺带修正两处漂移：
+- favorites_page 漏 surfaceTintColor —— M3 滚动时栏体叠 tint，越滚越不透明；
+- settings_page 用 scrolledUnderElevation: 0 而非随开关，非玻璃态丢了默认。
+
+第 1 步：6 份重复的 _glassTopInset getter（listen_ranking / play_history /
+purchased / listen_wrapped / charts）内联到调用处。charts 那处保留为
+get _listTopInset（**不收 context 参数**）：必须用 State 的 context，在
+Scaffold body 内读 viewPadding.top 会拿到 0，内衬少一整个状态栏（实测踩到，
+首行距栏底断言失败）。
+
+未动两页（结构不同，硬套会引入 bug）：
+- folders_page：连 extendBodyBehindAppBar 都没有，body 是 Column(计数行, 列表)，
+  加浮顶栏会压住内容 —— 留作单独任务；
+- artist_detail_page：SliverAppBar + 写真铺满，extendBodyBehindAppBar 常开非开关。
+
+验证：user/charts/ip/settings/sheet 共 434 通过，13 条为既有基线失败
+（settings 7 + favorites 6）；dart-analyze lib test 0 error，问题总数不变。
+from :3272
+commit refs/heads/rust-local-force
+mark :3274
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796143811 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796143811 +0800
+data 1735
+feat(glass): 本地音乐两页接玻璃 — folders 页适配 + library 页补齐缺失项
+
+library_page（本地音乐主页）：切到 glassAppBar 工厂，顺带补上原先缺的
+scrolledUnderElevation 与 surfaceTintColor。缺这两项时 M3 滚动会持续给栏体
+叠色，越滚越不透明，与相邻页面观感断裂（与之前修的 favorites_page 同类）。
+glassAppBar 为此新增可选 titleSpacing：本页分类行按内容右缘对齐，需要自定义。
+
+FolderSongsPage（文件夹详情的歌曲列表）：原先完全没做玻璃适配（裸 AppBar +
+无 extendBodyBehindAppBar）。本次：
+- 补 ListenableBuilder(kLiquidGlassEnabled)：GlassLayer 只换宿主 Scope，
+  不订阅则翻转开关后栏体透明度/内衬停在旧值；
+- 五件套走 glassAppBar；
+- 计数行（N 首歌曲 + 随机播放）改成 GlassFloatingHeader 浮层。它原在 Column
+  里占位，只加 extendBodyBehindAppBar 会让列表从计数行下方才开始，顶栏遮罩
+  背后永远是空白页面底，玻璃透不出内容（云盘页/设置页同一条教训）。
+  非玻璃态仍是 Column(计数行, Expanded(列表))，逐像素不变。
+
+验证：新增 folders_page_glass_test（2 条：玻璃开结构 + 运行时翻转），已反向
+验证能抓住「未订阅开关」（改回 AlwaysStoppedAnimation 即失败）。test/modules/library
+共 51 通过、12 条失败 —— 与改动前基线集合完全一致（library_header_layout /
+local_fm_visual_alignment / local_music_controls / local_music_fab_clearance）。
+dart-analyze lib test 0 error，问题总数 299 不变。
+
+文档 §7 记录剩余 31 个未适配页面（按可达频率分级），以及 4 个可收敛的手写页。
+from :3273
+commit refs/heads/rust-local-force
+mark :3275
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796187870 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796187870 +0800
+data 1555
+fix(glass): 本地音乐顶栏搜索按钮玻璃化；一并提交在途改动
+
+搜索按钮：_buildCollapsedSearchIcon 用的是原生 IconButton，绕过了
+AppIconButton 内置的玻璃分支 —— 玻璃态顶栏里只有这枚图标是裸的，同一行的
+随机/定位/排序都是正圆玻璃（真机反馈「搜索按钮没做液态玻璃适配」）。改用
+AppIconButton 后由它按开关换成正圆玻璃 + 按压缩放。TV 分支
+_buildTvSearchIcon 不动：kTvBuild 下 kLiquidGlassSupported 为 false。
+
+同时提交工作区里在途的其余改动（按用户指示一并提交）：
+- library_page：header 改 GlassFloatingHeader 浮层；
+- favorites_page：分组头/页面玻璃适配重构；
+- just_audio 的 media3 会话与 AudioPlayer、AudioPlaybackService.kt：媒体会话相关；
+- 新增测试：library_page_glass / favorites_page_glass /
+  favorites_group_sheet_glass / app_icon_button_glass。
+
+新增 app_icon_button_glass_test（3 条）钉住「玻璃开=正圆玻璃 / 玻璃关=原生 /
+翻转互换」；已反向验证：把按钮换回原生 IconButton 会失败并报
+「调用方用的是原生 IconButton（绕过 AppIconButton）」。注意 AppIconButton
+读 kLiquidGlassEnabled.value 但不订阅，契约是调用方重建，测试里按此包了
+ListenableBuilder。
+
+验证：test/modules/library + test/modules/user + test/widgets/glass 共 185 通过，
+18 条失败与既有基线集合完全一致（library 12 + favorites 6）；
+dart-analyze lib test 0 error，问题总数 299 不变。
+from :3274
+commit refs/heads/rust-local-force
+mark :3276
+author vcexml <3356141621@qq.com> 1796110175 +0800
+committer vcexml <3356141621@qq.com> 1796178303 +0800
+data 60
+feat(update): 用官网链接替代镜像下载网站入口
+from :3260
+commit refs/heads/rust-local-force
+mark :3277
+author vcexml <3356141621@qq.com> 1796171841 +0800
+committer vcexml <3356141621@qq.com> 1796178303 +0800
+data 51
+fix(discover): remove redundant cold-start retries
+from :3276
+commit refs/heads/rust-local-force
+mark :3278
+author vcexml <3356141621@qq.com> 1796177857 +0800
+committer vcexml <3356141621@qq.com> 1796178303 +0800
+data 771
+fix(windows): 延迟玻璃挂载至发现页内容就绪
+
+Windows 冷启动时玻璃捕获层每帧同步光栅化整帧背景做采样，与首屏绘制和数据加载抢资源，冷启动进发现页冻结约 4 秒。此前只等原生 firstFrameCommitted 一道门，玻璃挂载后仍逐帧重抓，冻结依旧。
+
+改为两道启动门：
+- markWindowsGlassStartupReady：原生 runner 提交并解除首帧遮蔽（第一道）。
+- markWindowsGlassContentReady：发现页全部初始区块进入终态并完成绘制后开启（第二道，由 DiscoverPage 在数据加载完成并 postFrame 回调时触发）。
+
+两道门都开后才把暂存的玻璃偏好写入 kLiquidGlassEnabled，玻璃宿主才挂载，避免首屏捕获抢占首屏绘制与交互。
+from :3277
+commit refs/heads/rust-local-force
+mark :3279
+author vcexml <3356141621@qq.com> 1796182702 +0800
+committer vcexml <3356141621@qq.com> 1796182702 +0800
+data 417
+fix(android): 声明 OPlus 媒体历史兼容模式通过 ColorOS 锁屏岛包过滤
+
+部分 ColorOS 17 在媒体会话进入 OPlus media-history 管线前按包过滤
+播放器，导致锁屏岛拿不到 lyricInfo（oppopad 正常、手机不显示的
+头号嫌疑）。按锁屏歌词桥接协议 §10 声明 meta-data，表明本应用按
+media-history 兼容模式运行；已用 aapt 验证打进构建产物。
+from :3278
+commit refs/heads/rust-local-force
+mark :3280
+author vcexml <3356141621@qq.com> 1796183173 +0800
+committer vcexml <3356141621@qq.com> 1796183173 +0800
+data 462
+fix(android): 歌词提交时检测封面丢失并按类型重建 metadata
+
+部分 ColorOS 上 MediaMetadata.Builder(existing)（buildUpon）会丢
+bitmap 状态，导致锁屏岛不渲染 lyricInfo（桥接协议 §7 已知坑）。
+doApplySessionTitleArtistAndLyricInfo 在 build 后检测 artworkData
+丢失，改用空 typed Builder 按类型逐字段复制并重新挂回封面；
+不联网补封面、不伪造封面。Gradle assembleDebug 验证通过。
+from :3279
+commit refs/heads/rust-local-force
+mark :3281
+author Little-White3110 <53994162+Little-White3110@users.noreply.github.com> 1796187098 +0800
+committer GitHub <noreply@github.com> 1796187098 +0800
+data 58
+Merge branch 'zzyoxml:rust-local-two' into rust-local-two
+from :3271
+merge :3280
+commit refs/heads/rust-local-force
+mark :3282
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796188153 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796188153 +0800
+data 1283
+Merge origin/rust-local-two：解决 AudioPlayer.java 冲突
+
+冲突点在 doApplySessionTitleArtistAndLyricInfo 的 metadata 提交处，两边改的是同一个
+updated 变量，但目的不同、互不排斥：
+
+- 我方（a0478d7c 等）：新增 logSessionMetadataStage 埋点，记录本次提交的 metadata 快照；
+- 远端（f2eca3c6）：ColorOS 上 MediaMetadata.Builder(existing) 可能丢 bitmap，检测到
+  artworkData 丢失时按类型重建并补回封面。
+
+解法：保留远端重建分支，把日志调用移到重建之后。若按原位置（重建前）打日志，在丢封面的
+场景里会记录 hasArt=false 的旧值，与真正提交给 media3 的内容不符 —— 那正是远端这条修复
+要解决的问题。提交顺序现为：重建封面 → 记录日志 → replaceMediaItem。
+
+其余 4 个自动合并文件（AndroidManifest / glass_mode / discover_page /
+glass_layer_startup_test）经核对均为远端单边改动，我方未触碰。
+
+验证：dart-analyze lib test 0 error（299 issues，与合并前一致）；glass_layer_startup
+4/4 通过；discover 相关 35 通过，3 条 discover_responsive_test 失败已用 worktree 在
+origin/rust-local-two 干净副本上复现，属既有基线失败，与本次合并无关。
+from :3275
+merge :3281
+commit refs/heads/rust-local-force
+mark :3283
+author Little-White3110 <53994162+Little-White3110@users.noreply.github.com> 1796188645 +0800
+committer GitHub <noreply@github.com> 1796188645 +0800
+data 124
+Merge pull request #202 from Little-White3110/rust-local-two
+
+Enhance glass UI and inline scroll features in lyrics section
+from :3280
+merge :3282
+commit refs/heads/rust-local-force
+mark :3284
+author github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1796264936 +0000
+committer github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1796264936 +0000
+data 32
+chore: update GitHub star trend
+from :3283
+commit refs/heads/rust-local-force
+mark :3285
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796299783 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796299783 +0800
+data 888
+feat(android): 新增红底音符桌面图标并改造为三选一切换
+
+社区投稿 zzzhhe999 的 minimal-red-note 图标按自适应图标三层规范接入：
+background（#FF3B30→#DC1B22 垂直渐变）/ foreground（纯白音符）/
+monochrome（纯黑剪影，与 foreground 的 alpha 逐像素一致）。
+
+- AndroidManifest 增加第三个 activity-alias .LauncherMinimalRedNoteIcon，
+  默认 disabled，三个 alias 运行时只启用一个，避免桌面出现重复图标。
+- drawable-anydpi-v26 补自适应层组合；drawable-nodpi 留同名 PNG 供
+  API 24/25 回退。
+- MainActivity 的 setLegacyLauncherIcon(Boolean) 改为
+  setLauncherIcon(String)，MethodChannel 新增 setIcon（mode 字符串），
+  旧 setLegacyIcon 布尔调用保留并映射到 modern/legacy。
+- 图标素材同时放入 assets/icon-contributions/，供设置页缩略预览复用。
+from :3284
+commit refs/heads/rust-local-force
+mark :3286
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796299788 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796299788 +0800
+data 767
+feat(settings): 关于页图标开关改为三选一图标选择器
+
+原「还原旧版本 App 图标」开关只能在新旧两版之间二选一，接入社区投稿的
+红底音符图标后改为列表选择。
+
+- SettingsRepository 增加 getAppIconMode/setAppIconMode，取值
+  'modern' / 'legacy' / 'minimal_red_note'；沿用原 key
+  settings_legacy_app_icon_enabled，读到旧布尔值按语义迁移。
+  旧 getLegacyAppIconEnabled/setLegacyAppIconEnabled 保留为兼容层。
+- 关于页 ListTile「切换图标」点击弹出底部选择列表，每项带缩略预览与
+  当前勾选态；切换后经 setIcon 通道立即生效，不打断播放。
+- 还原所有设置时若图标非 modern 先切回 modern。
+- 同步重建设置搜索索引。
+from :3285
+commit refs/heads/rust-local-force
+mark :3287
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796301200 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796301200 +0800
+data 1198
+fix(shell): tab 关闭再开启后误判二级页收起底栏
+
+Discussion #264 报告：开启「二级页面隐藏菜单底栏」后，把某个一级 tab 的
+显示开关关掉再打开，再点进该 tab，底栏被当成二级页收起了，重启应用才恢复。
+
+根因：tab 从 visibleTabs 移除时，它内层 Navigator 连同栈底路由一起卸载，
+Route.isFirst 依赖 _navigator != null，栈底路由的 isFirst 由 true 翻成 false；
+而按 tabId 缓存的 _TabRouteDepthObserver 与其 _present 集合活过整轮，
+tab 重新加入时 putIfAbsent 复用同一观察者，hasPushedRoute 把上一世的路由
+当成 push 出来的页面，于是上报二级、底栏收起。
+
+修法：didUpdateWidget 里先丢状态再重算。新增 _forgetDetachedTabs() 清空
+已离开可见列表的 tab 的观察者，并清掉残留的详情面板独占态；观察者新增
+forgetRoutes() 同时清 _inTransition——残留转场记录会让 transitionSettling
+永远为真，把后续上报卡死。
+
+回归测试 responsive_shell_tab_toggle_test.dart 覆盖两条路径：栈底 tab 关掉
+再开启仍是一级；停在二级页的 tab 关掉再开启后恢复一级判定。
+from :3286
+commit refs/heads/rust-local-force
+mark :3288
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796302616 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796302627 +0800
+data 559
+fix(settings): 图标选择重启后回退默认值，首个选项改名为默认图标
+
+同一偏好键历史上存 bool、现在存 String，读取时又同时调 getString 与
+getBool，二者内部都是 `as` 强转，String 被当 bool 读会抛 TypeError，
+整条设置加载中断，重启后图标选择回退成默认值。
+
+改用无类型的 prefs.get 按运行时类型分支，兼容旧布尔值；并把首个选项
+「当前图标（渐变音符）」改名为「默认图标（渐变音符）」，避免被误读成
+已选中的当前项。
+from :3287
+commit refs/heads/rust-local-force
+mark :3289
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796282690 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796282690 +0800
+data 1436
+feat(settings): 重构设置页信息架构并新增配色风格选项
+
+- 设置页按 SettingsGroup 分组渲染，替代按下标切片，修复 TV 与 Windows 下分类错组问题
+- 新增配色风格选项，支持标准、表现力、高饱和、忠于取色四种 DynamicSchemeVariant，默认 tonalSpot 保持原观感
+- 持久化配色风格为枚举下标，越界时回落默认档，避免版本回退导致 RangeError
+- 移除播放页样式相关 4 个模拟预览卡，改为顶栏预览真实播放页入口，消除第二实现偏差
+- 新增搜索最近查看记录，最多保留 5 条，去重且最新在前，不随还原设置清除
+- 新增猜你想找卡片，基于设置项关联关系推荐相关入口，并支持一键展开目标页所有折叠区
+- 将 USB 独占从一级分类降为播放下的三级子页，歌词内容独立为三级子页，减少一级入口层级
+- 将震动反馈按类别控制与音乐节奏震动收进折叠区，首屏只留总开关，减少滚动距离
+- 统一滑块行组件 SettingsSliderRow，修复数值槽宽度自适应导致滑轨位移的问题
+- 为 DesktopLyricService 增加测试专用取消原生窗口巡检 Timer 的方法，避免 widget 测试残留定时器
+- 修复双列设置右列宽度超出设计上限的问题，通过 absoluteMax 封顶
+- 补充设置页相关测试覆盖，涵盖导航、搜索、预览、生命周期与平台差异场景
+from :3282
+commit refs/heads/rust-local-force
+mark :3290
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796286508 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796286508 +0800
+data 896
+feat(theme): 补齐 MD3E 组件主题并修正 TV 包符号判据
+
+- 新增 20 项组件主题，覆盖按钮、弹层、选择、导航、搜索、反馈及低频组件，组件主题覆盖率从 11/40 提升至 31/40
+- 按钮四族统一使用 StadiumBorder 胶囊形状，IconButton 改用 CircleBorder 正圆，与既有圆角方语汇对齐
+- 对话框与弹出菜单分别采用 28dp 与 16dp 圆角，并统一 surfaceContainerHigh 背景与遮罩压暗
+- 硬约束：仅设置 shape、color、textStyle 字段，不触碰 minimumSize、padding、constraints 等布局尺寸，避免与紧凑及 TV 10-foot 两套取值冲突
+- 修正 android.ps1 中 TV 包符号判据：弃用公共依赖类 DpadFocusable，改用 TvMainShell 与 TvMenuKeyShortcuts 等 TV 专属符号，消除正常包误报
+- 补充批次 2 实施计划文档，记录未补 9 项主题的理由及真机验收清单
+from :3289
+commit refs/heads/rust-local-force
+mark :3291
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796289744 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796289744 +0800
+data 804
+refactor(ui): 迁移菜单控件到 m3e_core 并修复自检误报
+
+- 将 remote_storage_page、brush_vertical_page、lyrics_preview_page 的 PopupMenuButton 替换为 M3EPopupMenuButton，统一 M3E 菜单观感
+- 为 M3EPopupMenuButton 显式指定 triggerStyle 为 M3EButtonStyle.text，避免默认 tonal 样式在行尾产生色块回归
+- 将 desktop_lyric_settings_panel 的字号下拉从 DropdownButton 迁移到 TvDropdownMenu，保留原 ListTile subtitle 文案并处理重复参数冲突
+- 修复打包自检误报：原 DpadFocusable 符号在普通包中因 TvCardFocus 无条件导入而误判存在，改用 TvMainShell 与 TvMenuKeyShortcuts 等 TV 专属类作为判据
+- 更新 UI 升级计划文档，记录批次 2 补丁与批次 3 的改动细节、验证结果及未处理事项
+from :3290
+commit refs/heads/rust-local-force
+mark :3292
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796291167 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796291167 +0800
+data 436
+refactor(sheet): 用 m3e_core 的 M3ELoadingIndicator 替换自实现组件
+
+- 删除 lib/widgets/md3e_loading_indicator.dart 自实现，改用 m3e_core 提供的 M3ELoadingIndicator
+- 更新 sheet_square_page 与 song_sheet_sheet 的引用，移除旧组件导入
+- 列表尾部加载更多指示器通过 constraints 指定 20dp 尺寸，保持原有行高
+- 移除不再使用的 PlayerFrameDriver 依赖，简化加载动画实现
+from :3291
+commit refs/heads/rust-local-force
+mark :3293
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796301637 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796301637 +0800
+data 708
+feat(settings): 状态栏歌词字号改为档位滑块并统一开关震动
+
+- 状态栏歌词字号从下拉菜单改为五档滑块，档位为 12/14/16/18/22，滑块按索引映射避免停在酷狗不存在的字号
+- 拖动滑块时仅推送原生预览不写盘，松手才持久化，减少拖动过程中的磁盘写入
+- 桌面歌词设置面板的宽度滑块在 TV 构建下改用 RemoteSlider，避免 M3ESlider 吞掉四方向键
+- 开关切换震动统一收口到 AppSwitchTile，移除各调用点分散的 AppHaptics 调用，修复部分开关漏震和重复震动
+- 为玻璃开与玻璃关两种形态补充开关震动回归测试，断言每次切换恰好触发一次 control 震动
+from :3292
+commit refs/heads/rust-local-force
+mark :3294
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796301901 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796301901 +0800
+data 184
+feat(settings): 更新实验性功能标注
+
+- 移除酷狗式状态栏歌词的实验性标注，并精简说明文字
+- 为液态玻璃 UI 添加 Beta 标注，明确其试验阶段
+from :3293
+commit refs/heads/rust-local-force
+mark :3295
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796302408 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796302408 +0800
+data 378
+feat(settings): 调整震动反馈设置分组与搜索索引顺序
+
+- 将震动反馈设置从设备组移至界面组，紧随歌词设置之后，符合用户要求的排布
+- 将桌面快捷方式设置归入应用与管理组，与主页管理同组，减少导航层级
+- 更新设置搜索索引，将震动反馈相关条目移至歌词之后，与界面组顺序一致
+from :3294
+commit refs/heads/rust-local-force
+mark :3296
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796303822 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796303822 +0800
+data 813
+fix(search): 修复页签切换时搜索结果错乱与评论空态闪现的问题
+
+- 搜索页各类型结果改为只读取本类型缓存，避免页签滑动期间误用旧类型数据导致闪现「未找到相关结果」
+- 页签切换改为在动画开始即执行类型切换，目标页签构建时即可拿到正确数据，动画结束通知因类型相同幂等跳过
+- 调整 getCachedSearchResult 取值顺序，当前关键词下按类型的活数据优先，关键词不匹配时才回落带 TTL 的快照缓存
+- 评论区新增 _initialDone 标记，首轮加载（/comment/music 与「最热」两轮请求）全部结束前不判「暂无评论」空态，避免全屏播放器首次加载时空态闪现
+- 空 hash 退化输入直接结束首轮加载并按空态渲染，避免永久转圈
+from :3295
+commit refs/heads/rust-local-force
+mark :3297
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796304629 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796304629 +0800
+data 844
+fix(renderer): 规避 Impeller 宽渐变 mediump 溢出导致的竖向条带
+
+- 新增 splitGradientStops 将宽矩形渐变拆为等宽段，每段宽不超过 200px，规避 Android Impeller 渐变 shader 坐标按 fp16 计算时溢出退化为硬边界的问题
+- 在 WordRenderer 中新增 _drawModulateGradientSegments 绘制路径，整词级渐变（中文歌词宽可达数百 px）走拆段绘制，逐字符与辉光精灵等窄矩形保持单段不变
+- 修复 lyric_sweep_fill 与 word_renderer 中两处直接使用 LinearGradient 绘制宽矩形的调用，统一走拆段路径
+- 补充 splitGradientStops 单元测试，覆盖窄矩形不分段、分段数计算、段边界颜色连续、非整除宽度及退化输入等场景
+- 更新 rendering-performance 文档，记录 Impeller 渐变矩形宽限制及拆段规避方案
+from :3296
+commit refs/heads/rust-local-force
+mark :3298
+author Little-White3110 <53994162+Little-White3110@users.noreply.github.com> 1796305424 +0800
+committer GitHub <noreply@github.com> 1796305424 +0800
+data 114
+Merge pull request #203 from Little-White3110/rust-local-two
+
+Refactor settings page and enhance theme components
+from :3288
+merge :3297
+commit refs/heads/rust-local-force
+mark :3299
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796349750 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796349750 +0800
+data 529
+fix(widget): 私人FM小部件歌名与歌手锁单行并调小字号
+
+歌名原本 maxLines=2，长标题折行后挤掉下方的歌手；上排固定 48dp
+（由播放按钮主导行高），两行标题加歌手已超出可视区。
+
+- 歌名 maxLines 2 → 1，截断交给已有的 ellipsize=end
+- 歌名 14sp → 13sp、歌手 12sp → 11sp
+- 登录引导卡标题/副标题同步 14/12sp → 13/11sp，两卡字号一致
+
+与其余三个小部件（concept_player / cover_player / music_player）的
+单行做法对齐。
+from :3298
+commit refs/heads/rust-local-force
+mark :3300
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796351349 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796351349 +0800
+data 376
+fix(settings): 社区图标缩略预览裁圆角，与其余两个图标观感统一
+
+投稿素材是自适应图标三件套，background 满版铺开、圆角由系统遮罩裁，
+直接铺进选择列表就是直角方块，和旁边自带圆角的 legacy 缩略图不是一回事。
+预览按 0.22×尺寸 裁一次圆角，实测与 legacy 底板的圆角比例一致。
+from :3299
+commit refs/heads/rust-local-force
+mark :3301
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796351972 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796351972 +0800
+data 324
+style(icon): 红底音符图标前景缩至 85%，四周留白更接近系统图标比例
+
+投稿素材的前景音符占画布 38.7% 宽，铺到桌面遮罩后几乎顶到边缘。
+前景与单色层按中心等比缩到 85%（音符宽 396→336），background 保持不变，
+桌面观感与其他两个图标一致。
+from :3300
+commit refs/heads/rust-local-force
+mark :3302
+author github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1796358343 +0000
+committer github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1796358343 +0000
+data 32
+chore: update GitHub star trend
+from :3301
+commit refs/heads/rust-local-force
+mark :3303
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796371831 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796371831 +0800
+data 60
+fix(windows): 空闲后启用液态玻璃避免启动冻结
+from :3302
+commit refs/heads/rust-local-force
+mark :3304
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796372558 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796372558 +0800
+data 49
+feat(windows): 增加极速便携版打包入口
+from :3303
+commit refs/heads/rust-local-force
+mark :3305
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796434517 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796434517 +0800
+data 227
+fix(android): 启动主题允许横屏内容进入刘海区
+
+桌面 activity-alias 未继承 NormalTheme，实际窗口沿用 LaunchTheme；补齐 API 27+ 浅色与夜间启动主题的 shortEdges，消除横屏左侧黑边。
+from :3304
+commit refs/heads/rust-local-force
+mark :3306
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796434538 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796434538 +0800
+data 231
+fix(library): 空库横屏只保留一个扫描入口
+
+宽屏 Row 与窄横屏 Column 统一仅在有歌曲时显示分类行扫描按钮；空库保留标题栏入口，并覆盖两种横屏宽度的唯一性与菜单可用性。
+from :3305
+commit refs/heads/rust-local-force
+mark :3307
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796438752 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796438752 +0800
+data 221
+refactor: 优化横屏 NavigationRail 尺寸与胶囊适配逻辑
+
+拆分 NavigationRail 槽位宽度为仅图标/带文字模式，新增胶囊宽度常量
+添加测试验证窄 rail 安全区与文字模式宽度保留
+from :3306
+commit refs/heads/rust-local-force
+mark :3308
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796445454 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796445454 +0800
+data 234
+fix(layout): 统一横屏挖孔安全区与侧栏背景
+
+自定义壁纸下半透明 NavigationRail 与左侧未覆盖的挖孔区域存在色差；在 SafeArea 下方补同色背景，不改变原有避让宽度和播放器几何。
+from :3307
+commit refs/heads/rust-local-force
+mark :3309
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796445511 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796445511 +0800
+data 293
+feat(settings): 支持调节侧边栏宽度
+
+新增全平台侧边栏宽度增量设置并持久化：Android -50~+50dp，桌面 -100~+100dp，0 保持当前默认；手机横屏默认基准增加 8dp，Windows 桌面外壳同步叠加宽度。补充设备范围、边界与持久化测试。
+from :3308
+commit refs/heads/rust-local-force
+mark :3310
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796447113 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796447113 +0800
+data 51
+docs: 更新 README.md 说明内容与构建信息
+from :3309
+commit refs/heads/rust-local-force
+mark :3311
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796453541 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796453541 +0800
+data 230
+fix(player): 横屏标题改用左栏内容宽
+
+封面因高度不足缩小时，歌名和歌手不再受封面边长限制，与进度条共用左右边界；MD3/AM 的手机横屏和平板布局统一，并更新回归测试。
+from :3310
+commit refs/heads/rust-local-force
+mark :3312
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796461312 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796461312 +0800
+data 260
+feat(settings): 扩充桌面图标并标注素材来源
+
+新增深色音符图标及 Android 13+ 单色层，统一图标目录与原生 alias 映射；恢复单列图标选择列表，逐项展示 GitHub 来源，并对未知已存模式回退默认图标。
+from :3311
+commit refs/heads/rust-local-force
+mark :3313
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796604256 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796604256 +0800
+data 43
+chore(release): 更新 v6.5.0 变更记录
+from :3312

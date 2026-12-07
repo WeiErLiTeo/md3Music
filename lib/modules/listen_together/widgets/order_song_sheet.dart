@@ -5,6 +5,7 @@ import '../../../core/utils/app_toast.dart';
 import '../../../providers/listen_together_provider.dart';
 import '../../../providers/player_provider.dart';
 import '../../../services/kugou_api/listen_together_models.dart';
+import '../../../widgets/glass/glass_sheet.dart';
 import '../../../widgets/playing_spectrum_indicator.dart';
 import 'room_cover_image.dart';
 import 'song_picker_sheet.dart';
@@ -69,7 +70,7 @@ class OrderSongSheet extends StatelessWidget {
                       style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
                 ),
                 TextButton.icon(
-                  onPressed: () => showModalBottomSheet(
+                  onPressed: () => showGlassModalSheet(
                     context: context,
                     isScrollControlled: true,
                     builder: (_) => const SongPickerSheet(),

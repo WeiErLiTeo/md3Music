@@ -497,6 +497,7 @@ class _PersonalFmPageState extends State<PersonalFmPage> {
         MediaQuery.orientationOf(context) == Orientation.landscape;
 
     return Scaffold(
+      extendBodyBehindAppBar: glassAppBarFloats(),
       appBar: ScrollAwareAppBar(
         title: '私人 FM',
         opaque: true,
@@ -510,7 +511,8 @@ class _PersonalFmPageState extends State<PersonalFmPage> {
           // 与本地音乐使用同一内容宽度/页边距；保留宿主注入的播放栏占位。
           padding: EdgeInsets.fromLTRB(
             AppSpacing.lg,
-            AppSpacing.md,
+            // 液态玻璃：SingleChildScrollView 不自动消费 padding，顶部补顶栏高度。
+            AppSpacing.md + glassTopContentInset(context),
             AppSpacing.lg,
             AppSpacing.lg + MediaQuery.paddingOf(context).bottom,
           ),

@@ -11,6 +11,7 @@ import '../../core/theme/app_dimens.dart';
 import '../../providers/kugou_provider.dart';
 import '../../services/kugou_api/kugou_models.dart';
 import '../../widgets/playlist_cover_hero.dart';
+import '../../widgets/glass/glass_controls.dart';
 import '../../widgets/scroll_aware_app_bar.dart';
 import '../../widgets/smart_artwork_image.dart';
 import 'audiobook_album_detail_page.dart';
@@ -110,13 +111,14 @@ class _AudiobookPageState extends State<AudiobookPage> {
     }
     final hasAnyData = sectionAlbums.any((list) => list.isNotEmpty);
     return Scaffold(
+      extendBodyBehindAppBar: glassAppBarFloats(),
       appBar: ScrollAwareAppBar(
         title: '听书',
         // 有壁纸时顶栏完全透明（与发现页一致），无壁纸时恒不透明 surface
         opaque: true,
         scrollController: _scrollController,
         actions: [
-          IconButton(
+          AppIconButton(
             tooltip: '搜索听书',
             icon: const Icon(Icons.search),
             onPressed: () {
@@ -134,7 +136,11 @@ class _AudiobookPageState extends State<AudiobookPage> {
               child: hasAnyData
                   ? ListView(
                       controller: _scrollController,
-                      padding: const EdgeInsets.only(bottom: 16),
+                      // 液态玻璃：显式 padding 关掉自动补白，补顶栏 / 底栏让位。
+                      padding: EdgeInsets.only(
+                        top: glassTopContentInset(context),
+                        bottom: glassBottomContentInset(context, min: 16),
+                      ),
                       children: [
                         const _FreeLibraryEntryCard(),
                         ...sections,

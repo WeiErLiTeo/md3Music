@@ -1,3 +1,4 @@
+import '../../core/glass/glass_mode.dart';
 import '../../core/layout/adaptive_navigator.dart';
 import '../../core/remote/tv_card_focus.dart';
 import '../../core/remote/tv_scroll_region.dart';
@@ -6,6 +7,8 @@ import 'package:dpad/dpad.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../widgets/app_empty_state.dart';
 import 'package:provider/provider.dart';
+
+import '../../widgets/glass/glass_controls.dart';
 import 'package:m3e_core/m3e_core.dart';
 import '../../widgets/md3_pull_to_refresh.dart';
 
@@ -50,22 +53,33 @@ class _ChartsPageState extends State<ChartsPage> {
 
   @override
   Widget build(BuildContext context) {
+    // 液态玻璃开关在设置页/冷启动载入时翻转，本页必须自己订阅重建：
+    // MaterialApp.builder 的 GlassLayer 只换宿主 Scope，缓存的 child 子树
+    // 不会重建。不订阅时 extendBodyBehindAppBar / 顶部内衬会一直停在
+    // 载入前的 false/0，首屏内容被浮顶栏压住（搜索页正是靠订阅才生效）。
+    return ListenableBuilder(
+      listenable: kLiquidGlassEnabled,
+      builder: (context, _) => _buildContent(context),
+    );
+  }
+
+  Widget _buildContent(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return Scaffold(
+      extendBodyBehindAppBar: glassAppBarFloats(),
       appBar: ScrollAwareAppBar(
         title: '排行榜',
         // 有壁纸时顶栏完全透明（与发现页一致），无壁纸时恒不透明 surface
         opaque: true,
         scrollController: _scrollController,
         actions: [
-          IconButton(
+          AppIconButton(
             icon: Icon(
               _isListMode ? Icons.grid_view_rounded : Icons.view_list_rounded,
             ),
             tooltip: _isListMode ? '切换为网格布局' : '切换为列表布局',
             onPressed: () => setState(() => _isListMode = !_isListMode),
           ),
-          const Gap(AppSpacing.xs),
         ],
       ),
       body: _isLoading
@@ -101,11 +115,14 @@ class _ChartsPageState extends State<ChartsPage> {
             horizontalEdge: DpadEdgeBehavior.leave,
             child: ListView.builder(
             controller: _scrollController,
-            padding: const EdgeInsets.fromLTRB(
+            // 液态玻璃：显式 padding 关掉了自动补白，这里补顶栏与底栏让位。
+            // 顶部留白与发现页二级页同口径：顶栏高 + 2×遮罩 overhang，
+            // 首行从遮罩完全透明处开始，不被半透明渐隐区压暗。
+            padding: EdgeInsets.fromLTRB(
               AppSpacing.lg,
-              AppSpacing.sm,
+              glassTopContentInsetWithMask(context),
               AppSpacing.lg,
-              AppSpacing.lg,
+              glassBottomContentInset(context, min: AppSpacing.lg),
             ),
             itemCount: ranks.ranks.length,
             itemBuilder: (context, i) {
@@ -245,7 +262,14 @@ class _ChartsPageState extends State<ChartsPage> {
             horizontalEdge: DpadEdgeBehavior.leave,
             child: PinchableGridView(
             controller: _scrollController,
-            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: AppSpacing.sm),
+            // 液态玻璃：显式 padding 关掉了自动补白，这里补顶栏与底栏让位。
+            // 顶部留白与发现页二级页同口径：顶栏高 + 2×遮罩 overhang。
+            padding: EdgeInsets.only(
+              left: AppSpacing.md,
+              top: glassTopContentInsetWithMask(context),
+              right: AppSpacing.md,
+              bottom: glassBottomContentInset(context, min: AppSpacing.sm),
+            ),
             spacing: 12.0,
             childAspectRatio: 0.78,
             itemCount: ranks.ranks.length,
@@ -376,7 +400,27 @@ class _RankSongPage extends StatefulWidget {
 }
 
 class _RankSongPageState extends State<_RankSongPage> {
+  /// 顶栏渐变 ScrollController：与 ScrollAwareAppBar 共享。
+  final ScrollController _scrollController = ScrollController();
+
   bool _isLoading = true;
+
+  /// 玻璃态列表顶部内衬：顶栏总高 + 2×遮罩 overhang，且不小于 [AppSpacing.lg]。
+  ///
+  /// **必须取 State 的 context（Scaffold 之上）**，不能改用 body 子树里的
+  /// context：Scaffold 给 body 注入的是 `removeTopPadding: appBar != null` 的
+  /// MediaQuery，在那里读 `viewPadding.top` 会拿到 0，少一整个状态栏
+  /// （实测 56 而非 80，首行被压进渐隐区）。因此本方法**不收 context 参数**。
+  double get _listTopInset {
+    final double inset = glassTopContentInsetWithMask(context);
+    return inset > AppSpacing.lg ? inset : AppSpacing.lg;
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -389,13 +433,28 @@ class _RankSongPageState extends State<_RankSongPage> {
 
   @override
   Widget build(BuildContext context) {
-    final tt = Theme.of(context).textTheme;
+    // 液态玻璃开关翻转时本页必须自己重建：GlassLayer 只换宿主 Scope，缓存的
+    // 子页不会重跑 build，不订阅时 extendBodyBehindAppBar / 顶部内衬会一直停在
+    // 载入前的值，首屏内容被浮顶栏压住（根页 charts_page 是同一条教训）。
+    return ListenableBuilder(
+      listenable: kLiquidGlassEnabled,
+      builder: (context, _) => _buildContent(context),
+    );
+  }
+
+  Widget _buildContent(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: Text(
-          widget.rankName,
-          style: tt.titleLarge?.copyWith(fontWeight: FontWeight.w600),
-        ),
+      // 玻璃态 body 顶到栏下：栏体透明 + 遮罩才有内容可透出。非玻璃态为 false，
+      // body 仍从栏底开始，逐像素与改动前一致。
+      extendBodyBehindAppBar: glassAppBarFloats(),
+      // 榜单页是二级页（从根页 push 进来）：玻璃态顶栏带正圆玻璃返回键 +
+      // alpha 渐变遮罩，与发现页二级页同款；`leading` 由 ScrollAwareAppBar
+      // 内部走 glassBackLeading，非玻璃态回落 Material 自动 leading。
+      appBar: ScrollAwareAppBar(
+        title: widget.rankName,
+        // 标题居中：二级页判定（centerPageTitle 对非 tab 页恒居中），
+        // 与原裸 AppBar 的默认居中一致。
+        scrollController: _scrollController,
       ),
       body: SecondaryMiniPlayerHost(
         child: _isLoading
@@ -424,11 +483,24 @@ class _RankSongPageState extends State<_RankSongPage> {
                   memoryKey: 'tv/charts-rank-songs',
                   horizontalEdge: DpadEdgeBehavior.leave,
                   child: ListView.builder(
+                    controller: _scrollController,
                     // 左右补 6：SongListItem 自带 10dp 内衬，6+10=16 才是页面边距；
                     // 原来给 16 会变成 26（双重缩进），与其它列表页不一致。
+                    //
+                    // 顶部：玻璃态叠加「顶栏高 + 2×遮罩 overhang」，首行从遮罩
+                    // 完全透明处开始、不被半透明渐隐区压暗（与排行榜根页、发现页
+                    // 二级页同口径）；玻璃关闭时该 helper 返回 0，顶部仍是原来的
+                    // AppSpacing.lg，逐像素不变。
+                    //
+                    // 底部**保持原样**：显式 padding 会关掉 ScrollView 对
+                    // MediaQuery 的自动补白，故系统手势条高度仍要显式相加；
+                    // 玻璃态的悬浮胶囊预留也由宿主注入在 padding.bottom 里，
+                    // 这里读到的就是含预留后的值，不能再叠一次。
                     padding: EdgeInsets.fromLTRB(
                       6,
-                      AppSpacing.lg,
+                      // 玻璃态用完整内衬（顶栏总高 + 2×遮罩 overhang）替换原来的
+                      // 16dp：两者相加会让首行落到栏底外多出一段无用留白。
+                      _listTopInset,
                       6,
                       AppSpacing.lg + MediaQuery.paddingOf(context).bottom,
                     ),

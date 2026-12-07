@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../../../providers/listen_together_provider.dart';
+import '../../../widgets/glass/glass_sheet.dart';
 import '../../../widgets/player_top_bar_actions.dart';
 import '../room_page.dart';
 import 'chat_panel.dart';
@@ -59,7 +60,7 @@ Future<void> _openListenTogetherChat(
   RoomSession session,
 ) async {
   session.markChatMessagesSeen();
-  await showModalBottomSheet(
+  await showGlassModalSheet(
     context: context,
     isScrollControlled: true,
     builder: (_) => const ChatPanel(),

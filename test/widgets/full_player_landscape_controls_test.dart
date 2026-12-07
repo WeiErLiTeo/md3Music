@@ -953,10 +953,9 @@ void main() {
     });
 
     // 手机横屏（800×360）是这档最常遇到的形态，也是封面最先被高度卡住的一档：
-    // 左栏装得下「曲名 + 尺 + 播放键」，于是四件共用同一条比例内衬，而封面边长
-    // 必须仍然等于曲名盒宽度 —— 预留值一旦小于实测 chrome，`Flexible` 就会把封面
-    // 再压一截，封面与曲名的左右边缘又对不齐（改造前实测 147 vs 120）。
-    testWidgets('$name 常驻档（手机横屏）：尺落在曲名与播放键之间，封面与曲名同宽', (
+    // 左栏装得下「曲名 + 尺 + 播放键」，封面会因高度不足而缩小；曲名盒仍须占满
+    // 左栏内容宽，与进度尺左右对齐，不能跟着封面一起变窄。
+    testWidgets('$name 常驻档（手机横屏）：尺落在曲名与播放键之间，曲名与尺同宽', (
       tester,
     ) async {
       await _runPlayerTest(
@@ -981,9 +980,24 @@ void main() {
           expect(transport.top, greaterThan(seek.bottom - 1), reason: '尺 → 播放键');
           expect(
             cover.width,
-            closeTo(title.width, 1),
-            reason: '封面边长必须等于曲名盒宽，否则两者左右边缘对不齐。'
+            lessThan(title.width),
+            reason: '封面受高度约束缩小后，曲名仍应使用左栏整行宽度。'
                 '实测封面 $cover / 曲名 $title',
+          );
+          expect(
+            title.left,
+            closeTo(gutter, 1),
+            reason: '曲名左缘与进度尺共用左栏比例内衬 $gutter，实测 ${title.left}',
+          );
+          expect(
+            title.right,
+            closeTo(paneRight - gutter, 1),
+            reason: '曲名右缘与进度尺对齐，实测 ${title.right} vs ${paneRight - gutter}',
+          );
+          expect(
+            title.center.dx,
+            closeTo(cover.center.dx, 1),
+            reason: '标题加宽后仍与封面保持同一水平中心',
           );
           expect(
             seek.left,

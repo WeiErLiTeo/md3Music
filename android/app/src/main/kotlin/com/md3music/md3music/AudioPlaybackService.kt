@@ -36,10 +36,6 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.FlutterEngineCache
 import io.flutter.embedding.engine.dart.DartExecutor
 import io.flutter.plugin.common.MethodChannel
-import com.hchen.superlyricapi.SuperLyricData
-import com.hchen.superlyricapi.SuperLyricHelper
-import com.hchen.superlyricapi.SuperLyricLine
-import com.hchen.superlyricapi.SuperLyricWord
 import com.ryanheise.just_audio.AudioPlayer
 import io.flutter.plugins.GeneratedPluginRegistrant
 import io.github.proify.lyricon.provider.ConnectionListener
@@ -172,6 +168,37 @@ class AudioPlaybackService : Service() {
         // 磁盘缓存上限（张）：超限清空最旧文件，避免无限增长
         private const val COVER_CACHE_MAX = 200
 
+        /**
+         * 从磁盘封面缓存读取某 URL 对应的位图（供桌面小组件在进程重启后恢复封面）。
+         *
+         * 小组件缓存是进程内存变量，进程被回收后归零，桌面重新拉取 RemoteViews 时
+         * 就只剩占位底（用户看到「封面经常丢失」）。这里复用通知链已落盘的
+         * `cover_cache/`，只做纯解码、不联网。
+         *
+         * 与 [getCachedCover] 的区别：那个是实例方法且会写内存缓存；本方法给
+         * 小组件进程级调用，命中即返回并回填内存缓存。
+         */
+        fun readCachedCoverFromDisk(context: Context, artUrl: String): Bitmap? {
+            if (artUrl.isEmpty()) return null
+            return try {
+                coverMemoryCache.get(artUrl)?.let {
+                    if (!it.isRecycled) return it
+                    coverMemoryCache.remove(artUrl)
+                }
+                val dir = File(context.cacheDir, COVER_CACHE_DIR)
+                val cacheFile = File(dir, artworkCacheFileName(artUrl))
+                if (!cacheFile.exists()) return null
+                val bmp = decodeSampledCoverFile(cacheFile) ?: return null
+                coverMemoryCache.put(artUrl, bmp)
+                ArtworkDiskCache.touch(cacheFile)
+                Log.d(TAG, "小组件封面磁盘恢复命中 url=$artUrl")
+                bmp
+            } catch (e: Exception) {
+                Log.w(TAG, "小组件封面磁盘恢复失败 url=$artUrl", e)
+                null
+            }
+        }
+
         /// Dart 已完成恢复的引擎身份；旧引擎迟到的 ready 不得放行新引擎命令。
         @Volatile
         private var playerReadyEngine: FlutterEngine? = null
@@ -287,8 +314,19 @@ class AudioPlaybackService : Service() {
                     if (bmp != null && !bmp.isRecycled) {
                         // 降采样到 512px 后再注入，避免大图常驻内存
                         val display = resizeCoverBitmap(bmp, 512)
+                        // v68：原先传 0L 表示「不限代次」，在代次守卫里等于永远有效
+                        // 直接放行，于是这条兜底链路的迟到结果可以覆盖到任意更晚的
+                        // 曲目上 —— 正是「切歌后旧封面回闪」的另一个入口。改为向
+                        // fork 要当前代次：同一首照常补封面，晚于换歌的结果被守卫丢弃。
                         AudioPlayer.updateActiveSessionMetadata(
-                            mediaId, 0L, title, artist, display, effective)
+                            mediaId,
+                            AudioPlayer.currentMetadataGeneration(),
+                            title, artist, display, effective)
+                        // 小组件封面同样要走这条兜底路径：本方法在「服务启动被系统拒绝」
+                        // 时被 MainActivity 调用，此时 updateNotification 那条主链路没跑，
+                        // 小组件就拿不到封面（用户看到 2×2 只有文字、封面空白）。
+                        // 这里补上落盘 + 状态写入 + 通知刷新，与主链路口径一致。
+                        widgetCoverWriter(appContext, display, effective)
                         Log.i(TAG, "injectCover: 封面注入成功 title=" + title)
                     } else {
                         Log.w(TAG, "injectCover: 封面加载失败 url=" + effective)
@@ -298,6 +336,62 @@ class AudioPlaybackService : Service() {
                 }
             }
             if (!accepted) Log.w(TAG, "封面注入队列已满，未能提交关键封面任务")
+        }
+
+        /// 清空三个桌面小组件的封面（当前歌曲没有可用封面时调用）。
+        ///
+        /// 与 [widgetCoverWriter] 相对：那个写封面，这个把封面状态置空并刷新，
+        /// 让小组件回落到占位底。**切歌到无封面歌曲时必须调用** —— 否则小组件会
+        /// 继续显示上一首的封面，用户看到「歌名变了、封面还是上一首」的错配
+        /// （真机实测：切到内嵌封面与 MediaStore 缩略图都取不到的本地 mp3 时触发）。
+        private fun clearWidgetArtwork(context: Context) {
+            try {
+                WidgetArtworkState.setArtwork(context, null, null)
+                MusicWidgetProvider.notifyArtworkChanged(context)
+                CoverPlayerWidgetProvider.notifyArtworkChanged(context)
+                ConceptWidgetProvider.notifyArtworkChanged(context)
+            } catch (e: Exception) {
+                Log.w(TAG, "clearWidgetArtwork 失败: ${e.message}", e)
+            }
+        }
+
+        /// 把封面同步给三个桌面小组件：落盘 + 写入小组件状态 + 触发刷新。
+        ///
+        /// 抽成函数是因为有两条封面产出的链路都要调它：
+        /// 1. `updateNotification` 的后台封面加载（主链路）；
+        /// 2. [injectCover]（服务启动被系统拒绝时的兜底链路）。
+        /// 早先只有主链路会写小组件状态，走兜底链路时小组件就只剩文字、封面空白。
+        private fun widgetCoverWriter(context: Context, display: Bitmap?, artUrl: String?) {
+            if (display == null || display.isRecycled) return
+            try {
+                artUrl?.let { putCoverCacheForWidget(context, it, display) }
+                // companion 内可用的是 resizeCoverBitmap（实例侧的 resizeBitmap 同逻辑）
+                WidgetArtworkState.setArtwork(
+                    context, resizeCoverBitmap(display, 400), artUrl)
+                MusicWidgetProvider.notifyArtworkChanged(context)
+                CoverPlayerWidgetProvider.notifyArtworkChanged(context)
+                ConceptWidgetProvider.notifyArtworkChanged(context)
+            } catch (e: Exception) {
+                Log.w(TAG, "widgetCoverWriter 失败: ${e.message}", e)
+            }
+        }
+
+        /// 静态版封面落盘（供 [widgetCoverWriter] 在无 service 实例时调用）。
+        private fun putCoverCacheForWidget(context: Context, artUrl: String, bmp: Bitmap) {
+            try {
+                val dir = File(context.cacheDir, COVER_CACHE_DIR)
+                if (!dir.exists()) dir.mkdirs()
+                val cacheFile = File(dir, artworkCacheFileName(artUrl))
+                if (!cacheFile.exists()) {
+                    FileOutputStream(cacheFile).use { out ->
+                        bmp.compress(Bitmap.CompressFormat.JPEG, 88, out)
+                        out.flush()
+                    }
+                }
+                coverMemoryCache.put(artUrl, bmp)
+            } catch (e: Exception) {
+                Log.w(TAG, "小组件封面落盘失败 url=$artUrl", e)
+            }
         }
 
         /// 兜底封面加载：http(s) 在线下载（成功写入内存缓存）；非 http 或下载失败时
@@ -1067,9 +1161,10 @@ class AudioPlaybackService : Service() {
         /**
          * 注册 SuperLyric MethodChannel（Dart → 原生单向）。
          * 由 MainActivity（正常启动）与 setupHeadlessChannels（进程被杀唤醒）共用。
-         * Dart 端在切歌 / 歌词行变化时推送当前行，本 handler 组装 SuperLyricData
-         * 经 SuperLyricHelper.sendLyric 发布到系统服务。播放/暂停由 SuperLyric
-         * 自动监听 App 的 MediaSession 处理（sendStop），此处不手动发送。
+         * 4.0 契约下只有整首文档与清空两类调用：Dart 端在歌词就绪 / 切歌 / 推送偏好
+         * 变化 / 元数据回写时调用 publishLyric，关闭协议或无歌词时调用 clearLyric。
+         * 当前行与播放进度由 SuperLyric 依 App 的 MediaSession 自行推算，此通道不再
+         * 有逐行推送，也不发播放状态。
          */
         fun registerSuperLyricChannel(engine: FlutterEngine) {
             val channel = MethodChannel(
@@ -1077,51 +1172,15 @@ class AudioPlaybackService : Service() {
                 "com.md3music.md3music/super_lyric"
             )
             channel.setMethodCallHandler { call, result ->
-                if (call.method != "sendLyric") {
-                    result.notImplemented()
-                    return@setMethodCallHandler
-                }
-                val arg = call.arguments as? Map<*, *> ?: run {
-                    result.success(false)
-                    return@setMethodCallHandler
-                }
-                @Suppress("UNCHECKED_CAST")
-                val wordsRaw = arg["words"] as? List<Map<*, *>> ?: emptyList()
-                val words = wordsRaw.mapNotNull { w ->
-                    val text = w["text"] as? String ?: return@mapNotNull null
-                    val start = (w["start"] as? Number)?.toLong() ?: 0L
-                    val end = (w["end"] as? Number)?.toLong() ?: 0L
-                    SuperLyricWord(text, start, end)
-                }
-                val startTime = (arg["startTime"] as? Number)?.toLong() ?: 0L
-                val endTime = (arg["endTime"] as? Number)?.toLong() ?: 0L
-                val text = arg["text"] as? String
-                val translation = arg["translation"] as? String
-                val roma = arg["roma"] as? String
-
-                val data = SuperLyricData()
-                (arg["title"] as? String)?.let { data.setTitle(it) }
-                (arg["artist"] as? String)?.let { data.setArtist(it) }
-                if (!text.isNullOrEmpty()) {
-                    data.setLyric(SuperLyricLine(text, words.toTypedArray(), startTime, endTime))
-                }
-                if (!translation.isNullOrEmpty()) {
-                    data.setTranslation(SuperLyricLine(translation, startTime, endTime))
-                }
-                if (!roma.isNullOrEmpty()) {
-                    data.setSecondary(SuperLyricLine(roma, startTime, endTime))
-                }
-
-                try {
-                    SuperLyricHelper.sendLyric(data)
-                    android.util.Log.d("SuperLyricDebug",
-                        "sendLyric: title='${arg["title"]}', artist='${arg["artist"]}', " +
-                        "text='$text', words=${words.size}, translation='$translation', roma='$roma'")
-                    result.success(true)
-                } catch (e: Exception) {
-                    android.util.Log.w("SuperLyricDebug",
-                        "sendLyric failed: ${e.javaClass.simpleName}: ${e.message}")
-                    result.success(false)
+                when (call.method) {
+                    "publishLyric" -> SuperLyricPublisher.publish(
+                        call.arguments as? Map<*, *>
+                    ) { outcome -> result.success(outcome) }
+                    "clearLyric" -> SuperLyricPublisher.clear { outcome ->
+                        result.success(outcome)
+                    }
+                    "status" -> SuperLyricPublisher.status { info -> result.success(info) }
+                    else -> result.notImplemented()
                 }
             }
         }
@@ -1302,11 +1361,9 @@ class AudioPlaybackService : Service() {
         // 创建 provider 后立即读 SharedPreferences 恢复 enabled，并通知 Dart
         // 端通过 auto_restored 事件触发重推当前歌曲。
         restoreLyriconStateIfNeeded()
-        // 注册 SuperLyric 发布者（应用播放服务启动即首次播放时注册，进程终止后系统自动清理；
-        // 播放/暂停由 SuperLyric 自动监听 App 的 MediaSession 处理）
-        try {
-            SuperLyricHelper.registerPublisher()
-        } catch (_: Exception) {}
+        // SuperLyric 4.0 无显式注册步骤：AAR 清单里的 superlyricapi_version_code 决定
+        // 准入等级，首次 publish 即由客户端自动完成登记（3.x 的 registerPublisher 已移除）。
+        // 播放/暂停由 SuperLyric 依 App 的 MediaSession 自行监听，这里不做任何登记。
         // 恢复蓝牙歌词开关：避免冷启动后开关丢失（Flutter 端也会再推一次，幂等）
         restoreBluetoothLyricState()
         // 方案B阶段1：绑定媒体3会话承载服务（实例化 host，供 fork 会话渲染 now playing 通知）。
@@ -2351,6 +2408,15 @@ class AudioPlaybackService : Service() {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) Settings.canDrawOverlays(this) else true
                         )
                     }
+                    "setStatusBarLyricMode" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: false
+                        val ok = FloatingLyricService.instance?.handleSetStatusBarMode(enabled) ?: true
+                        if (ok) {
+                            getSharedPreferences(FloatingLyricService.PREFS_STATUS_NAME, MODE_PRIVATE)
+                                .edit().putBoolean(FloatingLyricService.KEY_STATUS_MODE, enabled).apply()
+                        }
+                        result.success(ok)
+                    }
                     "startFloatingLyric" -> {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
                             // 无头引擎没有 Activity 可跳授权页，如实报错让 Dart 端提示；
@@ -2361,6 +2427,11 @@ class AudioPlaybackService : Service() {
                                 result.success(true)
                             } else {
                                 try {
+                                    getSharedPreferences(FloatingLyricService.PREFS_STATUS_NAME, MODE_PRIVATE)
+                                        .edit()
+                                        .putBoolean(FloatingLyricService.KEY_STATUS_MODE,
+                                            call.argument<Boolean>("statusBarMode") ?: false)
+                                        .apply()
                                     startService(
                                         Intent(this, FloatingLyricService::class.java).apply {
                                             action = FloatingLyricService.ACTION_UPDATE_LYRIC
@@ -2443,7 +2514,10 @@ class AudioPlaybackService : Service() {
                             (call.argument<Any?>(FloatingLyricService.EXTRA_PRESET_INDEX) as? Number)?.toInt(),
                             (call.argument<Any?>(FloatingLyricService.EXTRA_CUSTOM_GRAD_START) as? Number)?.toInt(),
                             (call.argument<Any?>(FloatingLyricService.EXTRA_CUSTOM_GRAD_END) as? Number)?.toInt(),
-                            (call.argument<Any?>(FloatingLyricService.EXTRA_CUSTOM_UNPLAYED) as? Number)?.toInt()
+                            (call.argument<Any?>(FloatingLyricService.EXTRA_CUSTOM_UNPLAYED) as? Number)?.toInt(),
+                            call.argument<Double>(FloatingLyricService.EXTRA_STATUS_FONT_DP)?.toFloat(),
+                            (call.argument<Any?>(FloatingLyricService.EXTRA_STATUS_PORTRAIT_WIDTH_PERCENT) as? Number)?.toInt(),
+                            (call.argument<Any?>(FloatingLyricService.EXTRA_STATUS_LANDSCAPE_WIDTH_PERCENT) as? Number)?.toInt()
                         )
                         result.success(true)
                     }
@@ -2728,6 +2802,31 @@ class AudioPlaybackService : Service() {
         enqueueCoverPrefetch(applicationContext, artUrl)
     }
 
+    /// v68：把封面源规整成媒体3 位图加载器（DefaultBitmapLoader）能解析的 URI。
+    ///
+    /// 为什么必须规整：`showNotification` 的封面源有三种口径（在线 http(s)、
+    /// content://、以及**裸文件路径**——本地歌与在线已缓存歌都走 fallbackFilePath）。
+    /// 裸路径直接 `Uri.parse()` 会得到 scheme=null 的 URI，媒体3 的位图加载器只
+    /// 认 file/content/http(s)/resource，见到无 scheme 直接放弃 → 先行帧退化成
+    /// 空封面。`local://` 是本 App 私有约定，也要换成 `file://`。
+    /// 无封面源返回 null（调用方据此清掉继承的旧封面 uri，而不是留着上一首的）。
+    private fun normalizeSessionArtUri(raw: String?): String? {
+        if (raw.isNullOrEmpty()) return null
+        return try {
+            when {
+                raw.startsWith("http://") || raw.startsWith("https://") -> raw
+                raw.startsWith("content://") -> raw
+                raw.startsWith("file://") -> raw
+                raw.startsWith("local://") ->
+                    "file://" + raw.substring("local://".length)
+                else -> "file://" + raw
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "normalizeSessionArtUri 失败 raw=$raw ${e.message}")
+            null
+        }
+    }
+
     /// 根据 URI 类型加载封面 Bitmap，支持：
     /// - http(s):// → URL 下载（在线音乐）
     /// - content:// → ContentResolver 加载（MediaStore albumart）
@@ -2930,6 +3029,10 @@ class AudioPlaybackService : Service() {
 
         // 封面加载：支持 http(s):// / content:// / local:// / file:// / 文件路径
         val effectiveArtUrl = artUrl ?: fallbackFilePath
+        // v68：先行帧要写入 artworkUri，媒体3 的位图加载器只认可解析的 URI——
+        // 裸文件路径 / local:// 一律规整成 file://，否则先行帧会带着一个加载不到
+        // 的 uri，系统退化成空封面（可接受），但会把新歌封面白等一轮。
+        val prewriteArtUri = normalizeSessionArtUri(effectiveArtUrl)
 
         // 先立即进入前台（保活通知常驻，避免 startForegroundService 的 5 秒限制；
         // 不再 DETACH，防止服务被系统降级导致后台网络受限）；
@@ -2950,11 +3053,16 @@ class AudioPlaybackService : Service() {
         // v67：改走 prewrite 变体——切歌瞬间 item 还是上一首，常规严格身份校验会
         // 把新歌标题当"不匹配数据"丢弃（车机"很久才切换、一直显示上一首"的根因），
         // prewrite 仅保留 generation 守卫。
+        // v68：一并把新歌封面源下发（artUri）。v67 只写 title/artist，上一首的
+        // artworkData/artworkUri/albumTitle 被原样继承 —— 系统在「取新歌播放地址」
+        // 的整个窗口里显示「新歌名 + 旧封面/旧专辑」，观感就是标题先跳到下一首、
+        // 随后旧信息又闪一次。传了封面源，先行帧就是整份新歌快照。
         if (!isMetadataRequestCurrent(requestMediaId, requestGeneration)) {
             // 已是旧请求：连轻量首帧都不必发。
         } else {
             AudioPlayer.prewriteActiveSessionTitleArtist(
-                requestMediaId, requestGeneration, displayTitle, displayArtist)
+                requestMediaId, requestGeneration, displayTitle, displayArtist,
+                prewriteArtUri)
         }
         if (!effectiveArtUrl.isNullOrEmpty()) {
             Log.d(TAG, "触发后台封面加载 effectiveArtUrl=$effectiveArtUrl fallback=$fallbackFilePath")
@@ -2988,14 +3096,9 @@ class AudioPlaybackService : Service() {
                         // 单次 setMetadata Binder 负载 ~2MB → ~256KB
                         lastArtThumb = resizeBitmap(displayBitmap, 256)
                         // 同步封面到桌面小组件（与通知栏/MediaSession 一致）
-                        MusicWidgetProvider.cachedArtwork = resizeBitmap(displayBitmap, 200)
-                        // 2×2 封面小部件：全幅背景需要更高分辨率，单独缓存 400px
-                        CoverPlayerWidgetProvider.cachedArtwork = resizeBitmap(displayBitmap, 400)
-                        // 概念版 4×1 小部件：圆形封面 32dp + 卡片渐变底取色，同样用 400px
-                        ConceptWidgetProvider.cachedArtwork = resizeBitmap(displayBitmap, 400)
-                        MusicWidgetProvider.notifyArtworkChanged(this@AudioPlaybackService)
-                        CoverPlayerWidgetProvider.notifyArtworkChanged(this@AudioPlaybackService)
-                        ConceptWidgetProvider.notifyArtworkChanged(this@AudioPlaybackService)
+                        // 统一走 widgetCoverWriter：落盘 + 写小组件状态 + 刷新通知，
+                        // 与 injectCover 兜底路径共用同一份实现（避免两处口径分叉）。
+                        widgetCoverWriter(this@AudioPlaybackService, displayBitmap, effectiveArtUrl)
 
                         // 封面同步注入 just_audio 的媒体3 会话（该会话无封面，播放中会被 SystemUI
                         // 提为控制中心顶层）。用官方 replaceMediaItem 同 uri 替换当前 MediaItem，
@@ -3015,6 +3118,10 @@ class AudioPlaybackService : Service() {
                         // 封面链路日志：所有来源均失败 → MediaSession 无 bitmap
                         Log.w(TAG, "封面后台加载失败(所有来源返回 null) effectiveArtUrl=$effectiveArtUrl " +
                                 "MediaSession 将缺失 ART bitmap")
+                        // 小组件也必须清空封面：否则会继续显示**上一首**的封面（张冠李戴），
+                        // 比显示占位底更糟 —— 用户看到的是「歌名变了但封面还是上一首的」。
+                        // 清空后小组件走占位底，与「当前歌曲确实没有封面」的事实一致。
+                        clearWidgetArtwork(this@AudioPlaybackService)
                         // 封面确实失败：兜底同步标题到媒体3会话（媒体3 Metadata 由 ExoPlayer
                         // 播放内容自驱动，此处仅保证标题/艺术家正确）
                         AudioPlayer.updateActiveSessionTitleArtist(
@@ -3022,6 +3129,8 @@ class AudioPlaybackService : Service() {
                     }
                 } catch (e: Exception) {
                     Log.e(TAG, "封面后台线程异常 ${e.message}", e)
+                    // 异常同样清空小组件封面（同上：不能留着上一首的图）
+                    clearWidgetArtwork(this@AudioPlaybackService)
                     // 异常也兜底同步标题到媒体3会话
                     AudioPlayer.updateActiveSessionTitleArtist(
                         requestMediaId, requestGeneration, displayTitle, displayArtist)
@@ -3029,6 +3138,8 @@ class AudioPlaybackService : Service() {
             }.start()
         } else {
             Log.w(TAG, "无有效封面源(artUrl、fallback 均为空)，MediaSession 无封面")
+            // 无封面源：小组件同样清空（不留上一首的封面）
+            clearWidgetArtwork(this@AudioPlaybackService)
             // 无封面源：同步标题到媒体3会话（保证标题/艺术家正确）
             AudioPlayer.updateActiveSessionTitleArtist(
                 requestMediaId, requestGeneration, displayTitle, displayArtist)

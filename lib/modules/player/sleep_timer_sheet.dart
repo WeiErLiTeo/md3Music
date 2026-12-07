@@ -3,13 +3,14 @@ import 'dart:async';
 import 'package:dpad/dpad.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:m3e_core/m3e_core.dart';
 
 import '../../core/build_flags.dart';
 import '../../core/utils/app_text_context_menu.dart';
 import '../../core/utils/app_toast.dart';
 import '../../data/repositories/settings_repository.dart';
 import '../../providers/player_provider.dart';
+import '../../widgets/glass/glass_controls.dart';
+import '../../widgets/glass/glass_sheet.dart';
 import '../../widgets/player_top_bar_actions.dart';
 import 'sleep_timer_dial.dart';
 import 'sleep_timer_polygon.dart';
@@ -130,7 +131,7 @@ void showSleepTimerSheet({
     kSleepTimerMinMinutes,
     kSleepTimerMaxMinutes,
   );
-  showM3EModalBottomSheet(
+  showGlassM3EModalSheet(
     context: rootContext,
     isScrollControlled: true,
     showDragHandle: true,
@@ -244,7 +245,7 @@ void showSleepTimerSheet({
                         const SizedBox(height: 4),
                         // 「定时结束后播完当前歌曲」开关：开启后定时到点不打断
                         // 播放，等当前正在播的这首自然播完再暂停；偏好到点后保留。
-                        SwitchListTile(
+                        AppSwitchTile(
                           secondary: const Icon(Icons.music_note_outlined),
                           title: const Text('定时结束后播完当前歌曲'),
                           value: stopAfterCurrentTrack,
@@ -261,7 +262,7 @@ void showSleepTimerSheet({
                         // 「结束后减少待机耗电」开关：开启后定时到点（含
                         // 「播完当前歌曲」收尾）在停播落盘后继续停本地服务并
                         // 结束任务，不驻留后台；切换即持久化并同步 Provider。
-                        SwitchListTile(
+                        AppSwitchTile(
                           secondary: const Icon(Icons.battery_saver_outlined),
                           title: const Text('结束后减少待机耗电'),
                           subtitle: const Text('倒计时结束后停止后台服务并退出应用'),

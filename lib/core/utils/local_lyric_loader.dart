@@ -30,13 +30,35 @@ class LocalLyricLoader {
   static const int _maxEmbeddedReadBytes = 16 * 1024 * 1024;
 
   /// 优先使用扫描阶段缓存的歌词（如 SAF `content://`），再按普通本地路径读取。
+  ///
+  /// [cachedLyrics] 是**扫描那一刻**的快照。外部编辑器（Lyrico 等）改过文件后
+  /// 它已经过期，但旧实现命中即直接返回，用户表现为「改完标签还是不显示歌词」。
+  ///
+  /// 因此这里不再无条件信任快照：
+  /// - 普通文件路径：**总是**重新读文件（文件名/内嵌标签都可能被改过）。
+  ///   重读失败或无结果时才回退到快照，避免因临时 IO 问题把已有歌词弄丢。
+  /// - `content://` 等读不了内嵌标签的来源：沿用快照（只能靠重扫刷新）。
+  ///
+  /// 重读成本由 [loadForAudioAsync] 的 isolate + 头部限额兜住，不会拖垮 UI。
   static Future<String?> loadForSongAsync({
     required String? localPath,
     String? cachedLyrics,
   }) async {
-    if (cachedLyrics != null && cachedLyrics.isNotEmpty) return cachedLyrics;
-    if (localPath == null || localPath.isEmpty) return null;
-    return loadForAudioAsync(localPath);
+    final hasCache = cachedLyrics != null && cachedLyrics.isNotEmpty;
+
+    // 无路径或路径不可直接解析（SAF content://）：只能依赖扫描快照。
+    if (localPath == null || localPath.isEmpty) {
+      return hasCache ? cachedLyrics : null;
+    }
+    if (localPath.contains('://') && !localPath.startsWith('file://')) {
+      return hasCache ? cachedLyrics : null;
+    }
+
+    // 总是重读：外侧缓存可能已被外部编辑器改过。
+    final fresh = await loadForAudioAsync(localPath);
+    if (fresh != null && fresh.isNotEmpty) return fresh;
+    // 重读没有结果才回退快照——例如文件暂时不可读时不要丢掉已有歌词。
+    return hasCache ? cachedLyrics : null;
   }
 
   /// 加载本地歌曲歌词：先内嵌，无内嵌时查找同目录同名歌词文件。
@@ -123,8 +145,18 @@ class LocalLyricLoader {
     try {
       final file = File(filePath);
       if (!file.existsSync()) return null;
-      // 超大文件不做整读（避免主隔离区一次性读入大文件导致 OOM/ANR），
-      // 直接视为无内嵌歌词，回退到同目录同名歌词文件。
+      final isMp4 = filePath.toLowerCase().endsWith('.m4a') ||
+          filePath.toLowerCase().endsWith('.m4b') ||
+          filePath.toLowerCase().endsWith('.mp4');
+      // MP4 系（m4a/m4b/mp4）自行解析 moov 内的 ©lyr：
+      // audio_metadata_reader 需要整文件可用，而下面的大文件闸门会让高码率
+      // 无损 m4a（45~95MB）永远拿不到内嵌歌词。手动解析只读 moov，与体积无关。
+      if (isMp4) {
+        final mp4Lyrics = _readMp4Lyrics(filePath);
+        if (mp4Lyrics != null && mp4Lyrics.isNotEmpty) return mp4Lyrics;
+      }
+      // 超大文件不做整读（避免主隔离区一次性读入大文件导致 OOM/ANR）。
+      // 注意：MP4 已在上面的手动解析里尝试过，这里跳过不会丢歌词。
       if (file.lengthSync() > _maxEmbeddedReadBytes) return null;
       final metadata = readMetadata(file, getImage: false);
       metadataLyrics = metadata.lyrics;
@@ -457,6 +489,105 @@ class LocalLyricLoader {
 
         offset += blockLen;
         if (isLast) break;
+      }
+    } catch (_) {}
+    finally {
+      rf?.closeSync();
+    }
+    return null;
+  }
+
+  /// 手动解析 MP4/M4A 的 `moov/udta/meta/ilst/©lyr`，读取完整歌词正文。
+  ///
+  /// 为什么要自己解析而不只靠 audio_metadata_reader：
+  /// 那个库要 File 整体可用，而上面 [_readEmbeddedLyrics] 对超过
+  /// [_maxEmbeddedReadBytes] 的文件直接放弃（防 OOM）。实测用户的高码率
+  /// ALAC 无损 m4a 动辄 45~95MB，于是内嵌歌词永远读不到 —— 表现为
+  /// 「歌词编辑页看得到（走扫描快照），播放页却显示暂无歌词」（issue #249）。
+  ///
+  /// 这里改成**只读 moov atom**：先扫描顶层 box 的头，找到 moov 的偏移与长度
+  /// （trailing-moov 的封装也支持），再按需读那一小段（通常几十 KB~几 MB），
+  /// 与整首文件的体积无关。
+  static String? _readMp4Lyrics(String filePath) {
+    RandomAccessFile? rf;
+    try {
+      final file = File(filePath);
+      if (!file.existsSync()) return null;
+      rf = file.openSync();
+      final fileLen = rf.lengthSync();
+      if (fileLen < 8) return null;
+
+      // 1) 扫顶层 box，找 moov 的位置与长度。
+      var moovOffset = -1;
+      var moovLen = 0;
+      var pos = 0;
+      while (pos + 8 <= fileLen) {
+        rf.setPositionSync(pos);
+        final head = rf.readSync(8);
+        if (head.length < 8) break;
+        final hd = ByteData.sublistView(head);
+        var boxLen = hd.getUint32(0);
+        final type = String.fromCharCodes(head.sublist(4, 8));
+        var boxHeaderLen = 8;
+        if (boxLen == 1) {
+          // 64 位长度
+          final ext = rf.readSync(8);
+          if (ext.length < 8) break;
+          boxLen = ByteData.sublistView(ext).getUint64(0);
+          boxHeaderLen = 16;
+        } else if (boxLen == 0) {
+          // 一直到文件末尾
+          boxLen = fileLen - pos;
+        }
+        if (boxLen < boxHeaderLen) break;
+        if (type == 'moov') {
+          moovOffset = pos;
+          moovLen = boxLen;
+          break;
+        }
+        pos += boxLen;
+      }
+      if (moovOffset < 0) return null;
+
+      // 2) moov 太大就不读（正常 moov 只有几百 KB，超过上限说明异常）。
+      const int maxMoovBytes = 32 * 1024 * 1024;
+      final readLen = moovLen > maxMoovBytes ? maxMoovBytes : moovLen;
+      rf.setPositionSync(moovOffset);
+      final buf = rf.readSync(readLen);
+      if (buf.length < 8) return null;
+
+      // 3) 在 moov 内定位 ©lyr：不逐层严格解 meta/ilst（各封装有差异），
+      //    直接找 '©lyr' fourcc 后面的 data box 载荷即可 —— 与 Apple 的
+      //    ilst 布局一致：©lyr → data(4 字节类型 + 4 字节 locale) + UTF-8 文本。
+      final marker = <int>[0xA9, 0x6C, 0x79, 0x72]; // '©lyr'
+      for (var i = 0; i + 8 < buf.length; i++) {
+        if (buf[i] != marker[0] ||
+            buf[i + 1] != marker[1] ||
+            buf[i + 2] != marker[2] ||
+            buf[i + 3] != marker[3]) {
+          continue;
+        }
+        // ©lyr 这个 box 的长度在 fourcc 前 4 字节；其后是子 box 'data'。
+        final lyBoxStart = i - 4;
+        if (lyBoxStart < 0) continue;
+        var p = i + 4; // 跳过 fourcc
+        // 子 box 循环：找 type == 'data'
+        while (p + 8 <= buf.length) {
+          final subLen = ByteData.sublistView(buf, p, p + 4).getUint32(0);
+          final subType = String.fromCharCodes(buf.sublist(p + 4, p + 8));
+          if (subLen < 8 || p + subLen > buf.length) break;
+          if (subType == 'data') {
+            // data box 载荷：4 字节 type indicator + 4 字节 locale，其后是文本
+            final textStart = p + 16;
+            final textEnd = p + subLen;
+            if (textStart >= textEnd) return null;
+            final text = utf8
+                .decode(buf.sublist(textStart, textEnd), allowMalformed: true)
+                .trimRight();
+            return text.isEmpty ? null : text;
+          }
+          p += subLen;
+        }
       }
     } catch (_) {}
     finally {

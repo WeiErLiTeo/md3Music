@@ -1,5 +1,6 @@
 import '../../core/layout/page_layout.dart';
 import '../../core/utils/app_text_context_menu.dart';
+import '../../widgets/glass/glass_sheet.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
@@ -656,7 +657,7 @@ class _LoginPageState extends State<LoginPage>
       return;
     }
 
-    final selected = await showM3EModalBottomSheet<KugouLoginAccount>(
+    final selected = await showGlassM3EModalSheet<KugouLoginAccount>(
       context: context,
       showDragHandle: true,
       builder: (ctx) {

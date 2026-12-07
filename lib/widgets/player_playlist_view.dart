@@ -14,6 +14,7 @@ import '../modules/player/playlist_swipe.dart';
 import '../providers/player_provider.dart';
 import 'm3e_sort_sheet.dart';
 import 'm3e_undo_pill_host.dart';
+import 'glass/glass_dialog.dart';
 import 'player_artwork_image.dart';
 import 'playing_spectrum_indicator.dart';
 
@@ -429,31 +430,13 @@ class PlayerPlaylistViewState extends State<PlayerPlaylistView> {
   Future<void> _confirmDeleteSelected(PlayerProvider playerProvider) async {
     final count = _selectedIds.length;
     if (count == 0) return;
-    final colorScheme = Theme.of(context).colorScheme;
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showGlassConfirmDialog(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        backgroundColor: colorScheme.surface,
-        surfaceTintColor: colorScheme.surfaceTint,
-        title: Text('删除歌曲', style: TextStyle(color: colorScheme.onSurface)),
-        content: Text(
-          '确定从播放列表中删除选中的 $count 首歌曲吗？',
-          style: TextStyle(color: colorScheme.onSurfaceVariant),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: Text(
-              '取消',
-              style: TextStyle(color: colorScheme.onSurfaceVariant),
-            ),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: Text('删除', style: TextStyle(color: colorScheme.error)),
-          ),
-        ],
-      ),
+      title: '删除歌曲',
+      content: '确定从播放列表中删除选中的 $count 首歌曲吗？',
+      confirmText: '删除',
+      destructive: true,
+      filled: false,
     );
     if (confirmed != true || !mounted) return;
     // 删除前快照（原索引 + 歌曲对象）：撤销条 undo 时按原位恢复

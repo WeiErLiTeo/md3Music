@@ -67,8 +67,25 @@ class MusicWidgetProvider : AppWidgetProvider() {
 
         /// 全局封面缓存：由 AudioPlaybackService 加载通知封面时同步写入。
         /// Widget 直接读取此 bitmap，不再自己解析文件路径。
-        @Volatile
-        var cachedArtwork: Bitmap? = null
+        ///
+        /// 实际存放与 URL 持久化都在 [WidgetArtworkState]（进程重启后由
+        /// [resolveArtwork] 从磁盘缓存恢复封面）。
+        var cachedArtwork: Bitmap?
+            get() = WidgetArtworkState.cachedArtwork
+            set(value) {
+                WidgetArtworkState.cachedArtwork = value
+            }
+
+        /// 当前封面来源 URL（持久化值的内存镜像）。
+        var cachedArtUrl: String?
+            get() = WidgetArtworkState.cachedUrl
+            set(value) {
+                WidgetArtworkState.cachedUrl = value
+            }
+
+        /// 取当前封面：内存优先，为空时用持久化 URL 从磁盘缓存恢复。
+        fun resolveArtwork(context: Context): Bitmap? =
+            WidgetArtworkState.resolveArtwork(context)
 
         /**
          * 从 Flutter 侧调用：更新所有已放置的 widget 实例。
@@ -287,7 +304,7 @@ class MusicWidgetProvider : AppWidgetProvider() {
 
             // 封面：从 MediaSession 缓存读取，Canvas 裁 12dp 圆角后显示
             //（无封面时显示 theme 色占位底 + 保留空位）
-            val art = cachedArtwork
+            val art = resolveArtwork(context)
             if (art != null) {
                 try {
                     // 用源引用指纹判定缓存：切歌后新封面尺寸相同（统一 200px），

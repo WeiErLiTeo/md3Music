@@ -3,13 +3,17 @@ import 'package:flutter/material.dart';
 import 'package:m3e_core/m3e_core.dart';
 
 import '../../core/build_flags.dart';
+import '../../core/glass/glass_mode.dart';
 import '../../core/remote/tv_scroll_region.dart';
 import '../../services/kugou_api/kugou_api_client.dart';
 import '../../services/kugou_api/kugou_models.dart';
 import '../../widgets/md3_pull_to_refresh.dart';
-import '../../widgets/md3e_loading_indicator.dart';
 import '../../widgets/tv_dropdown_menu.dart';
 import 'song_sheet_sheet.dart';
+import '../../widgets/scroll_aware_app_bar.dart';
+import '../../widgets/glass/glass_tab_bar.dart';
+import '../../widgets/glass/glass_top_mask.dart';
+import '../../widgets/glass_floating_header.dart';
 
 /// 乐器选项（接口契约：1 吉他 / 2 尤克里里 / 3 钢琴 / 4 简谱）。
 const List<M3EDropdownItem<int>> _kInstrumentItems = [
@@ -224,31 +228,76 @@ class _SheetSquarePageState extends State<SheetSquarePage>
     if ((_lists[1] ?? const []).isNotEmpty) await _load(1);
   }
 
+  Widget _buildPages(BuildContext context) {
+    final pages = TabBarView(
+      controller: _tabController,
+      children: [
+        _buildListTab(0),
+        _buildListTab(1),
+      ],
+    );
+    return glassAppBarFloats()
+        ? pages
+        : Column(children: [
+            _buildFilterBar(context),
+            const Divider(height: 1),
+            Expanded(child: pages),
+          ]);
+  }
+
   @override
   Widget build(BuildContext context) {
+    // 液态玻璃开关翻转（含冷启动从持久化载入）时本页必须自己重建：
+    // GlassLayer 只换宿主 Scope，缓存的页面子树不会重跑 build。
+    return ListenableBuilder(
+      listenable: kLiquidGlassEnabled,
+      builder: (context, _) => _buildContent(context),
+    );
+  }
+
+  Widget _buildContent(BuildContext context) {
+    final glass = glassAppBarFloats();
     return Scaffold(
+      // 玻璃态 body 延伸到顶栏之下：页签与下拉字段才有背后内容可透。
+      extendBodyBehindAppBar: glass,
       appBar: AppBar(
+        leading: glassBackLeading(context),
         title: Text('曲谱'),
-        bottom: TabBar(
-          controller: _tabController,
-          tabs: const [Tab(text: '广场'), Tab(text: '排行榜')],
+        backgroundColor: glass ? Colors.transparent : null,
+        // 遮罩只画到工具栏底，不糊住页签区，页签才能透出下方内容。
+        flexibleSpace: glass
+            ? GlassTopMask(
+                height: MediaQuery.viewPaddingOf(context).top + kToolbarHeight,
+              )
+            : null,
+        bottom: GlassTabBar(
+          labels: const ['广场', '排行榜'],
+          selectedIndex: _tabController.index,
+          // 横滑时父页不一定重绘，指示器交给组件自己跟 controller 走。
+          indexAnimation: _tabController.animation,
+          indexOf: () => _tabController.index,
+          onSelect: (index) => _tabController.animateTo(index),
+          materialBuilder: () => TabBar(
+            controller: _tabController,
+            tabs: const [Tab(text: '广场'), Tab(text: '排行榜')],
+          ),
         ),
       ),
-      body: Column(
-        children: [
-          _buildFilterBar(context),
-          const Divider(height: 1),
-          Expanded(
-            child: TabBarView(
-              controller: _tabController,
-              children: [
-                _buildListTab(0),
-                _buildListTab(1),
-              ],
-            ),
-          ),
-        ],
-      ),
+      // 玻璃态：列表铺满整个 body（从 y=0 起），内容才能滚到浮顶栏/页签
+      // 背后被玻璃采样；筛选栏浮在列表上方，列表让出它的**实测**高度
+      // （[GlassFloatingHeader] 负责测量与让位，不再写死常量）。
+      body: glass
+          ? GlassFloatingHeader(
+              // 本页顶栏有页签条（AppBar.bottom），内衬必须把它算进去；
+              // 且必须在**页面 context** 求值 —— body 内 viewPadding.top 是 0。
+              topInset: glassTopContentInset(
+                context,
+                bottomBarHeight: GlassTabBar.glassHeight,
+              ),
+              header: _buildFilterBar(context),
+              child: _buildPages(context),
+            )
+          : _buildPages(context),
     );
   }
 
@@ -369,7 +418,9 @@ class _SheetSquarePageState extends State<SheetSquarePage>
 
     Widget body;
     if (items.isEmpty && loading) {
-      body = const Center(child: MD3ELoadingIndicator());
+      // m3e_core 的 M3ELoadingIndicator（M3E 2025 新增，取代 indeterminate
+      // CircularProgressIndicator）。默认 constraints 即 48dp，与旧自实现同尺寸。
+      body = const Center(child: M3ELoadingIndicator());
     } else if (items.isEmpty && _errors[tab] != null) {
       body = Center(
         child: Column(
@@ -410,17 +461,33 @@ class _SheetSquarePageState extends State<SheetSquarePage>
           memoryKey: 'tv/sheet-square-$tab',
           child: ListView.builder(
             controller: _scrollController,
-            padding: const EdgeInsets.only(top: 4, bottom: 24),
+            padding: EdgeInsets.only(
+              // 玻璃态顶部让位由 [GlassFloatingHeader] 通过 MediaQuery 注入
+              // （浮顶栏 + 页签条 + 筛选栏实测高度），这里读它，不再写死
+              // `_topInset + _filterBarHeight`；非玻璃态筛选栏在 Column 里
+              // 正常占位，列表只需 4dp，沿用原值。
+              top: glassAppBarFloats() ? 4 + MediaQuery.paddingOf(context).top : 4,
+              bottom: glassBottomContentInset(context, min: 24),
+            ),
             itemCount: items.length + (loading || (_hasMore[tab] ?? false) ? 1 : 0),
             itemBuilder: (ctx, i) {
               if (i >= items.length) {
+                // 列表尾部「加载更多」用小号（20dp）指示器，避免占满一行高度。
+                // M3ELoadingIndicator 无 size 参数，尺寸经 constraints 指定
+                //（默认 48dp）；外面那层 SizedBox 保留，防止 48dp 的固有尺寸
+                // 把行撑高。
                 return const Padding(
                   padding: EdgeInsets.all(16),
                   child: Center(
                     child: SizedBox(
                       width: 20,
                       height: 20,
-                      child: MD3ELoadingIndicator(size: 20),
+                      child: M3ELoadingIndicator(
+                        constraints: BoxConstraints.tightFor(
+                          width: 20,
+                          height: 20,
+                        ),
+                      ),
                     ),
                   ),
                 );

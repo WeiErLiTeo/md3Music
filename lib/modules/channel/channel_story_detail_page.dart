@@ -171,7 +171,9 @@ class _ChannelStoryDetailPageState extends State<ChannelStoryDetailPage> {
               onRefresh: () => _load(showLoading: false),
               child: ListView(
                 controller: _scrollController,
-                padding: const EdgeInsets.only(bottom: 24),
+                padding: EdgeInsets.only(
+                  bottom: glassBottomContentInset(context, min: 24),
+                ),
                 children: [
                   if (_coverUrl != null)
                     Padding(

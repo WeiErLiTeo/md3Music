@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 
 import '../../data/models/song.dart';
 import '../../core/build_flags.dart';
+import '../../core/glass/glass_mode.dart';
 import '../../core/layout/adaptive_navigator.dart';
 import '../../core/utils/app_toast.dart';
 import '../../core/theme/app_dimens.dart';
@@ -15,8 +16,10 @@ import '../../providers/kugou_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/theme_provider.dart';
 import '../../services/kugou_api/kugou_models.dart';
+import '../../widgets/glass/glass_controls.dart';
 import '../../widgets/m3e_sort_sheet.dart';
 import '../../widgets/playlist_cover_hero.dart';
+import '../../widgets/scroll_aware_app_bar.dart';
 import '../../widgets/song_list_item.dart';
 import '../player/secondary_mini_player.dart';
 
@@ -645,37 +648,36 @@ class _AudiobookAlbumDetailPageState extends State<AudiobookAlbumDetailPage> {
     final displaySongs = _displaySongs;
     // 双栏窄面板时头部降为 220（与歌单/专辑详情页一致），折叠 offset 数学同步跟随
     final headerH = DetailPaneContent.headerHeight(context, 280);
+    final bool glass = kLiquidGlassSupported && kLiquidGlassEnabled.value;
+    final t = ((_scrollOffset - (headerH - kToolbarHeight)) / 60.0)
+        .clamp(0.0, 1.0);
     return SliverAppBar(
       expandedHeight: headerH,
       pinned: true,
-      // 背景图模式：顶栏恒透明——flexibleSpace 是普通 Stack
-      // （非 FlexibleSpaceBar，折叠时不产生视差位移，壁纸层顶部固定裁剪），
-      // 任意滚动位置壁纸都与主体背景对齐、不透 UI；非背景图：上划渐变到 surface
-      backgroundColor: useBackgroundImage
+      // 玻璃模式：顶栏透明，滚动内容从栏下透出供玻璃按钮折射；
+      // 背景图模式恒透明透出壁纸；其余走 surface alpha 渐变（不再 lerp 发灰）。
+      backgroundColor: glass || useBackgroundImage
           ? Colors.transparent
-          : Color.lerp(
-              Colors.transparent,
-              cs.surface,
-              (_scrollOffset - (headerH - kToolbarHeight))
-                  .clamp(0.0, 60.0) / 60,
-            )!,
+          : cs.surface.withValues(alpha: t),
       surfaceTintColor: Colors.transparent,
       scrolledUnderElevation: 0,
+      leading: glassBackLeading(context),
       actions: [
         if (displaySongs.isNotEmpty)
-          IconButton(
+          AppIconButton(
             icon: Icon(_isSearching ? Icons.close : Icons.search),
             tooltip: _isSearching ? '关闭搜索' : '搜索章节',
             onPressed: _toggleSearch,
           ),
         if (displaySongs.isNotEmpty)
-          IconButton(
+          AppIconButton(
             icon: const Icon(Icons.my_location),
             tooltip: '定位正在播放',
             onPressed: _scrollToPlayingSong,
           ),
         if (displaySongs.isNotEmpty)
           M3ESortButton<_SortBy>(
+            glass: glass,
             tooltip: '排序',
             // 图标随升/降序切换（与歌单页一致）
             icon: _sortAscending

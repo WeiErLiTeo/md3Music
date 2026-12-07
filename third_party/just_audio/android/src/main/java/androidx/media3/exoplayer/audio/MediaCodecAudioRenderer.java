@@ -299,6 +299,10 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
         && format.maxInputSize > 65536) {
       return RendererCapabilities.create(C.FORMAT_EXCEEDS_CAPABILITIES);
     }
+    // 注：ALAC 不在这里让路。实测报 FORMAT_EXCEEDS_CAPABILITIES 反而让 TrackSelector
+    // 在没有其它 HANDLED 渲染器时把 MediaCodec 选上（日志 format_supported=
+    // NO_EXCEEDS_CAPABILITIES 仍走 MediaCodec → 4003）。ALAC 的接管靠 AlacAudioRenderer
+    // 排在渲染器数组最前 + 其 supportsFormat 返回 FORMAT_HANDLED 抢占。
     @TunnelingSupport
     int tunnelingSupport = Util.SDK_INT >= 21 ? TUNNELING_SUPPORTED : TUNNELING_NOT_SUPPORTED;
     boolean formatHasDrm = format.cryptoType != C.CRYPTO_TYPE_NONE;

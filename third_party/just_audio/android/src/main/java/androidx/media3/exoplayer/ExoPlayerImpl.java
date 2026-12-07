@@ -242,6 +242,12 @@ import java.util.concurrent.TimeoutException;
   private int maskingPeriodIndex;
   private long maskingWindowPositionMs;
 
+  /**
+   * MD3Music fork（issue #254 取证）：{@link #stop()} 调用栈日志的打印次数上限。
+   * 只打前几次——自动切歌会频繁 stop，全量打会把日志刷爆。
+   */
+  private int diagStopStackCount;
+
   @SuppressLint("HandlerLeak")
   @SuppressWarnings("deprecation") // Control flow for old volume commands
   public ExoPlayerImpl(ExoPlayer.Builder builder, @Nullable Player wrappingPlayer) {
@@ -848,6 +854,14 @@ import java.util.concurrent.TimeoutException;
     return playbackInfo.playWhenReady;
   }
 
+  // MD3Music fork（issue #254）：把 AudioFocusManager 的真实焦点持有状态透出去。
+  // 必须走应用线程（AudioFocusManager 的字段本就在该线程读写）。
+  @Override
+  public boolean hasAudioFocus() {
+    verifyApplicationThread();
+    return audioFocusManager.hasAudioFocus();
+  }
+
   @Override
   public void setRepeatMode(@RepeatMode int repeatMode) {
     verifyApplicationThread();
@@ -1040,6 +1054,19 @@ import java.util.concurrent.TimeoutException;
   @Override
   public void stop() {
     verifyApplicationThread();
+    // MD3Music fork（issue #254 取证）：stop() 会先 updateAudioFocus(pwr, IDLE)
+    // 放弃音频焦点、**但 pwr 保持 true 不变**，随后 stopInternal → resetInternal
+    // → disableRenderer 释放整条解码链。真机（SU8M / Android 8.0）出现过 resume
+    // 后 ~661ms 整链 release、焦点被自己 abandon 后再无人申请，导致无声；而既有
+    // tag 完全看不到调用来源。这里补一条带调用栈的日志（限次，避免自动切歌刷屏）。
+    if (diagStopStackCount < 8) {
+      diagStopStackCount++;
+      Log.i(TAG, "ExoPlayerImpl.stop() pwr=" + getPlayWhenReady()
+          + " state=" + getPlaybackState()
+          + " posUs=" + playbackInfo.positionUs
+          + "\n" + android.util.Log.getStackTraceString(
+              new Throwable("ExoPlayerImpl.stop caller")));
+    }
     audioFocusManager.updateAudioFocus(getPlayWhenReady(), Player.STATE_IDLE);
     stopInternal(/* error= */ null);
     currentCueGroup = new CueGroup(ImmutableList.of(), playbackInfo.positionUs);

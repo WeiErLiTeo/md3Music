@@ -14,6 +14,8 @@ import '../../core/utils/app_toast.dart';
 import '../../core/utils/tab_snap_physics.dart';
 import '../../services/kugou_api/kugou_api_client.dart';
 import '../../services/kugou_api/kugou_models.dart';
+import '../../widgets/scroll_aware_app_bar.dart';
+import '../../widgets/glass/glass_tab_bar.dart';
 
 /// 导入流程所处阶段。
 enum _ImportPhase {
@@ -404,7 +406,7 @@ class _ImportPlaylistPageState extends State<ImportPlaylistPage> {
     return PopScope(
       canPop: !_busy,
       child: Scaffold(
-        appBar: AppBar(title: const Text('导入外部歌单')),
+        appBar: AppBar(leading: glassBackLeading(context), title: const Text('导入外部歌单')),
         body: SafeArea(
           // 大屏「重组而非拉伸」：表单内容约束到可读宽度并居中，
           // 窄屏（手机）不足此宽度时无副作用，宽屏多余宽度留白。
@@ -432,11 +434,14 @@ class _ImportPlaylistPageState extends State<ImportPlaylistPage> {
       length: 2,
       child: Column(
         children: [
-          const TabBar(
-            tabs: [
-              Tab(text: '链接导入'),
-              Tab(text: '截图导入'),
-            ],
+          GlassTabBar(
+            labels: const ['链接导入', '截图导入'],
+            materialBuilder: () => const TabBar(
+              tabs: [
+                Tab(text: '链接导入'),
+                Tab(text: '截图导入'),
+              ],
+            ),
           ),
           Expanded(
             child: TabBarView(

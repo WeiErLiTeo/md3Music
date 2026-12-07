@@ -15,11 +15,15 @@ import 'package:provider/provider.dart';
 import 'package:video_player/video_player.dart';
 
 import '../../core/build_flags.dart';
+import '../../core/glass/glass_mode.dart';
 import '../../core/remote/tv_menu_key_shortcuts.dart';
 import '../../core/remote/tv_media_key_shortcuts.dart';
 import '../../core/remote/tv_seek_math.dart';
 import '../../core/services/wakelock_service.dart';
 import '../../core/utils/app_toast.dart';
+import '../../widgets/glass/glass_sheet.dart';
+import '../../widgets/glass/glass_top_mask.dart';
+import '../../widgets/scroll_aware_app_bar.dart';
 import '../../core/services/pip_service.dart';
 import '../../core/services/usb_audio_service.dart';
 import '../../data/models/mv_models.dart';
@@ -42,6 +46,8 @@ import '../../core/danmaku/local_danmaku_store.dart';
 import '../../core/danmaku/video_barrage_mapper.dart';
 import '../../widgets/danmaku/mv_danmaku_layer.dart';
 import 'widgets/mv_danmaku_input_bar.dart';
+import 'widgets/mv_glass_video_controls.dart';
+import 'widgets/video_frost_glass.dart';
 
 /// MV 播放页：展示歌曲 MV 视频，支持清晰度切换。
 ///
@@ -648,6 +654,10 @@ class _MvPlayerPageState extends State<MvPlayerPage> {
         // 而弹幕层是页面 Stack 的兄弟节点、不会跟进去 → 全屏看不到弹幕。
         // 改用页面级自建全屏（见 _buildFullscreenBody）。
         allowFullScreen: false,
+        // 视频控件条液态玻璃适配：玻璃开走玻璃控件条，玻璃关组件内部回落
+        // chewie 默认 AdaptiveControls（同一组件，逐像素一致）。显隐仍走
+        // chewie 的 hideStuff，下方按钮组的桥接不受影响。
+        customControls: MvGlassVideoControls(showPlayButton: !kTvBuild),
         // 显隐桥接：把 Chewie 内部 hideStuff 传出给页面按钮组（见 _buildControlsBridge）
         overlay: _buildControlsBridge(),
       );
@@ -744,7 +754,7 @@ class _MvPlayerPageState extends State<MvPlayerPage> {
 
   void _showQualitySheet() {
     if (_qualities.isEmpty) return;
-    showM3EModalBottomSheet(
+    showGlassM3EModalSheet(
       context: context,
       // 横屏可用高度很小：默认的半屏上限装不下「标题 + 多档清晰度」，
       // Column 会报 bottom overflowed。因此放开高度限制 + 内容可滚动 + 限高。
@@ -796,23 +806,35 @@ class _MvPlayerPageState extends State<MvPlayerPage> {
     );
   }
 
+  /// 液态玻璃判定(每次构建重算;[build] 顶层订阅总开关)。
+  bool get _glassOn => kLiquidGlassSupported && kLiquidGlassEnabled.value;
+
   @override
   Widget build(BuildContext context) {
-    // 画中画模式：只渲染纯视频（隐藏 AppBar 与其余 UI），窗口比例即视频比例
+    // GlassLayer 只换宿主 Scope,缓存子树不会重建,页面必须自己订阅开关才能
+    // 即时换型(同 room_page/charts_page 的既有结论)。
+    return ListenableBuilder(
+      listenable: kLiquidGlassEnabled,
+      builder: (context, _) => _buildPage(context),
+    );
+  }
+
+  Widget _buildPage(BuildContext context) {
+    // 画中画模式:只渲染纯视频(隐藏 AppBar 与其余 UI),窗口比例即视频比例
     if (PipService.instance.isPipMode.value) {
       return _buildPipBody();
     }
-    // 页面级全屏：只渲染视频 + 弹幕层（弹幕在同一棵子树内，全屏可见）
+    // 页面级全屏:只渲染视频 + 弹幕层(弹幕在同一棵子树内,全屏可见)
     if (_isFullscreen.value) {
-      // 全屏时系统返回键**先退出全屏**，而不是直接 pop 掉整个 MV 播放页
+      // 全屏时系统返回键**先退出全屏**,而不是直接 pop 掉整个 MV 播放页
       return _withTvMediaKeys(
         PopScope(
           canPop: false,
           onPopInvokedWithResult: (didPop, _) {
             if (!didPop) _exitFullscreen(fromBack: true);
           },
-          // TV：菜单键唤出/收起右上角按钮组并把焦点自动移过去。
-          // 仅全屏需要 —— 非全屏按钮组恒显（见 _buildVideoStack）。
+          // TV:菜单键唤出/收起右上角按钮组并把焦点自动移过去。
+          // 仅全屏需要 —— 非全屏按钮组恒显(见 _buildVideoStack)。
           child: kTvBuild
               ? TvMenuKeyShortcuts(
                   onMenu: _tvOnMenuKey,
@@ -824,14 +846,28 @@ class _MvPlayerPageState extends State<MvPlayerPage> {
     }
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
+    final glassOn = _glassOn;
+    // 横屏(视频 + 右侧信息栏)不浮动:顶栏压在视频上沿会遮画面,内容区
+    // 仍从栏下开始;玻璃态只换栏体外观。
+    final bool isLandscape =
+        MediaQuery.of(context).orientation == Orientation.landscape;
     return _withTvMediaKeys(
       Scaffold(
+        // 玻璃态:内容滚到浮顶栏下,GlassTopMask 才有内容可透出(room_page
+        // 同款);非玻璃保持原布局逐像素不变。
+        extendBodyBehindAppBar: glassOn && !isLandscape,
         appBar: AppBar(
           title: Text(
             widget.song.displayName,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
           ),
+          backgroundColor: glassOn ? Colors.transparent : null,
+          elevation: glassOn ? 0 : null,
+          scrolledUnderElevation: glassOn ? 0 : null,
+          surfaceTintColor: glassOn ? Colors.transparent : null,
+          flexibleSpace: glassOn ? const GlassTopMask() : null,
+          leading: glassBackLeading(context),
         ),
         body: switch (_loadState) {
           _MvLoadState.loading => _buildLoading(colorScheme),
@@ -961,6 +997,16 @@ class _MvPlayerPageState extends State<MvPlayerPage> {
 
     // 竖屏：视频(16:9) + 清晰度条 + 信息
     return ListView(
+      // 玻璃态顶栏浮在内容上：显式让出「顶栏高 + 2×遮罩 overhang」，视频从
+      // 遮罩完全透明处开始（同场景子页的内衬口径）。显式 padding 会覆盖
+      // ListView 默认的 MediaQuery padding，底部系统导航栏净空必须一并补回；
+      // 非玻璃保持默认 padding 逐像素不变。
+      padding: _glassOn
+          ? EdgeInsets.only(
+              top: glassTopContentInsetWithMask(context),
+              bottom: MediaQuery.paddingOf(context).bottom,
+            )
+          : null,
       children: [
         AspectRatio(aspectRatio: 16 / 9, child: videoPlayer),
         MvDanmakuInputBar(
@@ -1056,16 +1102,11 @@ class _MvPlayerPageState extends State<MvPlayerPage> {
                   );
                 }
                 final hidden = _controlsHidden.value;
-                return Positioned(
-                  top: 12,
-                  right: 12,
-                  child: IgnorePointer(
-                    // 控件隐藏时同步放行手势，避免按钮区域挡住视频的播放/暂停点击
-                    ignoring: hidden,
-                    child: AnimatedOpacity(
-                      opacity: hidden ? 0 : 1,
-                      duration: const Duration(milliseconds: 250),
-                      child: Row(
+                // 玻璃态：整组共享一块毛玻璃板（单次逐帧 blur，板内三颗裸
+                // 图标钮）；非玻璃保持三颗独立黑底圆钮，逐像素不变。
+                final Widget buttons = _glassOn
+                    ? _buildGlassOverlayBoard()
+                    : Row(
                         children: [
                           _buildDanmakuToggleButton(),
                           const SizedBox(width: 8),
@@ -1078,7 +1119,17 @@ class _MvPlayerPageState extends State<MvPlayerPage> {
                             _buildPipButton(),
                           ],
                         ],
-                      ),
+                      );
+                return Positioned(
+                  top: 12,
+                  right: 12,
+                  child: IgnorePointer(
+                    // 控件隐藏时同步放行手势，避免按钮区域挡住视频的播放/暂停点击
+                    ignoring: hidden,
+                    child: AnimatedOpacity(
+                      opacity: hidden ? 0 : 1,
+                      duration: const Duration(milliseconds: 250),
+                      child: buttons,
                     ),
                   ),
                 );
@@ -1100,7 +1151,17 @@ class _MvPlayerPageState extends State<MvPlayerPage> {
   ///   Chewie 内部焦点），作为全屏唯一停点接 OK=播放/暂停、左右=±10s。
   Widget _buildVideoSurface() {
     final Widget surface = _chewieController != null
-        ? Chewie(controller: _chewieController!)
+        // 玻璃态把 Chewie 的局部 platform 覆盖成 iOS：chewie 会在非 iOS 平台
+        // 的控件层下画一块黑色 scrim（控件显示时压暗视频约 43%），毛玻璃要
+        // 直接采样未压暗的视频帧，故豁免它；非玻璃保持原行为逐像素不变。
+        // MvGlassVideoControls 的玻璃关回落是显式平台分派，不受此覆盖误导。
+        // chewie 内 platform 只有这一处分支与 AdaptiveControls 分派（已绕开）。
+        ? _glassOn
+            ? Theme(
+                data: Theme.of(context).copyWith(platform: TargetPlatform.iOS),
+                child: Chewie(controller: _chewieController!),
+              )
+            : Chewie(controller: _chewieController!)
         : const Center(
             child: M3ECircularProgressIndicator(color: Colors.white),
           );
@@ -1163,7 +1224,8 @@ class _MvPlayerPageState extends State<MvPlayerPage> {
     );
   }
 
-  /// 全屏按钮：进入 / 退出页面级自建全屏。
+  /// 全屏按钮：进入 / 退出页面级自建全屏。仅非玻璃态调用 —— 玻璃态走
+  /// [_buildGlassOverlayBoard] 的共享毛玻璃板。
   Widget _buildFullscreenButton({required bool fullscreen}) {
     return _tvOverlayButton(
       debugLabel: 'tv/mv-btn-fullscreen',
@@ -1429,9 +1491,62 @@ class _MvPlayerPageState extends State<MvPlayerPage> {
     );
   }
 
+  /// 玻璃态右上角按钮组：整组共享一块毛玻璃板（单次逐帧 blur，合成器级采样
+  /// 视频帧，见 [VideoFrostGlass]），板内三颗裸图标钮；非玻璃态是三颗独立
+  /// 黑底圆钮（[_buildDanmakuToggleButton] 等，逐像素不变）。
+  Widget _buildGlassOverlayBoard() {
+    return VideoFrostGlass(
+      borderRadius: BorderRadius.circular(24),
+      sigma: 14,
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _glassOverlayTile(
+            icon: _danmakuEnabled.value
+                ? Icons.subtitles
+                : Icons.subtitles_off_outlined,
+            tooltip: _danmakuEnabled.value ? '关闭弹幕' : '开启弹幕',
+            onPressed: _toggleDanmaku,
+          ),
+          _glassOverlayTile(
+            icon: _isFullscreen.value ? Icons.fullscreen_exit : Icons.fullscreen,
+            tooltip: _isFullscreen.value ? '退出全屏' : '全屏',
+            onPressed: _toggleFullscreen,
+          ),
+          // 画中画与全屏互斥，全屏时收起点
+          if (!_isFullscreen.value && _pipSupported.value)
+            _glassOverlayTile(
+              icon: Icons.picture_in_picture_alt,
+              tooltip: '画中画',
+              onPressed: _enterPip,
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// 玻璃态毛玻璃板内的裸图标钮：玻璃底由整组共享的一块板提供，板内不再
+  /// 各自带玻璃面。白色图标是视频浮层的既有惯例。
+  Widget _glassOverlayTile({
+    required IconData icon,
+    required String tooltip,
+    required VoidCallback? onPressed,
+  }) {
+    return IconButton(
+      onPressed: onPressed,
+      icon: Icon(icon),
+      tooltip: tooltip,
+      color: Colors.white,
+      iconSize: 20,
+      visualDensity: VisualDensity.compact,
+    );
+  }
+
   /// 弹幕开关按钮：播放页内即时切换（与设置页「显示 MV 弹幕」同源）。
   ///
   /// 与画中画按钮同样式（半透明圆底、白色图标），位于视频右上角。
+  /// 仅非玻璃态调用 —— 玻璃态走 [_buildGlassOverlayBoard] 的共享毛玻璃板。
   Widget _buildDanmakuToggleButton() {
     final on = _danmakuEnabled.value;
     return _tvOverlayButton(
@@ -1455,7 +1570,7 @@ class _MvPlayerPageState extends State<MvPlayerPage> {
     );
   }
 
-  /// 画中画按钮：半透明圆形图标，点击进入画中画。
+  /// 画中画按钮：半透明圆形图标，点击进入画中画。仅非玻璃态调用。
   Widget _buildPipButton() {
     return _tvOverlayButton(
       debugLabel: 'tv/mv-btn-pip',
@@ -1495,7 +1610,7 @@ class _MvPlayerPageState extends State<MvPlayerPage> {
             if (isCasting) {
               dlna.stop();
             } else if (_currentVideoUrl != null) {
-              showM3EModalBottomSheet(
+              showGlassM3EModalSheet(
                 context: context,
                 isScrollControlled: true,
                 // 实色背景：与播放页投屏弹层保持一致（全局 M3E 主题默认 0.97

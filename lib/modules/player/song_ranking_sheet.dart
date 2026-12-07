@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/build_flags.dart';
 import '../../data/models/song.dart';
+import '../../widgets/glass/glass_sheet.dart';
 import '../../providers/kugou_provider.dart';
 import '../../services/kugou_api/kugou_api_client.dart';
 import '../../services/kugou_api/kugou_models.dart';
@@ -15,7 +16,7 @@ import '../../services/kugou_api/kugou_models.dart';
 /// 数据来自 /song/ranking（平台成就卡，匿名可用）与 /song/ranking/filter
 /// （子榜单历史明细，需登录，首次展开时懒加载一次）。
 void showSongRankingSheet(BuildContext context, Song song) {
-  showModalBottomSheet(
+  showGlassModalSheet(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
@@ -29,15 +30,6 @@ void showSongRankingSheet(BuildContext context, Song song) {
       expand: false,
       builder: (innerCtx, scrollController) => Column(
         children: [
-          Container(
-            width: 32,
-            height: 4,
-            margin: const EdgeInsets.only(top: 12, bottom: 8),
-            decoration: BoxDecoration(
-              color: Theme.of(innerCtx).colorScheme.outline,
-              borderRadius: BorderRadius.circular(2),
-            ),
-          ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             child: Row(

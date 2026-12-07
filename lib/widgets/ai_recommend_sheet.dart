@@ -7,6 +7,7 @@ import '../data/models/song.dart';
 import '../providers/player_provider.dart';
 import '../services/kugou_api/kugou_api_client.dart';
 import '../services/kugou_api/kugou_models.dart';
+import 'glass/glass_sheet.dart';
 import 'song_list_item.dart';
 
 /// 统一的 AI 推荐歌曲面板入口。
@@ -20,7 +21,7 @@ void showAiRecommendSheet(BuildContext context, Song song) {
     showToast('该歌曲缺少专辑 ID，无法获取 AI 推荐', long: true);
     return;
   }
-  showModalBottomSheet(
+  showGlassModalSheet(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
@@ -85,16 +86,7 @@ class _AiRecommendSheetState extends State<_AiRecommendSheet> {
       expand: false,
       builder: (innerCtx, scrollController) => Column(
         children: [
-          // 顶部拖动指示条
-          Container(
-            width: 32,
-            height: 4,
-            margin: const EdgeInsets.only(top: 12, bottom: 8),
-            decoration: BoxDecoration(
-              color: Theme.of(innerCtx).colorScheme.outline,
-              borderRadius: BorderRadius.circular(2),
-            ),
-          ),
+          // 把手由玻璃 pane 提供，这里不再自绘。
           // 标题栏：AI 推荐 + 当前歌曲名 + 关闭按钮
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),

@@ -39,7 +39,8 @@ void main() {
         ),
       );
       // 卡片根是 Material（大色块模式为 surfaceContainerLow、壁纸模式为透明），
-      // finder 不预设颜色，按「Material 且直接子是 Listener」识别卡片。
+      // finder 不预设颜色，按「Material 且直接子是 Listener（其下才是 InkWell）」
+      // 识别卡片。
       Finder cards() => find.descendant(
             of: find.byType(LaunchPadPage),
             matching: find.byWidgetPredicate(

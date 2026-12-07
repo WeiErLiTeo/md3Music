@@ -12,6 +12,14 @@
   values/ 版本里的**全部** item，否则 API 27+ 设备上会丢掉那些项。
 -->
 <resources>
+    <!-- 桌面图标使用 activity-alias 启动时，不会继承 MainActivity 的
+         NormalTheme meta-data，Flutter 会继续使用 LaunchTheme。因此启动
+         主题也必须允许进入刘海区，否则横屏左侧会留整条系统黑边。 -->
+    <style name="LaunchTheme" parent="@android:style/Theme.Light.NoTitleBar">
+        <item name="android:windowBackground">@drawable/launch_background</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+    </style>
+
     <!-- Theme applied to the Android Window as soon as the process has started.
          This theme determines the color of the Android Window while your
          Flutter UI initializes, as well as behind your Flutter UI while its

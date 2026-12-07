@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/remote/tv_card_focus.dart';
 import '../../core/remote/tv_scroll_region.dart';
+import '../../core/glass/glass_mode.dart';
 import '../../core/theme/app_dimens.dart';
 import '../../providers/player_provider.dart';
 import '../../services/kugou_api/kugou_api_client.dart';
@@ -155,7 +156,20 @@ class _SceneDetailPageState extends State<SceneDetailPage> {
 
   @override
   Widget build(BuildContext context) {
+    // 液态玻璃开关翻转时本页必须自己重建：GlassLayer 只换宿主 Scope，缓存的
+    // 子页不会重跑 build，不订阅时 extendBodyBehindAppBar / 顶部内衬会一直停在
+    // 载入前的值（root 页 scene_page 与 charts 系列页的同一条教训）。
+    return ListenableBuilder(
+      listenable: kLiquidGlassEnabled,
+      builder: (context, _) => _buildContent(context),
+    );
+  }
+
+  Widget _buildContent(BuildContext context) {
     return Scaffold(
+      // 玻璃态 body 顶到栏下，栏体透明 + 遮罩才有内容可透出；
+      // 非玻璃态为 false，body 仍从栏底开始，逐像素与改动前一致。
+      extendBodyBehindAppBar: glassAppBarFloats(),
       appBar: ScrollAwareAppBar(
         title: widget.scene.name,
         opaque: true,
@@ -169,7 +183,13 @@ class _SceneDetailPageState extends State<SceneDetailPage> {
           onRefresh: () => _load(showLoading: false),
           child: ListView(
             controller: _scrollController,
-            padding: const EdgeInsets.only(bottom: AppSpacing.xxl),
+            // 顶部内衬：玻璃态让出顶栏高 + 2×遮罩 overhang，页头大图才能滚到
+            // 栏后被玻璃采样，首屏又不会被浮顶栏压住（与发现页二级页同口径）；
+            // 玻璃关闭时该 helper 返回 0，顶部布局逐像素不变。
+            padding: EdgeInsets.only(
+              top: glassTopContentInsetWithMask(context),
+              bottom: glassBottomContentInset(context, min: AppSpacing.xxl),
+            ),
             children: [
               _buildHeader(context),
               if (_isLoading)

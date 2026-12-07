@@ -779,6 +779,10 @@ class _MiniPlayerState extends State<MiniPlayer>
             if (_miniTopY > 0) {
               _publishAnchor();
             }
+            // 底栏滚动收起只改 collapse、不改视口高度，封面/文字探针 paint
+            // 上报的起点可能停在收起前的位置；点击路径不像上拉那样会强制
+            // 重绘，故这里主动重测一次，与悬浮胶囊点击入口语义一致。
+            PlayerCoverMorphBus.instance.remeasureMiniSources();
             openFullPlayer(context);
           },
           // 水平滑动切歌（受设置开关控制）

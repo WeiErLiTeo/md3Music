@@ -29,11 +29,13 @@ library;
 import 'package:flutter/widgets.dart';
 
 import 'bottom_chrome_dimens.dart';
+import 'glass_wide_row.dart';
 
 /// 坞位状态 + 逐帧进度源的**一次性读数**（见 [BottomChromeScope] 的分工说明）。
 typedef BottomChromeState = ({
   Animation<double>? animation,
   bool hasBottomChrome,
+  bool ascending,
 });
 
 class BottomChromeScope extends InheritedWidget {
@@ -42,6 +44,7 @@ class BottomChromeScope extends InheritedWidget {
     required this.hasBottomChrome,
     this.bottomChromeCollapse = 0.0,
     this.collapseProgress,
+    this.collapseAscending = true,
     required super.child,
   });
 
@@ -62,6 +65,17 @@ class BottomChromeScope extends InheritedWidget {
   /// （横屏侧栏 / 已收起）或无祖先时，消费方按「自身即屏幕最底部」（t = 1）
   /// 处理，与 [chromeCollapseOf] 的兜底口径一致。
   final Animation<double>? collapseProgress;
+
+  /// 收起进度此刻的**运动方向**：`true` = 正在递增（去程，Dock 下沉），
+  /// `false` = 正在递减（返程，Dock 回来）。
+  ///
+  /// 只有需要区分「去程 / 返程」的消费方用它（目前只有胶囊的水平回弹包络，
+  /// 见 `glass_wide_row.dart` 的 `resolveGlassCapsuleSlot`）：同一个进度值在
+  /// 来回两个方向上，视觉终点不同，回弹必须发生在各自的**末端**。
+  /// 恒为标量的进度本身不带方向，故由壳层额外给出。
+  ///
+  /// 缺省 `true`（尚未开始任何动画，按去程处理），与无方向的旧行为一致。
+  final bool collapseAscending;
 
   /// 读取当前子树下方是否有底部 chrome；无 scope 祖先时返回 `false`。
   ///
@@ -100,7 +114,16 @@ class BottomChromeScope extends InheritedWidget {
     return (
       animation: scope?.collapseProgress,
       hasBottomChrome: scope?.hasBottomChrome ?? false,
+      ascending: scope?.collapseAscending ?? true,
     );
+  }
+
+  /// 一次性读取收起进度此刻的运动方向（不建立依赖；无 scope 时按去程）。
+  static bool collapseAscendingOf(BuildContext context) {
+    final BuildContext? element =
+        context.getElementForInheritedWidgetOfExactType<BottomChromeScope>();
+    final BottomChromeScope? scope = element?.widget as BottomChromeScope?;
+    return scope?.collapseAscending ?? true;
   }
 
   /// 滚动内容需要避让的底部固定栏高度（播放条 + 仍在场的导航栏）。
@@ -109,11 +132,16 @@ class BottomChromeScope extends InheritedWidget {
   /// 只依赖 Scaffold 的底栏布局自动缩小视口；此处按播放条 76dp、导航栏最大
   /// 高度及系统手势区合并计算。使用 [collapseStateOf] 快照，避免订阅导航栏
   /// 收起动画而令整页随每帧重建。
+  ///
+  /// **宽屏同排（玻璃 + 宽 > 高）恒返回 0**：那条胶囊与 Dock 并排坐在同一段
+  /// Dock 槽位里，页面按 `MediaQuery.padding.bottom` 避让一次就够；再叠 76dp
+  /// 会让列表底部露出一整条空带（见 `glass_wide_row.dart`）。
   static double playerContentBottomInsetOf(
     BuildContext context, {
     required bool hasPlayer,
   }) {
     if (!hasPlayer) return 0.0;
+    if (glassWideRowActive(MediaQuery.sizeOf(context))) return 0.0;
     final state = collapseStateOf(context);
     final navigationInset = state.hasBottomChrome
         ? BottomChromeDimens.navBarWithLabelHeight +

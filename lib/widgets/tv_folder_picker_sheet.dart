@@ -2,11 +2,11 @@ import 'dart:io';
 
 import 'package:dpad/dpad.dart';
 import 'package:flutter/material.dart';
-import 'package:m3e_core/m3e_core.dart';
 
 import '../core/remote/tv_sheet_focus.dart';
 import '../core/services/folder_picker_service.dart';
 import '../core/theme/app_dimens.dart';
+import 'glass/glass_sheet.dart';
 
 /// 目录选择：先试系统 SAF 选择器，打不开才兜底内置目录选择弹层。
 ///
@@ -40,7 +40,7 @@ Future<String?> showTvFolderPickerSheet(
   BuildContext context, {
   required String title,
 }) {
-  return showM3EModalBottomSheet<String>(
+  return showGlassM3EModalSheet<String>(
     context: context,
     isScrollControlled: true,
     builder: (sheetContext) {

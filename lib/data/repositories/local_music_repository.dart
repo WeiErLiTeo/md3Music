@@ -159,6 +159,89 @@ class LocalMusicRepository {
     await prefs.remove(_cachedAtKey);
   }
 
+  /// 原地刷新缓存里某几个文件的标签与歌词（外部编辑器改过文件后调用）。
+  ///
+  /// 背景：歌曲的 title/artist/album/localLyrics 是**扫描那一刻的快照**，同时
+  /// 持久化在 shared_preferences 里。用户用 Lyrico 之类的工具改完标签后，
+  /// 只重读文件是不够的 —— 访问器拿到的仍是旧快照，表现为「改了没生效」。
+  ///
+  /// 这里只重解析 [paths] 指向的文件，其余条目原样保留，因此不必触发全库重扫
+  /// （大曲库重扫代价极高）。未在缓存中的路径会被忽略（下次扫描自然带上）。
+  ///
+  /// 返回实际更新的条目数。
+  Future<int> refreshTagsForPaths(Iterable<String> paths) async {
+    final targets = paths.where((p) => p.isNotEmpty).toSet();
+    if (targets.isEmpty) return 0;
+    // 相对路径/URI 形式与缓存里存的可能是同一个文件，统一按路径比较。
+    final normalized = targets.map(_normalizeComparablePath).toSet();
+
+    final cached = await getSavedSongs();
+    if (cached.isEmpty) return 0;
+
+    // 只把受影响的那几首丢进 isolate 重解析，避免把整个库传过去。
+    final toRescan = <String>[];
+    for (final song in cached) {
+      final local = song.localPath;
+      if (local == null || local.isEmpty) continue;
+      if (!normalized.contains(_normalizeComparablePath(local))) continue;
+      // content:// 由 SAF 提供，readMetadata 读不了，只能交给 MediaStore 侧；
+      // 这里跳过，仍靠整库重扫刷新。
+      if (local.contains('://') && !local.startsWith('file://')) continue;
+      toRescan.add(local);
+    }
+    if (toRescan.isEmpty) return 0;
+
+    final fresh = <String, Map<String, dynamic>>{};
+    try {
+      for (var start = 0; start < toRescan.length; start += 64) {
+        final end = (start + 64).clamp(0, toRescan.length);
+        final rows =
+            await compute(scanAudioFilesInIsolate, toRescan.sublist(start, end));
+        for (final row in rows) {
+          fresh[_normalizeComparablePath(row['filePath'] as String)] = row;
+        }
+      }
+    } catch (e) {
+      debugPrint('[LocalMusicRepository] 刷新标签失败: $e');
+      return 0;
+    }
+    if (fresh.isEmpty) return 0;
+
+    var updated = 0;
+    final merged = cached.map((song) {
+      final local = song.localPath;
+      if (local == null || local.isEmpty) return song;
+      final row = fresh[_normalizeComparablePath(local)];
+      if (row == null) return song;
+      updated++;
+      final bitrate = row['bitrate'] as int?;
+      final newTitle = (row['title'] as String?)?.trim();
+      final newArtist = (row['artist'] as String?)?.trim();
+      final newAlbum = (row['album'] as String?)?.trim();
+      final newDurationMs = row['durationMs'] as int?;
+      return song.copyWith(
+        title: (newTitle != null && newTitle.isNotEmpty) ? newTitle : null,
+        artist: (newArtist != null && newArtist.isNotEmpty) ? newArtist : null,
+        album: (newAlbum != null && newAlbum.isNotEmpty) ? newAlbum : null,
+        duration: (newDurationMs != null && newDurationMs > 0)
+            ? Duration(milliseconds: newDurationMs)
+            : null,
+        // 关键：歌词也要一并更新 —— 外部编辑器改的常常正是内嵌歌词。
+        localLyrics: row['localLyrics'] as String?,
+        // 码率读到了才重算档位；读不到沿用原值（不清空已有档位）。
+        quality: bitrate != null && bitrate > 0
+            ? inferQuality(bitrate, song.localPath)
+            : song.quality,
+      );
+    }).toList();
+
+    if (updated > 0) {
+      await saveSongs(merged);
+      debugPrint('[LocalMusicRepository] 已刷新 $updated 首歌曲的标签');
+    }
+    return updated;
+  }
+
   /// 获取用户排除的文件夹列表。
   Future<List<String>> getExcludedFolders() async {
     final prefs = await SharedPreferences.getInstance();
@@ -424,11 +507,19 @@ class LocalMusicRepository {
               !seenPaths.add(uri)) {
             continue;
           }
+          // issue #251：SAF 读到的标签可能为空，此时按目录名推断专辑/艺术家，
+          // 而不是让整库都落进「未知专辑」。
+          final safAlbum = (data['album'] as String?)?.trim();
+          final safArtist = (data['artist'] as String?)?.trim();
           songs.add(Song(
             id: 'local_$uri',
             title: data['title'] as String? ?? name,
-            artist: data['artist'] as String? ?? '未知艺术家',
-            album: data['album'] as String? ?? '未知专辑',
+            artist: (safArtist != null && safArtist.isNotEmpty)
+                ? safArtist
+                : (inferArtistFromPath(folder) ?? '未知艺术家'),
+            album: (safAlbum != null && safAlbum.isNotEmpty)
+                ? safAlbum
+                : (inferAlbumFromDir(folder) ?? '未知专辑'),
             duration: Duration(
               milliseconds: (data['durationMs'] as num?)?.toInt() ?? 0,
             ),

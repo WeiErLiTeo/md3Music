@@ -54,6 +54,9 @@ param(
     [switch]$PackageOnly,
     [ValidatePattern('^[0-9][0-9A-Za-z.+-]*$')]
     [string]$PackageVersion = '',
+    # 仅供 windows-fast 等包装任务区分产物；正式 windows/CI 保持默认文件名。
+    [ValidatePattern('^[A-Za-z0-9._-]+$')]
+    [string]$PackageLabel = '',
     [switch]$NoPause
 )
 
@@ -504,7 +507,8 @@ if (-not [System.IO.Path]::IsPathRooted($OutDir)) { $OutDir = Join-Path $RepoRoo
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $version = if ($PackageVersion) { $PackageVersion } else { Get-PubspecVersion }
 if ($version -notmatch '^[0-9][0-9A-Za-z.+-]*$') { throw "无效打包版本号：$version" }
-$zip = Join-Path $OutDir "md3music-windows-$version.zip"
+$packageSuffix = if ($PackageLabel) { "-$PackageLabel" } else { '' }
+$zip = Join-Path $OutDir "md3music-windows-$version$packageSuffix.zip"
 $stageRoot = [System.IO.Path]::GetFullPath((Join-Path $RepoRoot 'tmp'))
 $stageDir = [System.IO.Path]::GetFullPath((Join-Path $stageRoot "md3music-portable-$version-$PID"))
 if (-not $stageDir.StartsWith($stageRoot + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)) {
@@ -541,10 +545,88 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using Microsoft.Win32;
 namespace $launcherNamespace {
   internal static class EntryPoint {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int MessageBox(IntPtr owner, string text, string caption, uint type);
+
+    // 用 RtlGetVersion 而不是 Environment.OSVersion / GetVersionEx：后者受兼容性清单
+    // 影响会谎报（本机实测 Environment.OSVersion 返回 6.2.9200 = Win8，真实是
+    // build 26300）。按前者判断会把**所有**机器都误拦。
+    [DllImport("ntdll.dll")]
+    private static extern int RtlGetVersion(ref RTL_OSVERSIONINFOEXW info);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr LoadLibraryW(string path);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool FreeLibrary(IntPtr module);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct RTL_OSVERSIONINFOEXW {
+      public uint dwOSVersionInfoSize;
+      public uint dwMajorVersion;
+      public uint dwMinorVersion;
+      public uint dwBuildNumber;
+      public uint dwPlatformId;
+      [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+      public string szCSDVersion;
+    }
+
+    // App\md3Music.exe 的导入表真实依赖 api-ms-win-core-console-l1-2-0.dll 等 API set，
+    // 它们随 Windows 10 1703（build 15063）才进入系统。更老的系统（1607 / build 14393、
+    // LTSB 2016）双击会直接弹「无法启动此程序，因为计算机中丢失
+    // api-ms-win-core-console-l1-2-0.dll」，用户只会以为包坏了（issue #253）。
+    private const uint kMinBuild = 15063;
+    private const string kApiSetProbe = "api-ms-win-core-console-l1-2-0.dll";
+
+    private static uint GetOsBuild() {
+      var info = new RTL_OSVERSIONINFOEXW();
+      info.dwOSVersionInfoSize = (uint)Marshal.SizeOf(typeof(RTL_OSVERSIONINFOEXW));
+      if (RtlGetVersion(ref info) != 0) return 0;
+      if (info.dwMajorVersion < 10) return 0;
+      return info.dwBuildNumber;
+    }
+
+    // api set 由加载器按 apiset schema 解析到真实宿主 DLL，System32 下**没有**同名
+    // 实体文件（本机实测 File.Exists 为 false）。所以只能用 LoadLibrary 真加载一次；
+    // 用 File.Exists 会永远为假，把所有机器都拦掉。
+    private static bool HasRequiredApiSets() {
+      IntPtr h = LoadLibraryW(kApiSetProbe);
+      if (h == IntPtr.Zero) return false;
+      FreeLibrary(h);
+      return true;
+    }
+
+    /// 让系统在 App\md3Music.exe 崩溃（含 0xC0000409 __fastfail）时落一份 minidump。
+    ///
+    /// 走 WER LocalDumps 的**当前用户**分支（HKCU），不需要管理员权限，也不动 HKLM。
+    /// 只在用户尚未配置过同名键时写入，避免覆盖既有设置。
+    /// issue #253 的 0xC0000409 就是靠这东西取证 —— 没有转储只能靠猜。
+    private static void EnsureCrashDumps(string appExe) {
+      try {
+        string baseKey = @"Software\Microsoft\Windows\Windows Error Reporting\LocalDumps\"
+            + Path.GetFileName(appExe);
+        using (RegistryKey existing = Registry.CurrentUser.OpenSubKey(baseKey)) {
+          if (existing != null) return;
+        }
+        string dumpDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            @"MD3Music\crash-dumps");
+        Directory.CreateDirectory(dumpDir);
+        using (RegistryKey key = Registry.CurrentUser.CreateSubKey(baseKey)) {
+          if (key == null) return;
+          key.SetValue("DumpFolder", dumpDir, RegistryValueKind.ExpandString);
+          // 1 = mini dump：够还原调用栈，体积可控（full dump 动辄数百 MB）。
+          key.SetValue("DumpType", 1, RegistryValueKind.DWord);
+          key.SetValue("DumpCount", 5, RegistryValueKind.DWord);
+        }
+      } catch {
+        // 拿不到注册表权限也不能拦住启动，静默跳过。
+      }
+    }
+
     public static int Main(string[] args) {
       string root = AppDomain.CurrentDomain.BaseDirectory;
       string appDir = Path.Combine(root, "App");
@@ -554,11 +636,44 @@ namespace $launcherNamespace {
         MessageBox(IntPtr.Zero, "App\\md3Music.exe was not found. Please check the portable package.", "MD3Music", 0x10);
         return 2;
       }
+
+      // 系统版本闸门（读不到 build 时放行，不因探测失败去拦用户）。
+      uint build = GetOsBuild();
+      if (build != 0 && build < kMinBuild) {
+        MessageBox(IntPtr.Zero,
+            "MD3Music 便携版需要 Windows 10 1703（build 15063）或更高版本。\n"
+            + "当前系统 build " + build + " 缺少应用依赖的系统组件，无法启动。\n\n"
+            + "Windows 10 1703 之前的版本（如 1607 / LTSB 2016）不再受支持。",
+            "MD3Music 需要更高版本的 Windows", 0x10);
+        return 3;
+      }
+      if (!HasRequiredApiSets()) {
+        MessageBox(IntPtr.Zero,
+            "MD3Music 便携版缺少系统组件：\n" + kApiSetProbe + "\n\n"
+            + "这通常表示系统版本过低（低于 Windows 10 1703），或系统组件被精简。\n"
+            + "请升级 Windows 或换用完整的系统镜像后重试。",
+            "MD3Music 缺少系统组件", 0x10);
+        return 3;
+      }
+
       var start = new ProcessStartInfo(appPath);
       start.WorkingDirectory = appDir;
       start.UseShellExecute = false;
+      // 崩溃取证：传 --md3-no-crash-dumps 可跳过（排障时用来对照）。
+      if (!(args.Length > 0 && args[0] == "--md3-no-crash-dumps")) EnsureCrashDumps(appPath);
+      // —— P3：不要走 ProcessStartInfo.EnvironmentVariables ——
+      // 旧写法 start.EnvironmentVariables["PATH"] = ... 有两个坑：
+      //   1) 它的 getter 会把当前进程**全部**环境变量枚举一遍再整块重建（本机实测
+      //      约 98 个），纯属无谓开销；
+      //   2) 对畸形环境不健壮：若环境块里存在仅大小写不同的重复键（如 http_proxy
+      //      与 HTTP_PROXY 同时存在），getter 内部构造 Hashtable 会抛
+      //      ArgumentException（Hashtable.Insert），启动器直接崩成 0xE0434352。
+      //      （注意：EnvironmentVariables 本身是大小写不敏感的 StringDictionaryWithComparer，
+      //      直接对索引器赋值不崩，崩在 getter 建表那一步。）
+      // UseShellExecute=false 时子进程本就继承父进程环境块，因此改自己的 PATH 再启动
+      // 即可，等价且更省。
       string path = Environment.GetEnvironmentVariable("PATH") ?? String.Empty;
-      start.EnvironmentVariables["PATH"] = appDir + Path.PathSeparator + path;
+      Environment.SetEnvironmentVariable("PATH", appDir + Path.PathSeparator + path);
       Process.Start(start);
       return 0;
     }

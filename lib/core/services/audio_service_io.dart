@@ -2,7 +2,7 @@ import 'dart:async';
 import 'music_haptics_service.dart';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show debugPrint;
+import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:just_audio/just_audio.dart';
 import 'package:audio_session/audio_session.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -62,6 +62,20 @@ class ResumePlaybackAction extends AudioFocusAction {
 
 /// duck 降音量的相对比例（当前音量的 0.5 倍）。
 const double kDuckVolumeRatio = 0.5;
+
+/// 暂停/停止**生效之后**是否允许把音量补回目标值。
+///
+/// 背景（issue #254）：`abortCrossfade(keepVolume: true)` 会刻意跳过音量恢复，
+/// 以免暂停前让音量先弹上去；但此前没有任何后续补写，于是「淡出/淡化中被暂停 →
+/// 再点播放」会永久停在一个接近 0 的音量上：playing=true、进度在走、却完全无声，
+/// 反复点播放也修不回来（「暂停淡入淡出」默认关闭，恢复播放不写音量）。
+///
+/// 判据只有一条：交叉淡化斜坡正在推进时**必须**沉默——斜坡与外部 setVolume
+/// 抢同一个通道就是切歌爆音 / 音量忽大忽小的来源（见 startCrossfade 的
+/// VolAudit 取证）。其余时刻补写都安全：此时要么已经暂停/停止（不可闻），
+/// 要么本来就该是目标音量（幂等）。
+@visibleForTesting
+bool canRestoreVolumeAfterSilence({required bool crossfading}) => !crossfading;
 
 /// 决策函数：按 [mode] 策略与中断事件，返回应执行的动作。
 ///
@@ -795,6 +809,25 @@ class AudioService {
         await accompany.pause();
       } catch (_) {}
     }
+    // MD3Music fork（issue #254）：暂停已生效，此时把音量放回目标值是**不可闻**的，
+    // 但能让下一次恢复播放一定有正确音量。此前这里（以及下面的 seek 起手）留下的
+    // 半截淡出音量是单向的：abortCrossfade(keepVolume:true) 故意不恢复，
+    // PlayerProvider 的恢复淡入又在默认关闭「暂停淡入淡出」时不写音量，
+    // 于是「淡化/淡出中被暂停 → 再点播放」得到 playing=true、进度在走、
+    // 却完全无声，且反复点播放也修不回来（再没有代码会写这个音量）。
+    // keepVolume 的原意只是「别在暂停前让音量弹上去」，放到暂停之后执行即两全。
+    await _restoreVolumeAfterSilence();
+  }
+
+  /// 静音状态下把音量恢复到目标值（幂等；不涉及斜坡，不会产生可闻跳变）。
+  ///
+  /// 与 [startCrossfade] 的斜坡互斥：斜坡推进中写音量会与斜坡抢同一个通道
+  /// （正是切歌爆音/音量忽大忽小的来源），因此淡化中不做任何事，交给斜坡收尾。
+  Future<void> _restoreVolumeAfterSilence() async {
+    if (!canRestoreVolumeAfterSilence(crossfading: _crossfading)) return;
+    try {
+      await _applyVolumes();
+    } catch (_) {}
   }
 
   Future<void> stop() async {
@@ -802,6 +835,9 @@ class AudioService {
     await _mainPlayer.stop();
     final aux = _auxPlayer;
     if (aux != null) await aux.stop();
+    // 停止后同样把音量放回目标值（静音状态下的写入不可闻），否则下一次起播
+    // 会带着上一轮被打断的淡出音量（同 pause() 的 issue #254 残留态）。
+    await _restoreVolumeAfterSilence();
     // 停止播放即结束伴唱会话（伴唱状态由上层另行清理）。
     final accompany = _accompanyPlayer;
     if (accompany != null) {

@@ -41,6 +41,9 @@ class PlayerStateRepository {
   static const _keyPosition = 'player_position';
   static const _keyLoopMode = 'player_loop_mode';
   static const _keyShuffleEnabled = 'player_shuffle_enabled';
+  // 当前队列的来源歌单 id（globalCollectionId ?? id 口径）：与队列同刻写入，
+  // 冷启动随队列一并读回（收藏页封面播放/暂停态依赖它）。
+  static const _keyPlayingSource = 'player_playing_source';
 
   /// 游标回退存储键（拿不到应用目录时使用；单键一次写入，替代旧版 5 键）。
   static const _keyCursor = 'player_cursor';
@@ -191,6 +194,31 @@ class PlayerStateRepository {
       await _before('playlist.value');
       await prefs.setStringList(_keyPlaylist, jsonList);
     });
+  }
+
+  /// 保存来源歌单标记（[id] 为 null 即清除）。仅在队列替换级（换歌单/播
+  /// 单曲/清空）触发，用户操作级低频；单键写入由调用方 fire-and-forget，
+  /// 不 await（Windows 整文件重写 ≈41ms 的开销不阻塞替换链路）。
+  Future<void> savePlayingSource(String? id) {
+    return _enqueueWrite(() async {
+      final prefs = await SharedPreferences.getInstance();
+      await _before('playing_source');
+      if (id == null) {
+        await prefs.remove(_keyPlayingSource);
+      } else {
+        await prefs.setString(_keyPlayingSource, id);
+      }
+    });
+  }
+
+  /// 读取来源歌单标记（冷启动恢复队列时一并读回；读取失败按无来源处理）。
+  Future<String?> readPlayingSource() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getString(_keyPlayingSource);
+    } catch (_) {
+      return null;
+    }
   }
 
   /// 保存当前播放状态（完整：游标 + 队列）。
@@ -375,6 +403,8 @@ class PlayerStateRepository {
       await prefs.remove(_keyLoopMode);
       await _before('clear.shuffle');
       await prefs.remove(_keyShuffleEnabled);
+      await _before('clear.playing_source');
+      await prefs.remove(_keyPlayingSource);
       // 游标存储一并清理：删小文件 + 移除回退单键。
       // 否则旧文件会让「清空队列」后的冷启动复活上一首。
       await _before('clear.cursor_store');

@@ -13,6 +13,11 @@ import 'package:provider/single_child_widget.dart';
 import 'package:quick_actions/quick_actions.dart';
 
 import 'core/build_flags.dart';
+import 'core/platform_capabilities.dart';
+import 'core/glass/glass_layer.dart';
+import 'core/glass/glass_localizations.dart';
+import 'core/glass/glass_mode.dart';
+import 'core/glass/glass_style.dart';
 import 'core/layout/adaptive_navigator.dart';
 import 'core/layout/desktop_shell.dart';
 import 'core/layout/ime_collapse.dart';
@@ -898,6 +903,10 @@ class _AppViewState extends State<_AppView> {
     return MaterialApp(
       title: 'MD3Music',
       debugShowCheckedModeBanner: false,
+      // prism（液态玻璃）组件自带文案（搜索框 / 上下文菜单等）必须能取到
+      // UiLocalizations，否则会 assert。Material / Widgets 默认本地化由
+      // MaterialApp 自动补全，这里只补 prism 这一份。
+      localizationsDelegates: const [GlassUiLocalizations.delegate],
       // 同时传 theme 和 darkTheme，并根据 ThemeProvider.effectiveSeedColor
       // 动态生成（支持「莫奈色」开关切换系统主色）。
       // darkTheme 额外接收 useOledBlack 开关，开启时 surface 系列覆盖为纯黑。
@@ -912,6 +921,7 @@ class _AppViewState extends State<_AppView> {
           emphasized: themeProvider.emphasizedTypographyEnabled,
           labelBehavior: themeProvider.navLabelBehavior,
           predictiveBack: predictiveBack,
+          schemeVariant: themeProvider.colorSchemeVariant,
         ),
         themeProvider,
       ),
@@ -924,6 +934,7 @@ class _AppViewState extends State<_AppView> {
           emphasized: themeProvider.emphasizedTypographyEnabled,
           labelBehavior: themeProvider.navLabelBehavior,
           predictiveBack: predictiveBack,
+          schemeVariant: themeProvider.colorSchemeVariant,
         ),
         themeProvider,
       ),
@@ -944,7 +955,7 @@ class _AppViewState extends State<_AppView> {
         // 底部弹层 / 菜单）、DLNA 与拖拽覆盖层都在作用域内。
         // MCP 写操作确认弹窗宿主：覆盖在整棵 App 之上（含全部路由与 Overlay），
         // 外部 AI 触发需要二次确认的写工具时在此弹出裁决对话框。
-        return McpConfirmationDialogHost(
+        final Widget content = McpConfirmationDialogHost(
           child: DisplayScaleScope(
             scale: context.watch<ThemeProvider>().displayScale,
             child: SafeInsetsGuard(
@@ -1050,6 +1061,24 @@ class _AppViewState extends State<_AppView> {
               ),
             ),
           ),
+        );
+        // 液态玻璃宿主层：只在外层增减 Scope/Host，content 作为 child 传入，
+        // 开关切换不会重建整棵子树。关闭时 GlassLayer 原样返回 content。
+        // 档位（标准/极致/自定义）与自定义覆盖一起订阅：设置页切换或拖动参数时
+        // 即时重建玻璃宿主。自定义档的参数面板在任何档位都能调，数据持久保留，
+        // 仅自定义档生效（非自定义档由 glassPillStyleOf 忽略）。
+        return ListenableBuilder(
+          listenable: Listenable.merge([
+            kLiquidGlassEnabled,
+            kGlassTier,
+            kGlassStyleOverrides,
+          ]),
+          builder: (context, child) => GlassLayer(
+            enabled: kLiquidGlassEnabled.value,
+            tier: kGlassTier.value,
+            child: child!,
+          ),
+          child: content,
         );
       },
       navigatorKey: appNavigatorKey,
@@ -2157,10 +2186,11 @@ class _MainLayoutState extends State<_MainLayout>
     DesktopInputRouter.backHandler = _desktopBackHandler;
     DesktopInputRouter.forwardHandler = _desktopForwardHandler;
     // 悬浮播放器总开关：启动时载入持久化值（宿主自己订阅，无需本 State 监听）。
-    unawaited(_loadSecondaryPlayerEnabled());
-    // 悬浮播放器的进度指示与一级页面形态：同上，宿主/本 shell 各自订阅。
+    // 液态玻璃总开关必须先载入 —— 玻璃开启时悬浮播放器被强制打开，二者串行
+    // 载入才能保证「玻璃强制值」不被并发的持久化读取覆盖回用户旧设置。
+    unawaited(_loadGlassThenSecondaryPlayer());
+    // 悬浮播放器的进度指示：同上，宿主/本 shell 各自订阅。
     unawaited(_loadSecondaryPlayerProgress());
-    unawaited(_loadSecondaryPlayerOnPrimary());
     // 二级页面（及以后）是否收起底部导航栏：本 State 的 hideNavigation 直接读它，
     // 故需监听切换后重建（与 kDesktopModeEnabled 同模式）。
     kHideNavBarOnSecondaryPages.addListener(_onHideNavBarOnSecondaryChanged);
@@ -2291,6 +2321,41 @@ class _MainLayoutState extends State<_MainLayout>
     }
   }
 
+  /// 启动时从持久化载入液态玻璃总开关、档位与自定义覆盖，写入全局 notifier。
+  ///
+  /// Android 手机版与 Windows 桌面版读取（TV 不支持玻璃，不显示设置项）。
+  /// 玻璃开关会改变 `MaterialApp.builder` 外层包装，赋值即触发重建。
+  /// 写入顺序固定：档位 → 自定义覆盖 → 总开关 —— 开启那一帧的重建就带着
+  /// 用户上次的档位与参数，不会先按默认画一帧再跳。
+  Future<void> _loadLiquidGlassEnabled() async {
+    if (!kLiquidGlassSupported) return;
+    final repo = SettingsRepository();
+    final enabled = await repo.getLiquidGlassEnabled();
+    final tier = parseGlassTier(await repo.getLiquidGlassQuality());
+    final overrides =
+        GlassStyleOverrides.decode(await repo.getLiquidGlassStyleOverrides());
+    if (!mounted) return;
+    if (kGlassTier.value != tier) {
+      kGlassTier.value = tier;
+    }
+    if (kGlassStyleOverrides.value != overrides) {
+      kGlassStyleOverrides.value = overrides;
+    }
+    if (kLiquidGlassEnabled.value != enabled) setLiquidGlassEnabled(enabled);
+  }
+
+  /// 冷启动串行载入：玻璃开关 → 悬浮播放器总开关 → 一级页面悬浮底栏。
+  ///
+  /// 后两者在玻璃开启时被强制为 true，必须等 [_loadLiquidGlassEnabled]
+  /// 完成后再读持久化，否则并发读取会把强制值覆盖回用户旧设置。
+  Future<void> _loadGlassThenSecondaryPlayer() async {
+    await _loadLiquidGlassEnabled();
+    if (!mounted) return;
+    await _loadSecondaryPlayerEnabled();
+    if (!mounted) return;
+    await _loadSecondaryPlayerOnPrimary();
+  }
+
   /// 启动时从持久化载入悬浮播放器开关，写入全局 [kSecondaryPlayerEnabled]。
   ///
   /// 无需监听运行时变更：SecondaryMiniPlayerHost 自己用 ValueListenableBuilder
@@ -2299,10 +2364,13 @@ class _MainLayoutState extends State<_MainLayout>
   /// TV 构建（kTvBuild）下强制为 false、回落底部常驻播放条：悬浮条本体没有
   /// DpadFocusable 焦点停点，常驻条已有 DpadFocusable + TvPlayerBarFocusBridge。
   /// 只门控写入值，**不回写 prefs**——切回手机版不丢用户设置。
+  /// 液态玻璃开启时强制为 true（玻璃底栏即悬浮条形态）。
   Future<void> _loadSecondaryPlayerEnabled() async {
     final enabled = await SettingsRepository().getSecondaryPlayerEnabled();
     if (!mounted) return;
-    final effective = kTvBuild ? false : enabled;
+    final effective = kTvBuild
+        ? false
+        : (enabled || kLiquidGlassEnabledOrPending);
     if (kSecondaryPlayerEnabled.value != effective) {
       // 冷启动播种：装载写值与用户切换写的是同一个 notifier，但这不是用户动作 ——
       // 形态吸附端点、不播交棒（会诊 D3 的幻影翻转 ②；同 frame 内同步完成）。
@@ -2409,13 +2477,15 @@ class _MainLayoutState extends State<_MainLayout>
 
   /// 启动时从持久化载入「一级页面是否也用悬浮底栏」，写入全局
   /// [kSecondaryPlayerOnPrimaryPages]。本 State 监听它来切换常驻条的承载位置。
+  /// 液态玻璃开启时强制为 true（一级页面也用玻璃悬浮底栏）。
   Future<void> _loadSecondaryPlayerOnPrimary() async {
     final enabled = await SettingsRepository().getSecondaryPlayerOnPrimary();
     if (!mounted) return;
-    if (kSecondaryPlayerOnPrimaryPages.value != enabled) {
+    final effective = enabled || kLiquidGlassEnabledOrPending;
+    if (kSecondaryPlayerOnPrimaryPages.value != effective) {
       // 同 [_loadSecondaryPlayerEnabled]：冷启动播种吸附端点，不播交棒。
       _barFormSeeding = true;
-      kSecondaryPlayerOnPrimaryPages.value = enabled;
+      kSecondaryPlayerOnPrimaryPages.value = effective;
       _barFormSeeding = false;
     }
   }
@@ -2901,10 +2971,26 @@ class _MainLayoutState extends State<_MainLayout>
     // 带底部导航栏的 compact 布局；页面按整屏高度布局的底部就被底栏槽位遮住。
     // 只在横屏 + 侧边面板（非底部布局）时让形态判定回到整屏宽度。
     final carMode = context.watch<CarModeProvider>();
-    final keepLandscapeRail =
-        carMode.active &&
-        !carMode.useBottomLayout &&
+    final isLandscape =
         MediaQuery.orientationOf(context) == Orientation.landscape;
+    final keepLandscapeRail =
+        carMode.active && !carMode.useBottomLayout && isLandscape;
+    // 窄 rail 只服务手机横屏；Windows/Pad/车机与 TV 保持原尺寸。Pad 判定
+    // 包含用户手动指定，车机则同时覆盖自动识别，避免大屏被宽度误判为手机。
+    final deviceType = context.select<DeviceProvider, DeviceType>(
+      (provider) => provider.deviceType,
+    );
+    final railWidthAdjustment = context.select<ThemeProvider, double>(
+      (provider) => provider.railWidthAdjustment,
+    );
+    final compactPhoneRail = shouldUseCompactPhoneRail(
+      isAndroid: isAndroidPlatform,
+      isTv: kTvBuild,
+      isLandscape: isLandscape,
+      isPad: isPadLayout(context),
+      deviceType: deviceType,
+      carModeActive: carMode.active,
+    );
 
     // 安全守卫：如果当前选中索引超出可见 tab 范围，重置到最后一个
     if (_selectedIndex >= visibleTabs.length) {
@@ -2943,6 +3029,10 @@ class _MainLayoutState extends State<_MainLayout>
     // / [_onBarFormSettingChanged]），不走这里，避免「目标没变却被当导航」。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      // 发现页由首个区块/终态单独发信号；其余一级页首帧绘制后即可挂载玻璃。
+      if (currentTab.id != 'discover') {
+        markWindowsGlassFirstScreenReady();
+      }
       _syncBarFormTarget();
     });
 
@@ -3045,9 +3135,15 @@ class _MainLayoutState extends State<_MainLayout>
                   // 故与 kHideNavBarOnSecondaryPages 同一模式挂监听。
                   scrollCollapseEnabled: kNavBarScrollCollapseEnabled.value,
                   useFullWidthForBreakpoint: keepLandscapeRail,
+                  compactPhoneRail: compactPhoneRail,
+                  railWidthAdjustment: railWidthAdjustment,
                   // 车机模式隐藏了 MiniPlayer，rail 布局必须自己让出底部
                   // 系统 Taskbar（平板横屏）的 inset，否则列表底部被盖住。
                   reserveBottomInRail: keepLandscapeRail,
+                  // 玻璃宽屏同排：Dock 要让出左侧一段给悬浮胶囊，先告诉壳层
+                  // 「此刻到底有没有胶囊」（无歌 / 车机 / 悬浮开关关 → 没有，
+                  // Dock 独占一行居中，不留半行空白）。见 glass_wide_row.dart。
+                  glassWideRowCapsulePresent: _glassRowCapsulePresent(immersive),
                   body: _buildBody(context, visibleTabs, immersive),
                 ),
         ),
@@ -3178,6 +3274,25 @@ class _MainLayoutState extends State<_MainLayout>
     setState(() => _secondaryPageOnTop = secondary);
     // 与底栏收起同一帧驱动常驻条动画（设置页开在栈顶时一起沉底）。
     _syncMiniPlayerHide();
+  }
+
+  /// 玻璃宽屏同排：当前是否真的会渲染悬浮胶囊（决定 Dock 要不要让出左侧一段）。
+  ///
+  /// 三项与宿主的渲染条件同源（`SecondaryMiniPlayerHost._buildHost`）：
+  /// 悬浮形态开关、有正在播放的歌、非车机模式。[immersive]（封面流横屏沉浸）
+  /// 时宿主透传内容、不画胶囊，故一并排除。
+  ///
+  /// 用 `context.select` 建一个**布尔**依赖：只有「有歌 ↔ 无歌」翻转时才重建
+  /// 本布局，播放进度 / 歌名变化不触发（AGENTS §10.4.4 的窄依赖口径）。
+  bool _glassRowCapsulePresent(bool immersive) {
+    if (!kSecondaryPlayerEnabled.value || immersive) return false;
+    final bool hasSong = context.select<PlayerProvider, bool>(
+      (p) => p.currentSong != null,
+    );
+    final bool carMode = context.select<CarModeProvider, bool>(
+      (p) => p.enabled,
+    );
+    return hasSong && !carMode;
   }
 
   /// 常驻 MiniPlayer 的收起目标，四项输入任一成立即收起：

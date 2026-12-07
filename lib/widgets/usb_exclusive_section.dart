@@ -15,7 +15,9 @@ import '../core/utils/app_text_context_menu.dart';
 import '../core/utils/app_toast.dart';
 import '../core/utils/audio_format_utils.dart';
 import '../providers/player_provider.dart';
+import 'glass/glass_controls.dart';
 import 'direct_pcm_section.dart';
+import 'tv_dropdown_menu.dart';
 
 /// USB bit-perfect 输出设置板块（设置页 / 歌曲信息页共用，保证信息与开关一致）。
 ///
@@ -326,7 +328,7 @@ class _UsbExclusiveSectionState extends State<UsbExclusiveSection> {
         // 未检测到 USB 音频设备时置灰不可点；下方状态卡会说明原因
         // （静默不可点会让用户困惑，不知道为什么点不动）。
         // search: usb dac 独占 音频
-        SwitchListTile(
+        AppSwitchTile(
           secondary: Icon(Icons.usb, color: colorScheme.primary),
           title: const Text('USB 独占输出'),
           subtitle: Text(_outerSubtitle(
@@ -340,7 +342,7 @@ class _UsbExclusiveSectionState extends State<UsbExclusiveSection> {
         // ── 内层方案开关：仅外层打开时出现 ──────────────────────
         if (modeEnabled) ...[
           // search: 系统 direct pcm bit perfect 无损 直通 备用
-          SwitchListTile(
+          AppSwitchTile(
             secondary: Icon(Icons.graphic_eq, color: colorScheme.primary),
             title: const Text('改用系统 Direct PCM'),
             subtitle: const Text(
@@ -360,7 +362,7 @@ class _UsbExclusiveSectionState extends State<UsbExclusiveSection> {
           builder: (context, snapshot) {
             final autoClose = snapshot.data ?? true;
             // search: usb 独占 mv
-            return SwitchListTile(
+            return AppSwitchTile(
               secondary: Icon(Icons.movie_outlined, color: colorScheme.primary),
               title: const Text('播放 MV 时自动关闭独占'),
               value: autoClose,
@@ -375,7 +377,7 @@ class _UsbExclusiveSectionState extends State<UsbExclusiveSection> {
         // TPDF 抖动降位（默认关闭）：独占降位(如 32→24)时加三角抖动消除截断失真，
         // 数据路径每块缓冲读取 → 切换立即生效，无需重建流
         // search: tpdf 抖动 dither 降位 量化 32bit 位深
-        SwitchListTile(
+        AppSwitchTile(
           secondary: Icon(Icons.graphic_eq, color: colorScheme.primary),
           title: const Text('TPDF 抖动降位'),
           subtitle: const Text('独占输出降位(如 32→24)时加三角抖动，消除截断失真；噪底略升。立即生效'),
@@ -938,10 +940,12 @@ class _UsbExclusiveSectionState extends State<UsbExclusiveSection> {
           ),
         ),
         // M3E 字段式下拉需要有限宽度：固定宽度保持行内「左侧图标+标签、
-        // 右侧控件」的布局骨架，取值过长时在字段内省略
+        // 右侧控件」的布局骨架，取值过长时在字段内省略。
+        // 走统一入口 TvDropdownMenu：触屏玻璃开时自动换玻璃胶囊字段 +
+        // 锚定玻璃菜单，玻璃关逐参数回落 M3EDropdownMenu。
         SizedBox(
           width: 150,
-          child: M3EDropdownMenu<int>(
+          child: TvDropdownMenu<int>(
             items: [
               for (final e in items.entries)
                 M3EDropdownItem(

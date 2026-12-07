@@ -3,11 +3,15 @@ import 'dart:async';
 import 'package:dpad/dpad.dart';
 
 import '../../core/build_flags.dart';
+import '../../core/layout/glass_dock_raise.dart';
 import '../../core/layout/page_layout.dart';
 import '../../core/layout/adaptive_navigator.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:m3e_core/m3e_core.dart';
+import '../../widgets/glass/glass_controls.dart';
+import '../../widgets/glass/glass_dialog.dart';
+import '../../widgets/glass/glass_sheet.dart';
 import '../../widgets/md3_pull_to_refresh.dart';
 import 'package:provider/provider.dart';
 
@@ -147,6 +151,7 @@ class _UserCenterPageState extends State<UserCenterPage> {
     final tt = Theme.of(context).textTheme;
 
     return Scaffold(
+      extendBodyBehindAppBar: glassAppBarFloats(),
       appBar: ScrollAwareAppBar(
         title: '我的',
         // 有壁纸时顶栏完全透明（与发现页一致），无壁纸时恒不透明 surface
@@ -154,7 +159,7 @@ class _UserCenterPageState extends State<UserCenterPage> {
         tabId: 'user',
         scrollController: _scrollController,
         actions: [
-          IconButton(
+          AppIconButton(
             icon: const Icon(Icons.settings),
             onPressed: () => Navigator.of(
               context,
@@ -162,7 +167,7 @@ class _UserCenterPageState extends State<UserCenterPage> {
             ).push(MaterialPageRoute(builder: (_) => const SettingsPage())),
           ),
           Consumer<KugouProvider>(
-            builder: (context, kugou, _) => IconButton(
+            builder: (context, kugou, _) => AppIconButton(
               icon: Icon(kugou.isLoggedIn ? Icons.logout : Icons.login),
               onPressed: kugou.isLoggedIn
                   ? () => _confirmLogout(context, kugou)
@@ -188,6 +193,15 @@ class _UserCenterPageState extends State<UserCenterPage> {
               // 内容不满屏时也允许下拉触发刷新
               physics: const AlwaysScrollableScrollPhysics(),
               slivers: [
+                // 液态玻璃：CustomScrollView 不自动消费 padding，先让出顶栏高度；
+                // 头部头像向上溢出卡片 18dp，再补这一段，头像才不压到标题栏。
+                SliverToBoxAdapter(
+                  child: SizedBox(
+                    height:
+                        glassTopContentInset(context) +
+                        (glassAppBarFloats() ? _kAvatarOverhangY : 0),
+                  ),
+                ),
                 _buildUserHeader(cs, tt, kugou),
                 const SliverToBoxAdapter(child: Gap(AppSpacing.lg)),
                 _buildActionGrid(cs),
@@ -196,10 +210,13 @@ class _UserCenterPageState extends State<UserCenterPage> {
 
                 // 登录设备管理 / 黑名单管理 / 听歌偏好只保留在「账号管理」
                 // 底部面板内（点用户卡片其余区域打开），主页不再重复展示。
-                // 80 之上叠加系统手势条（小横条）高度，避免末项被压住
+                // 80 之上叠加系统手势条（小横条）高度，避免末项被压住；
+                // 玻璃模式再叠加悬浮胶囊的 Dock 抬升量（胶囊顶随 Dock 升高）。
                 SliverToBoxAdapter(
                   child: SizedBox(
-                    height: 80 + MediaQuery.paddingOf(context).bottom,
+                    height: 80 +
+                        MediaQuery.paddingOf(context).bottom +
+                        floatingPlayerBottomAvoidance(context),
                   ),
                 ),
               ],
@@ -623,24 +640,12 @@ class _UserCenterPageState extends State<UserCenterPage> {
   /// 登出确认（多账号感知：有其他账号时提示会自动切换）
   Future<void> _confirmLogout(BuildContext context, KugouProvider kugou) async {
     final hasOthers = kugou.savedAccounts.length > 1;
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showGlassConfirmDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('退出当前账号'),
-        content: Text(
-          hasOthers ? '将退出当前账号，并自动切换到其他账号。确定？' : '确定要退出登录吗？',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('取消'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('确定'),
-          ),
-        ],
-      ),
+      title: '退出当前账号',
+      content: hasOthers ? '将退出当前账号，并自动切换到其他账号。确定？' : '确定要退出登录吗？',
+      confirmText: '确定',
+      filled: false,
     );
     if (confirmed != true || !context.mounted) return;
     await kugou.logout();
@@ -651,7 +656,7 @@ class _UserCenterPageState extends State<UserCenterPage> {
 
   /// 打开「账号管理」底部面板：展示已保存账号、支持切换/删除/登录新账号
   void _showAccountManager(BuildContext context, KugouProvider kugou) {
-    showM3EModalBottomSheet<void>(
+    showGlassM3EModalSheet<void>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
@@ -927,7 +932,7 @@ class _UserCenterPageState extends State<UserCenterPage> {
               padding: const EdgeInsets.only(right: AppSpacing.sm),
               child: Icon(Icons.check_circle, color: cs.primary, size: 20),
             ),
-          IconButton(
+          AppIconButton(
             tooltip: '删除账号',
             icon: const Icon(Icons.delete_outline),
             onPressed: () => _confirmRemoveAccount(context, account, kugou),
@@ -989,22 +994,12 @@ class _UserCenterPageState extends State<UserCenterPage> {
     final sheetNavigator = Navigator.of(context);
     final sheetRoute = ModalRoute.of(context);
     try {
-      final confirmed = await showDialog<bool>(
+      final confirmed = await showGlassConfirmDialog(
         context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('切换账号'),
-          content: Text('切换到「${account.nickname ?? account.userid}」？'),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消'),
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('切换'),
-            ),
-          ],
-        ),
+        title: '切换账号',
+        content: '切换到「${account.nickname ?? account.userid}」？',
+        confirmText: '切换',
+        filled: false,
       );
       if (confirmed != true || !context.mounted) return;
 
@@ -1056,6 +1051,7 @@ class _UserCenterPageState extends State<UserCenterPage> {
     KugouAccount account,
     KugouProvider kugou,
   ) async {
+    // 弹窗实现已抽到共享的 showExpiredAccountDialog（防重入，后台检查同源复用）。
     return showExpiredAccountDialog(context, account, kugou);
   }
 
@@ -1072,26 +1068,15 @@ class _UserCenterPageState extends State<UserCenterPage> {
     final sheetRoute = ModalRoute.of(context);
     try {
       final isCurrent = account.userid == kugou.userid;
-      final confirmed = await showDialog<bool>(
+      final confirmed = await showGlassConfirmDialog(
         context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('删除账号'),
-          content: Text(
-            isCurrent
-                ? '将删除当前账号并退出登录（若有其他账号会自动切换）。确定？'
-                : '确定删除该账号？其登录态将被清除。',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消'),
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('删除'),
-            ),
-          ],
-        ),
+        title: '删除账号',
+        content: isCurrent
+            ? '将删除当前账号并退出登录（若有其他账号会自动切换）。确定？'
+            : '确定删除该账号？其登录态将被清除。',
+        confirmText: '删除',
+        destructive: true,
+        filled: false,
       );
       if (confirmed != true || !context.mounted) return;
 

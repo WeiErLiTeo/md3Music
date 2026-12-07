@@ -404,6 +404,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   Duration? _duration;
   List<Song> _playlist = [];
   List<Song> _originalPlaylist = [];
+  // 当前队列的来源歌单 id（globalCollectionId ?? id 口径）：仅内存、不持久化。
+  // 「以歌单为单位整单播放」的入口（playPlaylist / playOnlinePlaylist /
+  // playCloudPlaylist）显式传入时标记；单曲、搜索、FM 等其余队列替换一律
+  // 置 null（无来源）。歌单内切歌/上一首/下一首/随机、暂停均不变更本标记。
+  String? _playingSourcePlaylistId;
   int _currentIndex = -1;
   AppLoopMode _loopMode = AppLoopMode.off;
   bool _shuffleEnabled = false;
@@ -1019,6 +1024,20 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _shuffleEnabled ? 3 : (_loopMode == AppLoopMode.one ? 2 : 1);
   Duration? get duration => _duration;
   List<Song> get playlist => _playlist;
+
+  /// 当前队列的来源歌单 id（持久化单键 player_playing_source；
+  /// 详见 [_playingSourcePlaylistId]）。收藏页歌单封面 overlay 据此判断
+  /// 「队列来源 = 该歌单」，冷启动随队列一并恢复。
+  String? get playingSourcePlaylistId => _playingSourcePlaylistId;
+
+  /// 来源歌单标记唯一收口：赋值 + fire-and-forget 落盘（用户操作级低频，
+  /// 不 await 队列替换链路，与 [_savePlaylistIfChanged] 的开关守卫同口径）。
+  /// [persist] 为 false 供冷启动恢复直接回填（读回即写回无意义）。
+  void _setPlayingSource(String? id, {bool persist = true}) {
+    _playingSourcePlaylistId = id;
+    if (!persist || !_restoreMemoryEnabled) return;
+    _observeStateWrite(_stateRepo.savePlayingSource(id), 'playing_source');
+  }
   int get currentIndex => _currentIndex;
   AppLoopMode get loopMode => _loopMode;
   bool get shuffleEnabled => _shuffleEnabled;
@@ -1201,6 +1220,12 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final song = _currentSong;
     if (song == null) return unknownQualityLabel;
     if (!song.isOnline) {
+      // 本地 m4a 按容器名如实展示：不因码率推断出的 320/128 档位
+      // 显示「高音质/标准音质」。其余格式保持原判定不变。
+      if (AudioFormatUtils.codecLabelFromPath(song.url, song.localPath) ==
+          'M4A') {
+        return 'M4A 音质';
+      }
       final quality = song.quality;
       switch (quality) {
         case '128':
@@ -2280,6 +2305,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         orElse: () => AppLoopMode.off,
       );
       _shuffleEnabled = state.shuffleEnabled;
+      // 恢复队列来源歌单标记：与队列持久化同刻写入、此处一并读回，收藏页
+      // 封面的播放/暂停态在杀后台重开后立即可用。恢复在 _initAudioService
+      // 异步链内完成，恢复前封面短暂无叠加属可接受（该时段队列尚未恢复，
+      // 显示空闲语义正确）。persist:false——读回即写回无意义。
+      _setPlayingSource(await _stateRepo.readPlayingSource(), persist: false);
       // 以恢复出来的进度作为初始发布值（不再"先置零"）。
       // 置零会让歌词视图/进度条在源装载完成前看到 0：歌词把行号判成第一行并
       // 用掉"首次定位瞬移"，等下面 seek 到真实位置后再从开头长距离滚回当前行
@@ -4274,6 +4304,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _queueRevision++;
     _prefetchedUrlQuality.clear();
     _currentSong = song;
+    // 单曲播放替换队列：清除来源歌单标记。
+    _setPlayingSource(null);
     _playlist = [song];
     _originalPlaylist = [song];
     _currentIndex = 0;
@@ -4407,6 +4439,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _queueRevision++;
     _prefetchedUrlQuality.clear();
     _currentSong = song;
+    // 在线单曲播放替换队列：清除来源歌单标记。
+    _setPlayingSource(null);
     _playlist = [song];
     _originalPlaylist = [song];
     _currentIndex = 0;
@@ -4546,7 +4580,13 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  Future<void> playPlaylist(List<Song> songs, int startIndex) async {
+  Future<void> playPlaylist(
+    List<Song> songs,
+    int startIndex, {
+    // 来源歌单 id：歌单详情页等「以歌单为单位整单播放」的入口传入；
+    // 其余调用点不传即清除标记（详见 [_playingSourcePlaylistId]）。
+    String? playingSourcePlaylistId,
+  }) async {
     if (songs.isEmpty) return;
     // 过滤 Live/现场——起播点校正（放在一起听门控之前，让判定基于最终
     // 起播的那首）
@@ -4561,6 +4601,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     // 避免只拦下第一首、续播时又静默播出未上报的曲目
     if (onRoomOwnerInterceptPlayback?.call(songs[startIndex]) ?? false) return;
 
+    // 来源标记与队列替换严格同步：await 门控中途 return 时不改动旧标记。
+    _setPlayingSource(playingSourcePlaylistId);
     _loadPlaylist(songs, startIndex);
     _currentSong = _playlist[_currentIndex];
     _clearResolveError();
@@ -4652,7 +4694,14 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  Future<void> playOnlinePlaylist(List<Song> songs, int startIndex) async {
+  Future<void> playOnlinePlaylist(
+    List<Song> songs,
+    int startIndex, {
+    // 来源歌单 id：歌单详情页、收藏页封面等「以歌单为单位整单播放」的入口
+    // 传入；语音点歌 / FM / 每日推荐等其余调用点不传即清除标记
+    // （详见 [_playingSourcePlaylistId]）。
+    String? playingSourcePlaylistId,
+  }) async {
     if (songs.isEmpty) return;
     // 过滤 Live/现场——起播点校正（同 playPlaylist，门控之前）
     startIndex = _liveFilteredStartIndex(songs, startIndex);
@@ -4688,6 +4737,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     // 旧列表续延跑赢就是持久化污染。
     if (!_isPlaybackRequestCurrent(playbackRequest)) return;
 
+    // 来源标记与队列替换严格同步：await 门控中途 return 时不改动旧标记。
+    _setPlayingSource(playingSourcePlaylistId);
     _loadPlaylist(songs, startIndex);
     _currentSong = _playlist[_currentIndex];
     _isResolvingUrl = true;
@@ -4885,7 +4936,13 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 播放云盘歌曲列表。
   /// 与 [playOnlinePlaylist] 的区别：URL 解析优先走 /user/cloud/url，
   /// 失败再回退到 /song/url，适配用户上传到云盘的音乐。
-  Future<void> playCloudPlaylist(List<Song> songs, int startIndex) async {
+  Future<void> playCloudPlaylist(
+    List<Song> songs,
+    int startIndex, {
+    // 来源歌单 id：云盘歌单详情页整单播放时传入；其余调用点不传即清除标记
+    // （详见 [_playingSourcePlaylistId]）。
+    String? playingSourcePlaylistId,
+  }) async {
     if (songs.isEmpty) return;
     // 过滤 Live/现场——起播点校正（同 playPlaylist，门控之前）
     startIndex = _liveFilteredStartIndex(songs, startIndex);
@@ -4905,6 +4962,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     // 等待期被顶替则作罢，不入队不落盘。
     if (!_isPlaybackRequestCurrent(playbackRequest)) return;
 
+    // 来源标记与队列替换严格同步：await 门控中途 return 时不改动旧标记。
+    _setPlayingSource(playingSourcePlaylistId);
     _loadPlaylist(songs, startIndex);
     _currentSong = _playlist[_currentIndex];
     _isResolvingUrl = true;
@@ -6461,6 +6520,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     await _audioService?.stop();
     _playlist = [];
     _originalPlaylist = [];
+    // 队列清空 = 停止播放：来源歌单标记一并清除（clearState 同步移除持久化键）。
+    _setPlayingSource(null);
     _currentIndex = -1;
     _currentSong = null;
     _isPlaying = false;

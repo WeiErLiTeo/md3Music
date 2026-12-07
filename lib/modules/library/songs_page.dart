@@ -1,70 +1,91 @@
 import 'package:material_ui/material_ui.dart';
 import '../../widgets/app_empty_state.dart';
 import 'package:provider/provider.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
-import '../../core/utils/app_toast.dart';
+import '../../core/layout/glass_dock_raise.dart';
 import '../../data/models/song.dart';
-import '../../utils/playlist_song_sort.dart';
-import '../../providers/listen_together_provider.dart';
 import '../../providers/player_provider.dart';
-import '../../widgets/m3e_sort_sheet.dart';
 import '../../widgets/song_list_item.dart';
+import 'songs_toolbar.dart';
 
-enum SongSortBy { title, artist, dateAdded }
-
+/// 本地音乐「曲目」页。
+///
+/// 随机播放 / 定位 / 排序三枚按钮已上提到**页面顶栏**（见
+/// [SongsToolbarActions]），本页只负责列表与滚动定位；排序状态由外部
+/// 注入的 [SongsToolbarController] 持有，两边共享同一份真值。
 class SongsPage extends StatefulWidget {
   final List<Song> songs;
 
-  const SongsPage({super.key, required this.songs});
+  /// 顶栏工具条控制器；为空时本页自建一个。
+  final SongsToolbarController? toolbar;
+
+  /// 是否在**列表上方自带一行**随机/定位/排序。
+  ///
+  /// 本地音乐页把这些按钮提到页面顶栏（用户要求），故传 `false`；
+  /// 其它复用本页的地方（收藏 tab、远程存储）保持原有的一行工具条。
+  final bool showHeaderActions;
+
+  /// 列表顶部内衬：玻璃态传入顶栏总高，内容滚到栏下时可被页签玻璃采样。
+  final double topInset;
+
+  const SongsPage({
+    super.key,
+    required this.songs,
+    this.toolbar,
+    this.showHeaderActions = true,
+    this.topInset = 0,
+  });
 
   @override
   State<SongsPage> createState() => _SongsPageState();
 }
 
 class _SongsPageState extends State<SongsPage> {
-  /// 排序选择的持久化 key（记忆本地歌曲排序：切页返回后保持上次选择）。
-  static const String _kSortByKey = 'local_songs_sort_by';
-  static const String _kSortDescKey = 'local_songs_sort_desc';
-
-  SongSortBy _sortBy = SongSortBy.title;
-  // 排序方向：true=倒序(Z→A)，false=正序(A→Z)
-  bool _sortDescending = false;
+  SongsToolbarController? _ownToolbar;
   final ScrollController _scrollController = ScrollController();
   // 定位目标项的索引与 GlobalKey：滚到位后用 ensureVisible 精确对齐。
   GlobalKey? _targetItemKey;
   int _targetScrollIndex = -1;
 
+  SongsToolbarController get _toolbar =>
+      widget.toolbar ?? (_ownToolbar ??= SongsToolbarController());
+
   @override
   void initState() {
     super.initState();
-    _loadSortPreference();
-  }
-
-  /// 恢复上次的排序选择（读取失败/无记录时保持默认按标题）。
-  Future<void> _loadSortPreference() async {
-    final prefs = await SharedPreferences.getInstance();
-    if (!mounted) return;
-    setState(() {
-      _sortBy = SongSortBy.values.firstWhere(
-        (e) => e.name == prefs.getString(_kSortByKey),
-        orElse: () => SongSortBy.title,
-      );
-      _sortDescending = prefs.getBool(_kSortDescKey) ?? false;
+    // 独立使用时自建控制器，需要自己加载/注册；外部注入时由页面负责。
+    if (widget.toolbar == null) {
+      _ownToolbar = SongsToolbarController()..load();
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _toolbar
+        ..onShuffle = _shuffle
+        ..onLocate = () => _scrollToCurrentSong(_currentIndex());
     });
-  }
-
-  /// 持久化当前排序选择，供下次进入本地音乐页恢复。
-  Future<void> _saveSortPreference() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_kSortByKey, _sortBy.name);
-    await prefs.setBool(_kSortDescKey, _sortDescending);
   }
 
   @override
   void dispose() {
     _scrollController.dispose();
+    _ownToolbar?.dispose();
     super.dispose();
+  }
+
+  List<Song> get _sortedSongs => _toolbar.sort(widget.songs);
+
+  int _currentIndex() {
+    final songs = _sortedSongs;
+    final currentId = context.read<PlayerProvider>().currentSong?.id;
+    if (currentId == null || songs.isEmpty) return -1;
+    return songs.indexWhere((s) => s.id == currentId);
+  }
+
+  void _shuffle() {
+    final songs = _sortedSongs;
+    if (songs.isEmpty || blockedByRoomOwnership(context)) return;
+    final shuffled = List<Song>.from(songs)..shuffle();
+    context.read<PlayerProvider>().playPlaylist(shuffled, 0);
   }
 
   /// 定位当前播放歌曲并在视口中居中。
@@ -75,27 +96,26 @@ class _SongsPageState extends State<SongsPage> {
   /// SliverChildBuilderDelegate 的 extent 估算恰好精确——再用 GlobalKey +
   /// ensureVisible 做最终对齐，消除任何残余偏差。
   Future<void> _scrollToCurrentSong(int index) async {
-    if (!_scrollController.hasClients) return;
+    if (index < 0 || !_scrollController.hasClients) return;
+    final songs = _sortedSongs;
 
     setState(() {
-      // 每次定位新建 GlobalKey，避免旧 key 残留导致重复 GlobalKey 冲突
-      _targetItemKey = GlobalKey();
       _targetScrollIndex = index;
+      _targetItemKey = GlobalKey();
     });
-    // 等一帧让 GlobalKey 挂到目标项上（目标项已在视口内时可直接命中）
-    await WidgetsBinding.instance.endOfFrame;
-    if (!mounted || !_scrollController.hasClients) return;
 
-    final pos = _scrollController.position;
-    final viewport = pos.viewportDimension;
-    // 实测行高：内容总高 ÷ 项数（ListView 无 padding，所有项等高）
-    final rowHeight = (pos.maxScrollExtent + viewport) / widget.songs.length;
-    // 让目标项落在视口正中，而非按屏幕高度取比例
-    final target = index * rowHeight - (viewport - rowHeight) / 2;
+    final position = _scrollController.position;
+    final viewport = position.viewportDimension;
+    // 反推实测行高（列表所有项等高）
+    final rowHeight = (position.maxScrollExtent + viewport) / songs.length;
+    final target = (index * rowHeight - viewport / 2 + rowHeight / 2).clamp(
+      0.0,
+      position.maxScrollExtent,
+    );
     await _scrollController.animateTo(
-      target.clamp(pos.minScrollExtent, pos.maxScrollExtent),
-      duration: const Duration(milliseconds: 300),
-      curve: Curves.easeOutCubic,
+      target,
+      duration: const Duration(milliseconds: 250),
+      curve: Curves.easeOut,
     );
     if (!mounted) return;
 
@@ -111,65 +131,52 @@ class _SongsPageState extends State<SongsPage> {
     }
   }
 
-  List<Song> get _sortedSongs {
-    final songs = List<Song>.from(widget.songs);
-    // 统一的方向比较器：升序返回 a 与 b 的差；降序取反即可。
-    int compare<T>(T a, T b, int Function(T, T) asc) {
-      final result = asc(a, b);
-      return _sortDescending ? -result : result;
-    }
-
-    switch (_sortBy) {
-      case SongSortBy.title:
-        // 按拼音键比较（与歌单详情页同一实现）：直接用 compareTo 中文会按
-        // Unicode 码位序排，与 A→Z 预期不符；用 displayName 剥离 .mp3 等
-        // 后缀，排序结果与列表显示文本一致。
-        songs.sort((a, b) => compare(a.displayName, b.displayName,
-            (x, y) => pinyinSortKey(x).compareTo(pinyinSortKey(y))));
-        break;
-      case SongSortBy.artist:
-        songs.sort((a, b) =>
-            compare(a.artist, b.artist,
-                (x, y) => pinyinSortKey(x).compareTo(pinyinSortKey(y))));
-        break;
-      case SongSortBy.dateAdded:
-        // 添加时间排序：原列表顺序视为添加顺序，倒序时整体反转
-        if (_sortDescending) {
-          return songs.reversed.toList();
-        }
-        break;
-    }
-    return songs;
-  }
-
-  /// 一起听房主在房间里：本地音乐不能本地起播。
-  ///
-  /// 本地文件没有可上报上游的 hash，房主起播后成员跟着拿到无法解析的曲目。
-  /// 这里前置拦截并说明原因（[PlayerProvider.onRoomOwnerInterceptPlayback]
-  /// 是兜底，所有取本地文件的场景都会命中），提示比兜底的通用文案更具体。
-  bool _blockedByRoomOwnership() {
-    final session = context.read<ListenTogetherProvider>().session;
-    if (session == null || !session.isOwner) return false;
-    showToast('当前是「一起听」房主，房间里只能播放房间歌单中的在线歌曲', long: true);
-    return true;
-  }
-
   @override
   Widget build(BuildContext context) {
     final songs = _sortedSongs;
-    final player = context.watch<PlayerProvider>();
-    final currentId = player.currentSong?.id;
-    final currentIndex = (currentId == null || songs.isEmpty)
-        ? -1
-        : songs.indexWhere((s) => s.id == currentId);
-    // hasClients 在首帧 build 时必为 false，不能作为按钮可用性的依据，
-    // 否则定位按钮会先显示为禁用；该检查已移入 _scrollToCurrentSong。
-    final canLocate = currentIndex >= 0;
+    final currentIndex = _currentIndex();
+    // 顶栏的定位按钮可用性由本页回填（hasClients 在首帧必为 false，
+    // 故不能在此处直接作为禁用依据，实际检查在 _scrollToCurrentSong）。
+    _toolbar.setCanLocate(currentIndex >= 0);
+    // 顶栏按钮与列表分处两棵树：空态时顶栏也得知道，否则会挂着排序按钮
+    // 却没有任何内容（收藏 tab 的搜索无匹配就是这种情况）。
+    _toolbar.setHasSongs(songs.isNotEmpty);
 
     if (songs.isEmpty) {
       return const AppEmptyState.text(title: '暂无歌曲');
     }
 
+    final Widget list = ListView.builder(
+      controller: _scrollController,
+      // SongListItem 自带 10dp 内衬，补齐到页面的 16dp；底部保留播放栏占位，
+      // 玻璃模式下再叠加悬浮胶囊的 Dock 抬升量（否则末项被胶囊压住）。
+      padding: EdgeInsets.fromLTRB(
+        6,
+        widget.topInset + 8,
+        6,
+        16 +
+            MediaQuery.paddingOf(context).bottom +
+            floatingPlayerBottomAvoidance(context),
+      ),
+      itemCount: songs.length,
+      itemBuilder: (context, index) {
+        return SongListItem(
+          // 定位目标项挂 GlobalKey，供 ensureVisible 精确对齐
+          key: index == _targetScrollIndex ? _targetItemKey : null,
+          song: songs[index],
+          onTap: () {
+            if (blockedByRoomOwnership(context)) return;
+            context.read<PlayerProvider>().playPlaylist(songs, index);
+          },
+          onMoreTap: () {},
+        );
+      },
+    );
+
+    // 本地音乐页：按钮在顶栏，这里只给列表。
+    if (!widget.showHeaderActions) return list;
+
+    // 其它复用点（收藏 tab / 远程存储）：保留原「一行工具条 + 列表」结构。
     return Column(
       children: [
         Padding(
@@ -179,79 +186,15 @@ class _SongsPageState extends State<SongsPage> {
               Text(
                 '${songs.length} 首歌曲',
                 style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
               ),
               const Spacer(),
-              IconButton(
-                icon: const Icon(Icons.shuffle),
-                tooltip: '随机播放',
-                onPressed: () {
-                  if (songs.isNotEmpty && !_blockedByRoomOwnership()) {
-                    final shuffled = List<Song>.from(songs)..shuffle();
-                    context.read<PlayerProvider>().playPlaylist(shuffled, 0);
-                  }
-                },
-              ),
-              IconButton(
-                icon: const Icon(Icons.my_location),
-                tooltip: '定位当前播放',
-                onPressed: canLocate
-                    ? () => _scrollToCurrentSong(currentIndex)
-                    : null,
-              ),
-              M3ESortButton<SongSortBy>(
-                tooltip: '排序',
-                // 排序按钮上根据当前方向显示箭头标识
-                icon: _sortDescending
-                    ? Icons.arrow_downward_rounded
-                    : Icons.arrow_upward_rounded,
-                current: _sortBy,
-                options: const [
-                  (value: SongSortBy.title, label: '按标题'),
-                  (value: SongSortBy.artist, label: '按歌手'),
-                  (value: SongSortBy.dateAdded, label: '按添加时间'),
-                ],
-                onPicked: (value) {
-                  setState(() {
-                    // 切到新的排序项 → 重置为正序
-                    _sortBy = value;
-                    _sortDescending = false;
-                  });
-                  // 记忆排序选择：切到其它页面再回来仍保持本次选择
-                  _saveSortPreference();
-                },
-                ascending: !_sortDescending,
-                onDirectionChanged: (ascending) {
-                  setState(() => _sortDescending = !ascending);
-                  _saveSortPreference();
-                },
-              ),
+              SongsToolbarActions(controller: _toolbar),
             ],
           ),
         ),
-        Expanded(
-          child: ListView.builder(
-            controller: _scrollController,
-            // SongListItem 自带 10dp 内衬，补齐到页面的 16dp；底部保留播放栏占位。
-            padding: EdgeInsets.fromLTRB(
-              6, 0, 6, 16 + MediaQuery.paddingOf(context).bottom,
-            ),
-            itemCount: songs.length,
-            itemBuilder: (context, index) {
-              return SongListItem(
-                // 定位目标项挂 GlobalKey，供 ensureVisible 精确对齐
-                key: index == _targetScrollIndex ? _targetItemKey : null,
-                song: songs[index],
-                onTap: () {
-                  if (_blockedByRoomOwnership()) return;
-                  context.read<PlayerProvider>().playPlaylist(songs, index);
-                },
-                onMoreTap: () {},
-              );
-            },
-          ),
-        ),
+        Expanded(child: list),
       ],
     );
   }

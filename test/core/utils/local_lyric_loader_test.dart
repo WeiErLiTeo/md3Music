@@ -154,7 +154,82 @@ void main() {
     expect(await firstRead, '[00:01.00]first');
     expect(await nextRead, '[00:02.00]next');
   });
+
+  // issue #249 回归：高码率无损 m4a 动辄 45~95MB，旧实现按 16MB 整文件闸门
+  // 直接放弃读取，播放页于是「暂无歌词」，而编辑页（走扫描快照）却有内容。
+  // 新的 MP4 路径只读 moov，与文件体积无关。
+  test('L10. 超过 16MB 闸门的 m4a 仍能读到 moov 内嵌 ©lyr', () {
+    const lyrics = '[00:01.00]高码率也能读到\n[00:05.50]第二行';
+    final file = File(
+      '${tempDir.path}${Platform.pathSeparator}big.m4a',
+    );
+    file.writeAsBytesSync(_buildMp4WithLyrics(lyrics, padToBytes: 20 * 1024 * 1024));
+
+    expect(file.lengthSync(), greaterThan(16 * 1024 * 1024));
+    expect(LocalLyricLoader.loadForAudio(file.path), lyrics);
+  });
+
+  test('L11. moov 位于文件尾部的 m4a 也能读到 ©lyr', () {
+    const lyrics = '[00:02.00]尾置 moov';
+    final file = File(
+      '${tempDir.path}${Platform.pathSeparator}trailing.m4a',
+    );
+    file.writeAsBytesSync(
+      _buildMp4WithLyrics(lyrics, padToBytes: 1024 * 1024, trailingMoov: true),
+    );
+
+    expect(LocalLyricLoader.loadForAudio(file.path), lyrics);
+  });
 }
+
+/// 构造含 `moov/udta/meta/ilst/©lyr` 的最小 MP4 二进制。
+///
+/// [padToBytes] 用于把文件撑到指定体积（模拟高码率无损 m4a 的 mdat 巨大体积）；
+/// [trailingMoov] 为 true 时把 mdat 放前面、moov 放最后（QuickTime 常见封装）。
+List<int> _buildMp4WithLyrics(
+  String lyrics, {
+  int padToBytes = 0,
+  bool trailingMoov = false,
+}) {
+  // data box：4 字节类型标志(1=UTF-8) + 4 字节 locale + 文本
+  final textBytes = utf8.encode(lyrics);
+  final dataPayload = <int>[0, 0, 0, 1, 0, 0, 0, 0, ...textBytes];
+  final dataBox = _mp4Box('data', dataPayload);
+  // ©lyr box（fourcc 首字节 0xA9）
+  final lyrBox = <int>[
+    ..._u32be(8 + dataBox.length),
+    0xA9,
+    ...'lyr'.codeUnits,
+    ...dataBox,
+  ];
+  final ilstBox = _mp4Box('ilst', lyrBox);
+  // meta 是 full box：多 4 字节 version/flags
+  final metaBox = _mp4Box('meta', <int>[0, 0, 0, 0, ...ilstBox]);
+  final udtaBox = _mp4Box('udta', metaBox);
+  final moovBox = _mp4Box('moov', udtaBox);
+
+  // ftyp（最小合法头）
+  final ftypBox = _mp4Box('ftyp', 'M4A '.codeUnits);
+
+  final out = <int>[...ftypBox];
+  if (trailingMoov) {
+    if (padToBytes > 0) out.addAll(_mp4Box('mdat', List<int>.filled(padToBytes, 0)));
+    out.addAll(moovBox);
+  } else {
+    out.addAll(moovBox);
+    if (padToBytes > 0) out.addAll(_mp4Box('mdat', List<int>.filled(padToBytes, 0)));
+  }
+  return out;
+}
+
+List<int> _mp4Box(String type, List<int> payload) => [
+  ..._u32be(8 + payload.length),
+  ...type.codeUnits,
+  ...payload,
+];
+
+List<int> _u32be(int v) =>
+    [(v >> 24) & 0xFF, (v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF];
 
 /// 构造含 LYRICS 标签的最小 FLAC 二进制（fLaC + STREAMINFO + VORBIS_COMMENT）。
 List<int> _buildFlacWithLyrics(String lyrics) {

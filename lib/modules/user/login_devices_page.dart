@@ -10,6 +10,7 @@ import '../../core/utils/app_toast.dart';
 import '../../providers/kugou_provider.dart';
 import '../../services/kugou_api/kugou_api_client.dart';
 import '../../services/kugou_api/kugou_models.dart';
+import '../../widgets/glass/glass_dialog.dart';
 import '../../widgets/md3_pull_to_refresh.dart';
 
 /// 登录设备管理：展示当前登录账号的全部登录设备，支持把非本机设备踢下线。
@@ -65,25 +66,13 @@ class _LoginDevicesPageState extends State<LoginDevicesPage> {
   }
 
   Future<void> _confirmKick(KugouLoginDevice device) async {
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showGlassConfirmDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('移除登录设备'),
-        content: Text('移除「${device.title}」后，该设备需要重新登录。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('取消'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: TextButton.styleFrom(
-              foregroundColor: Theme.of(ctx).colorScheme.error,
-            ),
-            child: const Text('确认移除'),
-          ),
-        ],
-      ),
+      title: '移除登录设备',
+      content: '移除「${device.title}」后，该设备需要重新登录。',
+      confirmText: '确认移除',
+      destructive: true,
+      filled: false,
     );
     if (confirmed != true || !mounted) return;
     await _kick(device);

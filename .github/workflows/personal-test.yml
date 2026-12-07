@@ -70,6 +70,8 @@ jobs:
       - name: Checkout repository
         id: checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
 
       - name: Set up Java 17
         id: java
@@ -143,8 +145,20 @@ jobs:
           # setup-android@v3 默认还会安装已从 SDK 仓库移除的 tools 包。
           packages: platform-tools
 
+      - name: Cache Android SDK packages
+        id: sdk_cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.ANDROID_HOME }}/platforms/android-36
+            ${{ env.ANDROID_HOME }}/build-tools/36.0.0
+            ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
+            ${{ env.ANDROID_HOME }}/cmake/3.22.1
+          key: android-sdk-${{ runner.os }}-36-ndk28.2.13676358-cmake3.22.1
+
       - name: Install Android SDK packages
         id: sdk_packages
+        if: steps.sdk_cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           {
@@ -193,13 +207,17 @@ jobs:
 
       - name: Flutter build APK
         id: build
+        env:
+          GRADLE_OPTS: -Dorg.gradle.caching=true -Dorg.gradle.parallel=true
         run: |
           set -euo pipefail
           {
             flutter build apk "--${BUILD_TYPE}" --flavor lite --split-per-abi \
               --target-platform android-arm64 \
               "--android-project-arg=md3ApplicationId=${APPLICATION_ID}" \
-              --android-project-arg=md3EnableImpeller=false
+              --android-project-arg=md3EnableImpeller=false \
+              --android-project-arg=kotlin.incremental=true \
+              --android-project-arg=kotlin.caching.enabled=true
           } 2>&1 | tee "$LOG_DIR/build.log"
 
       # ============================================================
@@ -356,13 +374,14 @@ jobs:
           KEY_LINES=40
 
           # 步骤 id（按执行顺序）→ 运行页面上显示的步骤名
-          STEP_ORDER=(prep checkout java debug_key android_sdk sdk_packages flutter gradle_cache pub_get analyze build rename verify mark_unverified upload)
+          STEP_ORDER=(prep checkout java debug_key android_sdk sdk_cache sdk_packages flutter gradle_cache pub_get analyze build rename verify mark_unverified upload)
           declare -A STEP_NAME=(
             [prep]="Prepare error log directory"
             [checkout]="Checkout repository"
             [java]="Set up Java 17"
             [debug_key]="Use fixed debug keystore"
             [android_sdk]="Set up Android SDK & NDK"
+            [sdk_cache]="Cache Android SDK packages"
             [sdk_packages]="Install Android SDK packages"
             [flutter]="Set up Flutter"
             [gradle_cache]="Cache Gradle"

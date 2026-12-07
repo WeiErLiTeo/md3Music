@@ -1,4 +1,5 @@
 import '../../widgets/comment_verification.dart';
+import '../../widgets/glass/glass_sheet.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -26,7 +27,7 @@ void showCommentComposeSheet(
   void Function(String text)? onDanmakuSent,
   bool startInDanmakuMode = false,
 }) {
-  showM3EModalBottomSheet<void>(
+  showGlassM3EModalSheet<void>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
@@ -172,16 +173,7 @@ class _CommentComposeBodyState extends State<_CommentComposeBody> {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        // 拖动手柄（与其它弹层一致）
-        Container(
-          width: 32,
-          height: 4,
-          margin: const EdgeInsets.only(top: 12, bottom: 8),
-          decoration: BoxDecoration(
-            color: Theme.of(context).colorScheme.outline,
-            borderRadius: BorderRadius.circular(2),
-          ),
-        ),
+        // 把手由玻璃 pane 提供（showGlassM3EModalSheet 顶部），不再自绘。
         if (_canSwitchToDanmaku)
           Padding(
             padding: const EdgeInsets.only(bottom: 8),

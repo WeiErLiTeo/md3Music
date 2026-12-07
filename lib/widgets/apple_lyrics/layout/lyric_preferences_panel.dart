@@ -7,6 +7,7 @@ import '../../../core/build_flags.dart';
 import '../../../core/remote/remote_slider.dart';
 import '../../../core/services/custom_font_loader.dart';
 import '../../../core/utils/app_toast.dart';
+import '../../glass/glass_sheet.dart';
 import 'lyric_preferences.dart';
 import '../../lyric_color_setting_tile.dart';
 
@@ -179,7 +180,7 @@ class LyricPreferencesPanel extends StatelessWidget {
 
   /// 弹出歌词字体来源选择面板（与全局字体选择解耦）。
   void _showFontSourceSheet(BuildContext context, LyricPreferences prefs) {
-    showM3EModalBottomSheet(
+    showGlassM3EModalSheet(
       context: context,
       showDragHandle: true,
       builder: (ctx) {

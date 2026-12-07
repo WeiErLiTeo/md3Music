@@ -91,8 +91,25 @@ class ConceptWidgetProvider : AppWidgetProvider() {
             lastColors[key] ?: (defaultColors[key] ?: 0)
 
         /// 全局封面缓存：由 AudioPlaybackService 加载通知封面时写入（400px）。
-        @Volatile
-        var cachedArtwork: Bitmap? = null
+        ///
+        /// 实际存放与 URL 持久化都在 [WidgetArtworkState]（进程重启后由
+        /// [resolveArtwork] 从磁盘缓存恢复封面）。
+        var cachedArtwork: Bitmap?
+            get() = WidgetArtworkState.cachedArtwork
+            set(value) {
+                WidgetArtworkState.cachedArtwork = value
+            }
+
+        /// 当前封面来源 URL（持久化值的内存镜像）。
+        var cachedArtUrl: String?
+            get() = WidgetArtworkState.cachedUrl
+            set(value) {
+                WidgetArtworkState.cachedUrl = value
+            }
+
+        /// 取当前封面：内存优先，为空时用持久化 URL 从磁盘缓存恢复。
+        fun resolveArtwork(context: Context): Bitmap? =
+            WidgetArtworkState.resolveArtwork(context)
 
         /** 从 Flutter 侧调用：更新所有已放置的 widget 实例。 */
         fun updateAllWidgets(
@@ -284,7 +301,7 @@ class ConceptWidgetProvider : AppWidgetProvider() {
             lastFavorite = isFavorited
 
             // 取色：封面 Palette → 主题色兜底（三级链末端为 M3 基准紫）
-            val art = cachedArtwork
+            val art = resolveArtwork(context)
             val accent: Int
             val cardTop: Int
             val cardBottom: Int

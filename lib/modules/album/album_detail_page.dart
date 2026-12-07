@@ -6,6 +6,7 @@ import '../../widgets/app_empty_state.dart';
 import 'package:provider/provider.dart';
 import 'package:m3e_core/m3e_core.dart';
 
+import '../../core/glass/glass_mode.dart';
 import '../../core/theme/app_dimens.dart';
 import '../../core/utils/app_text_context_menu.dart';
 import '../../core/utils/app_toast.dart';
@@ -18,10 +19,13 @@ import '../../providers/playlist_collection_notifier.dart';
 import '../../providers/theme_provider.dart';
 import '../../services/kugou_api/kugou_api_client.dart';
 import '../../services/kugou_api/kugou_models.dart';
+import '../../widgets/glass/glass_controls.dart';
+import '../../widgets/glass/glass_sheet.dart';
 import '../../widgets/keyboard_expand_sheet.dart';
 import '../../widgets/m3e_sort_sheet.dart';
 import '../../widgets/playlist_comments_view.dart';
 import '../../widgets/playlist_cover_hero.dart';
+import '../../widgets/scroll_aware_app_bar.dart';
 import '../../widgets/song_list_item.dart';
 import '../player/secondary_mini_player.dart';
 
@@ -405,7 +409,7 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
   void _showCommentsSheet(BuildContext context) {
     const minChildSize = 0.3;
     const maxChildSize = 1.0;
-    showModalBottomSheet<void>(
+    showGlassModalSheet<void>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
@@ -419,59 +423,47 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
         maxChildSize: maxChildSize,
         builderWithController: (context, scrollController, sheetController) {
           final colorScheme = Theme.of(context).colorScheme;
-          return Container(
-            decoration: BoxDecoration(
-              color: colorScheme.surface,
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
-            ),
-            child: Column(
-              children: [
-                DraggableSheetHeader(
-                  controller: sheetController,
-                  minChildSize: minChildSize,
-                  maxChildSize: maxChildSize,
-                  child: Column(
+          return Column(
+            children: [
+              DraggableSheetHeader(
+                controller: sheetController,
+                minChildSize: minChildSize,
+                maxChildSize: maxChildSize,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.lg,
+                    vertical: AppSpacing.md,
+                  ),
+                  child: Row(
                     children: [
-                      Container(
-                        margin: const EdgeInsets.only(top: AppSpacing.md),
-                        width: 40,
-                        height: 4,
-                        decoration: BoxDecoration(
-                          color: colorScheme.onSurfaceVariant.withValues(alpha: 0.4),
-                          borderRadius: BorderRadius.circular(2),
-                        ),
+                      Icon(
+                        Icons.comment_outlined,
+                        size: 20,
+                        color: colorScheme.onSurfaceVariant,
                       ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg, vertical: AppSpacing.md),
-                        child: Row(
-                          children: [
-                            Icon(Icons.comment_outlined, size: 20, color: colorScheme.onSurfaceVariant),
-                            const Gap(AppSpacing.sm),
-                            Text(
-                              '评论',
-                              style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
-                            ),
-                            const Spacer(),
-                            IconButton(
-                              icon: const Icon(Icons.close, size: 20),
-                              onPressed: () => Navigator.pop(context),
-                            ),
-                          ],
-                        ),
+                      const Gap(AppSpacing.sm),
+                      Text(
+                        '评论',
+                        style: Theme.of(context).textTheme.titleMedium
+                            ?.copyWith(fontWeight: FontWeight.w600),
+                      ),
+                      const Spacer(),
+                      IconButton(
+                        icon: const Icon(Icons.close, size: 20),
+                        onPressed: () => Navigator.pop(context),
                       ),
                     ],
                   ),
                 ),
-                Divider(height: 1, color: colorScheme.outlineVariant.withValues(alpha: 0.3)),
-                Expanded(
-                  child: PlaylistCommentsView(
-                    specialId: widget.album.globalCollectionId ?? widget.album.id,
-                    commentType: 'album',
-                    scrollController: scrollController,
-                  ),
+              ),
+              Expanded(
+                child: PlaylistCommentsView(
+                  specialId: widget.album.globalCollectionId ?? widget.album.id,
+                  commentType: 'album',
+                  scrollController: scrollController,
                 ),
-              ],
-            ),
+              ),
+            ],
           );
         },
       ),
@@ -516,44 +508,53 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
                             280,
                           ),
                             pinned: true,
+                            // 玻璃模式换成正圆玻璃返回键；关闭时回落 Material 自动 leading。
+                            leading: glassBackLeading(context),
                             // 背景图模式：顶栏恒透明——flexibleSpace 是普通 Stack
                             // （非 FlexibleSpaceBar，折叠时不产生视差位移，壁纸层顶部
                             // 固定裁剪），任意滚动位置壁纸都与主体背景对齐、不透 UI；
                             // 非背景图：上划渐变到 surface（遮住列表不穿透）
-                            backgroundColor: useBackgroundImage
+                            // 玻璃：顶栏透明让内容从栏下透出；壁纸：恒透明；
+                            // 其余走主页同款 surface alpha 渐变（不再 lerp 发灰）。
+                            backgroundColor: (kLiquidGlassSupported &&
+                                        kLiquidGlassEnabled.value) ||
+                                    useBackgroundImage
                                 ? Colors.transparent
-                                : Color.lerp(
-                                    Colors.transparent,
-                                    colorScheme.surface,
-                                    (_scrollOffset - (DetailPaneContent.headerHeight(
-                                                    context,
-                                                    280 ,
-                                                  ) - kToolbarHeight))
-                                        .clamp(0.0, 60.0) / 60,
-                                  )!,
+                                : colorScheme.surface.withValues(
+                                    alpha: ((_scrollOffset -
+                                                (DetailPaneContent.headerHeight(
+                                                      context,
+                                                      280,
+                                                    ) -
+                                                    kToolbarHeight)) /
+                                            60.0)
+                                        .clamp(0.0, 1.0),
+                                  ),
                             surfaceTintColor: Colors.transparent,
                             scrolledUnderElevation: 0,
                             actions: [
                               if (_songs.isNotEmpty)
-                                IconButton(
+                                AppIconButton(
                                   icon: Icon(_isSearching ? Icons.close : Icons.search,
                                 ),
                                   onPressed: _toggleSearch,
                                 ),
                               if (_songs.isNotEmpty)
-                                IconButton(
+                                AppIconButton(
                                   icon: const Icon(Icons.comment_outlined),
                                   onPressed: () => _showCommentsSheet(context),
                                   tooltip: '评论',
                                 ),
                               if (_songs.isNotEmpty)
-                                IconButton(
+                                AppIconButton(
                                   icon: const Icon(Icons.my_location),
                                   onPressed: _scrollToPlayingSong,
                                   tooltip: '定位正在播放',
                                 ),
                               if (_songs.isNotEmpty)
                                 M3ESortButton<_SortBy>(
+                                  glass: kLiquidGlassSupported &&
+                                      kLiquidGlassEnabled.value,
                                   tooltip: '排序',
                                   // 图标随升/降序切换（与歌单页一致）
                                   icon: _sortAscending
@@ -770,6 +771,55 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
                               ),
                             ),
                         ),
+                          // 专辑元数据（发行时间 / 语言）
+                          // 上游 /kmr/v2/albums 一直在返回 publish_date 与 language，
+                          // 此前模型未接 language、页面也没展示任何一项（discussion #252：
+                          // 「专辑界面介绍更加详细」）。有值才渲染，无值不占位。
+                          if ((_albumDetail?.publishDate != null &&
+                                  _albumDetail!.publishDate!.isNotEmpty) ||
+                              (_albumDetail?.language != null &&
+                                  _albumDetail!.language!.isNotEmpty))
+                            SliverToBoxAdapter(
+                              child: Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                    AppSpacing.lg, AppSpacing.sm, AppSpacing.lg, AppSpacing.none),
+                                child: Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: AppSpacing.md, vertical: AppSpacing.sm),
+                                  decoration: BoxDecoration(
+                                    color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
+                                    borderRadius: AppRadius.mdAll,
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      if (_albumDetail?.publishDate != null &&
+                                          _albumDetail!.publishDate!.isNotEmpty)
+                                        _buildAlbumMetaRow(
+                                          context,
+                                          icon: Icons.event_outlined,
+                                          label: '发行时间',
+                                          value: _albumDetail!.publishDate!,
+                                        ),
+                                      if (_albumDetail?.publishDate != null &&
+                                          _albumDetail!.publishDate!.isNotEmpty &&
+                                          _albumDetail?.language != null &&
+                                          _albumDetail!.language!.isNotEmpty)
+                                        const Gap(AppSpacing.sm),
+                                      if (_albumDetail?.language != null &&
+                                          _albumDetail!.language!.isNotEmpty)
+                                        _buildAlbumMetaRow(
+                                          context,
+                                          icon: Icons.translate_outlined,
+                                          label: '语言',
+                                          value: _albumDetail!.language!,
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
                           // 专辑介绍
                           if (description != null && description.isNotEmpty)
                             SliverToBoxAdapter(
@@ -987,6 +1037,29 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
                   ],
                 ),
       ),
+    );
+  }
+
+  /// 专辑元数据一行（标签 + 值），用于发行时间 / 语言等详情展示。
+  /// 样式与「专辑介绍」卡片内的标签行保持一致（labelLarge + onSurfaceVariant）。
+  Widget _buildAlbumMetaRow(
+    BuildContext context, {
+    required IconData icon,
+    required String label,
+    required String value,
+  }) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Row(
+      children: [
+        Icon(icon, size: 16, color: colorScheme.onSurfaceVariant),
+        const Gap(AppSpacing.sm),
+        Text(
+          '$label：$value',
+          style: Theme.of(context).textTheme.labelLarge?.copyWith(
+            color: colorScheme.onSurfaceVariant,
+          ),
+        ),
+      ],
     );
   }
 

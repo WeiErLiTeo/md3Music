@@ -282,7 +282,9 @@ class DesktopShellState extends State<DesktopShell> {
     // 背景模式判定用 `useBackgroundImage`（用户开关本身）：
     // `backgroundImageProvider` 在无用户图时会回落到内置默认壁纸，
     // 所以"开关开 + 未选图"仍属壁纸模式，照样该透出默认壁纸。
-    final wallpaperOn = context.watch<ThemeProvider>().useBackgroundImage;
+    final theme = context.watch<ThemeProvider>();
+    final wallpaperOn = theme.useBackgroundImage;
+    final sidebarWidth = _sidebarWidth + theme.railWidthAdjustment;
     return Material(
       color: wallpaperOn ? Colors.transparent : cs.surface,
       // 键鼠快捷键**不在此层**：收口到 `core/widgets/desktop_input_layer.dart`
@@ -302,7 +304,7 @@ class DesktopShellState extends State<DesktopShell> {
               child: Row(
                 children: [
                   SizedBox(
-                    width: _sidebarWidth,
+                    width: sidebarWidth,
                     child: _DesktopSidebar(
                       railDestinations: widget.railDestinations,
                       selectedIndex: widget.selectedIndex,

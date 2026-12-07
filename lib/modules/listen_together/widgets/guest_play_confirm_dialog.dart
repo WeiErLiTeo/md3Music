@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../data/models/song.dart';
+import '../../../widgets/glass/glass_dialog.dart';
 
 /// 听众在房间内点播「其他歌曲」时的选择结果。
 enum GuestPlayChoice {
@@ -33,34 +34,26 @@ Future<GuestPlayChoice> showGuestPlayConfirmDialog({
 }) async {
   final songLabel = song.displayName.isEmpty ? '这首歌' : '「${song.displayName}」';
   final room = roomName.trim().isEmpty ? '一起听房间' : '「${roomName.trim()}」';
-  final choice = await showDialog<GuestPlayChoice>(
+  // 玻璃态走 prism 玻璃对话框（末位动作自动实心主色），非玻璃态逐像素
+  // 回落原 Material AlertDialog；文案、动作顺序与返回语义完全一致。
+  final choice = await showGlassAlert<GuestPlayChoice>(
     context: context,
-    builder: (dialogCtx) => AlertDialog(
-      title: const Text('一起听中'),
-      content: Text(
-        alreadyDetached
-            ? '你正在 $room 里。$songLabel 不是房间正在播放的歌：'
-                '可以在本机直接播放，也可以向房主申请点歌。'
-            : '你正在 $room 里跟随房主播放。$songLabel 不是房间正在播放的歌：'
-                '脱离后本机单独播放、不再跟随房主进度；也可以向房主申请点歌。',
-      ),
-      actions: [
-        TextButton(
-          onPressed: () =>
-              Navigator.of(dialogCtx).pop(GuestPlayChoice.dismissed),
-          child: const Text('取消'),
-        ),
-        TextButton(
-          onPressed: () => Navigator.of(dialogCtx).pop(GuestPlayChoice.orderSong),
-          child: const Text('申请点歌'),
-        ),
-        FilledButton(
-          onPressed: () =>
-              Navigator.of(dialogCtx).pop(GuestPlayChoice.detachAndPlay),
-          child: Text(alreadyDetached ? '直接播放' : '脱离房间播放'),
-        ),
-      ],
+    title: '一起听中',
+    child: Text(
+      alreadyDetached
+          ? '你正在 $room 里。$songLabel 不是房间正在播放的歌：'
+              '可以在本机直接播放，也可以向房主申请点歌。'
+          : '你正在 $room 里跟随房主播放。$songLabel 不是房间正在播放的歌：'
+              '脱离后本机单独播放、不再跟随房主进度；也可以向房主申请点歌。',
     ),
+    actions: [
+      (label: '取消', value: GuestPlayChoice.dismissed),
+      (label: '申请点歌', value: GuestPlayChoice.orderSong),
+      (
+        label: alreadyDetached ? '直接播放' : '脱离房间播放',
+        value: GuestPlayChoice.detachAndPlay,
+      ),
+    ],
   );
   return choice ?? GuestPlayChoice.dismissed;
 }

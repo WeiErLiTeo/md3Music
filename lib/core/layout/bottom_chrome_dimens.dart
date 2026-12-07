@@ -53,6 +53,13 @@ class BottomChromeDimens {
   /// 400dp：既避免"横贯全屏的长条"，也不改变内部排布。
   static const double discTrackMaxWidth = 400.0;
 
+  /// 悬浮播放器胶囊（及其宿主）距屏幕左右缘的内缩（dp）。
+  ///
+  /// 三处必须同源：宿主 `Padding(16, 0, 16, 12)`、形态交棒端点的
+  /// `resolveCapsuleBodyRect`、以及宽屏同排布局的整组留白
+  /// （`glass_wide_row.dart` 的 [kGlassRowSideInset]）。取值与迁移前逐值一致。
+  static const double capsuleSideInset = 16.0;
+
   /// 底部导航栏在「仅图标」（`labelBehavior == alwaysHide`）时的高度（dp）。
   ///
   /// Material 默认 `NavigationBar` 高 80，本仓压到 44 让底栏在仅图标时更紧凑；

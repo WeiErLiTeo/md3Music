@@ -6,12 +6,14 @@ import 'package:provider/provider.dart';
 import '../../core/build_flags.dart';
 import '../../core/theme/app_dimens.dart';
 import '../../core/utils/app_toast.dart';
+import '../../widgets/glass/glass_controls.dart';
+import '../../widgets/glass/glass_sheet.dart';
 import '../../providers/cloud_upload_provider.dart';
 
 /// 打开云盘上传队列面板（底部弹窗，DraggableScrollableSheet 可拖拽高度）。
 Future<void> showCloudUploadQueueSheet(BuildContext context) {
   context.read<CloudUploadProvider>().ensureMatchLoaded();
-  return showM3EModalBottomSheet<void>(
+  return showGlassM3EModalSheet<void>(
     context: context,
     isScrollControlled: true,
     showDragHandle: true,
@@ -120,7 +122,7 @@ Widget _buildHeader(BuildContext context, CloudUploadProvider up) {
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
         ),
-        SwitchListTile(
+        AppSwitchTile(
           contentPadding: EdgeInsets.zero,
           dense: true,
           value: up.matchEnabled,

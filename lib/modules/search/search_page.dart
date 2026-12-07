@@ -1,9 +1,14 @@
 import 'dart:async';
 
+import '../../core/build_flags.dart';
+import '../../core/glass/glass_mode.dart';
+import '../../core/glass/glass_style.dart';
+import '../../core/glass/glass_search_glyphs.dart';
 import '../../core/layout/adaptive_navigator.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:dpad/dpad.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 import '../../widgets/app_empty_state.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -23,9 +28,13 @@ import '../../providers/theme_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../services/kugou_api/cloud_song_mapper.dart';
 import '../../services/kugou_api/kugou_api_client.dart';
-import '../../services/kugou_api/kugou_models.dart';
+import '../../widgets/glass/glass_controls.dart';
+import '../../widgets/glass/glass_dialog.dart';
+import '../../widgets/glass/glass_dock_crop.dart';
+import '../../widgets/glass/glass_top_mask.dart';
 import '../../widgets/pinchable_grid_view.dart';
 import '../../widgets/playlist_cover_hero.dart';
+import '../../widgets/scroll_aware_app_bar.dart';
 import '../../widgets/song_list_item.dart';
 import '../album/album_detail_page.dart';
 import '../artist/artist_detail_page.dart';
@@ -117,25 +126,27 @@ class _SearchPageState extends State<SearchPage>
   }
 
   void _onTabChanged() {
-    if (_tabController.indexIsChanging) return;
     // 类型与 TabBar 标签同源于 [kSearchTabs](顺序必须一致)。
     final newType = kSearchTabs[_tabController.index].$1;
-    if (newType != _currentSearchType && _query.isNotEmpty) {
-      _currentSearchType = newType;
-      // 云盘分支随「云盘」页签一并下线(2026-10-10):云盘是本地过滤,
-      // 未加载过才触发懒加载。恢复页签时连同 TabBar/TabBarView 一起解开。
-      // if (newType == 'cloud') {
-      //   if (!_cloudLoaded && !_cloudLoading) {
-      //     _loadCloudSongsForSearch();
-      //   }
-      //   return;
-      // }
-      final kugouProvider = context.read<KugouProvider>();
-      if (kugouProvider.hasSearchResultForType(_query, newType)) {
-        kugouProvider.restoreSearchResultFromCache(_query, newType);
-      } else {
-        _performSearchByType(_query, newType);
-      }
+    if (newType == _currentSearchType || _query.isEmpty) return;
+    // TabController 在动画**开始**就通知(此时 index 已是目标页签),动画结束
+    // 再通知一次。从开始通知就执行类型切换:目标页签在滑动期间就会构建,
+    // 若等动画结束才恢复/搜索,它会先拿全局 searchResults(仍是旧类型数据)
+    // 判空,闪一下「未找到相关结果」。结束通知时类型已相同,天然幂等跳过。
+    _currentSearchType = newType;
+    // 云盘分支随「云盘」页签一并下线(2026-10-10):云盘是本地过滤,
+    // 未加载过才触发懒加载。恢复页签时连同 TabBar/TabBarView 一起解开。
+    // if (newType == 'cloud') {
+    //   if (!_cloudLoaded && !_cloudLoading) {
+    //     _loadCloudSongsForSearch();
+    //   }
+    //   return;
+    // }
+    final kugouProvider = context.read<KugouProvider>();
+    if (kugouProvider.hasSearchResultForType(_query, newType)) {
+      kugouProvider.restoreSearchResultFromCache(_query, newType);
+    } else {
+      _performSearchByType(_query, newType);
     }
   }
 
@@ -167,37 +178,15 @@ class _SearchPageState extends State<SearchPage>
   }
 
   /// 清空入口:先弹窗二次确认,确认后才执行清空。
+  /// 玻璃开启时确认弹窗走 prism 液态玻璃（见 [showGlassConfirmDialog]）。
   Future<void> _confirmClearSearchHistory() async {
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showGlassConfirmDialog(
       context: context,
-      builder: (dialogContext) {
-        final colorScheme = Theme.of(dialogContext).colorScheme;
-        return AlertDialog(
-          backgroundColor: colorScheme.surface,
-          surfaceTintColor: colorScheme.surfaceTint,
-          title: Text(
-            '清空搜索历史',
-            style: TextStyle(color: colorScheme.onSurface),
-          ),
-          content: Text(
-            '将删除全部 ${_searchHistory.length} 条搜索记录，此操作不可恢复。',
-            style: TextStyle(color: colorScheme.onSurfaceVariant),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext, false),
-              child: Text(
-                '取消',
-                style: TextStyle(color: colorScheme.onSurfaceVariant),
-              ),
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext, true),
-              child: Text('清空', style: TextStyle(color: colorScheme.error)),
-            ),
-          ],
-        );
-      },
+      title: '清空搜索历史',
+      content: '将删除全部 ${_searchHistory.length} 条搜索记录，此操作不可恢复。',
+      confirmText: '清空',
+      destructive: true,
+      filled: false,
     );
     if (confirmed == true) {
       await _clearSearchHistory(confirmed: true);
@@ -260,8 +249,20 @@ class _SearchPageState extends State<SearchPage>
     await kugouProvider.search(query, type: type);
   }
 
+  /// 页面整树。液态玻璃开关在设置页翻转：搜索框外壳与结果类型切换行随开关
+  /// 即时换型，故整棵子树经 [ListenableBuilder] 订阅 [kLiquidGlassEnabled] 重建。
   @override
   Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        kLiquidGlassEnabled,
+        kGlassStyleOverrides,
+      ]),
+      builder: (context, _) => _buildScaffold(context),
+    );
+  }
+
+  Widget _buildScaffold(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final themeProvider = context.watch<ThemeProvider>();
     final useBackgroundImage = themeProvider.useBackgroundImage;
@@ -276,15 +277,34 @@ class _SearchPageState extends State<SearchPage>
     final bool typeSwitchLoading = kugouProvider.isLoading &&
         inResultState &&
         !kugouProvider.hasSearchResultForType(_query, _currentSearchType);
+    // 液态玻璃开启时：搜索框外套玻璃胶囊、类型切换行换成底部 Dock 同款样式。
+    final bool glass = kLiquidGlassSupported && kLiquidGlassEnabled.value;
     return Scaffold(
       body: SecondaryMiniPlayerHost(
         child: NestedScrollView(
           headerSliverBuilder: (context, innerBoxIsScrolled) {
+            // TabBar 恒构造（非玻璃分支直接用、玻璃分支供 extent 读数）。
+            // 页签单停点包装保持原语义（tv: search-tab-$label）。
+            final tabBar = TabBar(
+              controller: _tabController,
+              dividerColor: Colors.transparent,
+              tabs: [
+                for (final (i, (_, label)) in kSearchTabs.indexed)
+                  TvCardFocus(
+                    onSelect: () => _tabController.animateTo(i),
+                    debugLabel: 'search-tab-$label',
+                    child: Tab(text: label),
+                  ),
+              ],
+            );
             return [
               SliverAppBar(
                 pinned: true,
                 // 壁纸由页面底层统一绘制,顶栏不再重复裁剪一份图片。
-                backgroundColor: useBackgroundImage
+                // 玻璃模式同样置透明:顶栏让位给玻璃搜索框,才能让整帧背景
+                // 捕获把滚动内容折射进输入框胶囊(与底部 Dock 同款透过效果)。
+                backgroundColor:
+                    useBackgroundImage || glass
                     ? Colors.transparent
                     : colorScheme.surface,
                 surfaceTintColor: Colors.transparent,
@@ -292,69 +312,73 @@ class _SearchPageState extends State<SearchPage>
                 // 渐变顶栏（album/playlist/artist 详情）都关了它，只有这里
                 // 滚动时会莫名起一道阴影，翻页对比时最刺眼。
                 scrolledUnderElevation: 0,
-                // M3 SearchBar:高 48、全圆角、surfaceContainerHighest 填充。
-                title: SearchBar(
-                  controller: _searchController,
-                  focusNode: _searchFocusNode,
-                  constraints: const BoxConstraints(
-                    minHeight: 48,
-                    maxHeight: 48,
-                  ),
-                  elevation: const WidgetStatePropertyAll(0),
-                  backgroundColor: WidgetStatePropertyAll(
-                    colorScheme.surfaceContainerHighest,
-                  ),
-                  shape: const WidgetStatePropertyAll(StadiumBorder()),
-                  hintText: '搜索歌曲、歌手、专辑',
-                  hintStyle: WidgetStatePropertyAll(
-                    Theme.of(context).textTheme.bodyLarge?.copyWith(
-                      color: colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                  leading: Icon(
-                    Icons.search,
-                    size: 20,
-                    color: colorScheme.onSurfaceVariant,
-                  ),
-                  trailing: [
-                    if (_searchController.text.isNotEmpty)
-                      IconButton(
-                        icon: Icon(
-                          Icons.clear,
-                          size: 18,
-                          color: colorScheme.onSurfaceVariant,
-                        ),
-                        onPressed: _clearSearchInput,
-                      ),
-                  ],
-                  contextMenuBuilder: buildAppTextContextMenu,
-                  textInputAction: TextInputAction.search,
-                  onChanged: _onSearchInputChanged,
-                  onSubmitted: _performSearch,
-                ),
+                // 液态玻璃：顶栏透明 + 顶部 alpha 渐变遮罩，让下方滚动内容
+                // 从状态栏/工具栏底下透出；关闭玻璃时不挂遮罩，逐像素不变。
+                flexibleSpace: glass ? const GlassTopMask() : null,
+                // 玻璃模式换成正圆玻璃返回键（本页以路由形态存在时有返回键）；
+                // 关闭时回落 Material 自动 leading，与现状逐像素一致。
+                leading: glassBackLeading(context),
+                title: _buildSearchField(context, colorScheme),
               ),
               if (inResultState)
                 SliverPersistentHeader(
                   pinned: true,
                   delegate: _TabBarDelegate(
-                    // tv: 每个 Tab 一个单停点(OK = 切到该页),非 TV 构建
-                    // TvCardFocus 原样透传。这里不包 TvScrollRegion:
-                    // _TabBarDelegate 的字段类型是 TabBar,且 minExtent 要读
-                    // 它的 preferredSize;5 个页签在 TV 宽度下不滚动,
-                    // 左右换页签由同 scope 内的几何候选即可胜任。
-                    tabBar: TabBar(
-                      controller: _tabController,
-                      dividerColor: Colors.transparent,
-                      tabs: [
-                        for (final (i, (_, label)) in kSearchTabs.indexed)
-                          TvCardFocus(
-                            onSelect: () => _tabController.animateTo(i),
-                            debugLabel: 'search-tab-$label',
-                            child: Tab(text: label),
-                          ),
-                      ],
-                    ),
+                    // 玻璃（手机版）直接用 prism NavigationDock 本体：按压缩镜
+                    // 归位、拖动跟手、松手吸附、悬浮高亮与透镜浮起全部由库提供，
+                    // 与底部导航 Dock 完全同款实现。LayoutBuilder 钳宽：Dock
+                    // 根 SizedBox 声明全宽，头槽位只有视口宽。
+                    // tv: 玻璃与 TV 并存时回落 TabBar——Dock 无遥控焦点语义，
+                    // 保持既有页签单停点（search-tab-$label）。
+                    child: (glass && !kTvBuild)
+                        ? LayoutBuilder(
+                            builder: (context, c) {
+                              final w =
+                                  c.maxWidth.isFinite ? c.maxWidth : null;
+                              // Dock 自带宽含「系统手势条净空 + 8dp 投影空间」，
+                              // 当页头时那片净空是切换行与内容之间的死白（空隙来源）。
+                              // 直接压 extent 会让库内 Flex 溢出：改为 OverflowBox 保
+                              // 持自然布局、只露出「行高 + 投影位」——既不改库也不报
+                              // 布局错，内容从此紧贴切换行底缘。
+                              // 按压/拖动时胶囊会放大并被投影撑出槽位，故可见窗由
+                              // [GlassDockCrop] 向下多放一段，避免下沿被平切。
+                              final natural =
+                                  prism.NavigationDock.insetOf(context) + 8;
+                              final shown =
+                                  prism.NavigationDock.heightOf(context) + 8;
+                              final double cropWidth = w ??
+                                  MediaQuery.sizeOf(context).width;
+                              return GlassDockCrop(
+                                slotHeight: shown,
+                                naturalHeight: natural,
+                                width: cropWidth,
+                                child: SizedBox(
+                                  width: cropWidth,
+                                  child: prismThemed(
+                                    context,
+                                    prism.NavigationDock(
+                                      destinations: [
+                                        for (final (_, label) in kSearchTabs)
+                                          prism.NavigationDockDestination(
+                                            glyph: searchTabGlyph(label),
+                                            label: label,
+                                          ),
+                                      ],
+                                      selectedIndex: _tabController.index,
+                                      onSelected: (index) =>
+                                          _tabController.animateTo(index),
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                          )
+                        : tabBar,
+                    extent: glass
+                        ? prism.NavigationDock.heightOf(context) + 8
+                        : tabBar.preferredSize.height,
                     useBackgroundImage: useBackgroundImage,
+                    glass: glass,
                   ),
                 ),
             ];
@@ -379,13 +403,85 @@ class _SearchPageState extends State<SearchPage>
     );
   }
 
+  /// 搜索框：玻璃模式下外套液态玻璃胶囊（输入行为、防抖、历史、
+  /// 中文输入菜单、清除键全部沿用原 M3 SearchBar 真身），关闭时逐像素沿用现状。
+  Widget _buildSearchField(BuildContext context, ColorScheme colorScheme) {
+    final bar = SearchBar(
+      controller: _searchController,
+      focusNode: _searchFocusNode,
+      // M3 SearchBar:高 48、全圆角、surfaceContainerHighest 填充。
+      constraints: const BoxConstraints(
+        minHeight: 48,
+        maxHeight: 48,
+      ),
+      elevation: const WidgetStatePropertyAll(0),
+      backgroundColor: WidgetStatePropertyAll(
+        // 玻璃模式下填充改透明：让外层 LiquidGlass 成为可视层；
+        // 输入框行高与圆角形状不变，键盘菜单等接线照走原 SearchBar。
+        kLiquidGlassSupported && kLiquidGlassEnabled.value
+            ? Colors.transparent
+            : colorScheme.surfaceContainerHighest,
+      ),
+      shape: const WidgetStatePropertyAll(StadiumBorder()),
+      hintText: '搜索歌曲、歌手、专辑',
+      hintStyle: WidgetStatePropertyAll(
+        Theme.of(context).textTheme.bodyLarge?.copyWith(
+          color: colorScheme.onSurfaceVariant,
+        ),
+      ),
+      leading: Icon(
+        Icons.search,
+        size: 20,
+        color: colorScheme.onSurfaceVariant,
+      ),
+      trailing: [
+        if (_searchController.text.isNotEmpty)
+          // 清除键刻意**不走玻璃**：它待在玻璃输入胶囊内部，再叠一枚玻璃圆
+          // 会在同一面板里二次折射、很抢戏；用普通小尺寸图标键（与关闭玻璃
+          // 态的 X 同款），只负责功能、不抢视觉。
+          IconButton(
+            icon: Icon(
+              Icons.clear,
+              size: 18,
+              color: colorScheme.onSurfaceVariant,
+            ),
+            constraints: const BoxConstraints.tightFor(
+              width: 32,
+              height: 32,
+            ),
+            padding: EdgeInsets.zero,
+            splashRadius: 16,
+            onPressed: _clearSearchInput,
+          ),
+      ],
+      contextMenuBuilder: buildAppTextContextMenu,
+      textInputAction: TextInputAction.search,
+      onChanged: _onSearchInputChanged,
+      onSubmitted: _performSearch,
+    );
+    if (!(kLiquidGlassSupported && kLiquidGlassEnabled.value)) return bar;
+    return prismThemed(
+      context,
+      prism.LiquidGlass(
+        style: glassPillStyleOf(context),
+        child: Padding(
+          // 胶囊比输入框大一圈：上下的留白给按压形变留空间。
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          child: bar,
+        ),
+      ),
+    );
+  }
+
   Widget _buildEmptyState() {
     // 未输入关键词:热搜榜单卡 + 搜索历史 + 音乐探索(从发现页迁移的内容模块)。
     // 热搜数据在进页时后台拉一次,失败只在卡内呈现(见 HotSearchBoardCard)。
     return TvScrollRegion(
       memoryKey: 'tv/search-empty',
       child: ListView(
-        padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+        padding: EdgeInsets.only(
+          bottom: glassBottomContentInset(context, min: AppSpacing.sm),
+        ),
         children: [
           ..._buildHistoryAndHotSearch(),
           // 热门搜索与下方「音乐探索」之间加大间距,形成明显分段(见改版计划补充三)。
@@ -572,25 +668,23 @@ class _SearchPageState extends State<SearchPage>
   Widget _buildSongResults() {
     final kugouProvider = context.watch<KugouProvider>();
 
-    if (kugouProvider.isLoading &&
-        (kugouProvider.searchResults?.songs.isEmpty ?? true)) {
+    // 本 tab 只认自己类型的数据:全局 searchResults 可能是页签滑动中的
+    // 其它类型数据,直接判空会在切换时闪「未找到相关结果」。本类型还没
+    // 搜过(首搜/切换中)→ 整屏 loading,绝不落空态兜底。
+    final searchResults = kugouProvider.getCachedSearchResult(_query, 'song');
+
+    if (searchResults == null) {
       return const Center(child: M3ELoadingIndicator());
     }
 
-    if (kugouProvider.error != null &&
-        (kugouProvider.searchResults?.songs.isEmpty ?? true)) {
+    if (kugouProvider.error != null && searchResults.songs.isEmpty) {
       return _buildErrorState(kugouProvider.error!, () {
         kugouProvider.clearError();
         _performSearchByType(_query, 'song');
       });
     }
 
-    final searchResults = kugouProvider.searchResults;
-    List<Song> results = [];
-
-    if (searchResults != null && searchResults.songs.isNotEmpty) {
-      results = searchResults.songs.map((e) => e.toSong()).toList();
-    }
+    final results = searchResults.songs.map((e) => e.toSong()).toList();
 
     if (results.isEmpty) {
       return _buildNoResult();
@@ -610,9 +704,12 @@ class _SearchPageState extends State<SearchPage>
             child: ListView.builder(
               // SongListItem 自带 10dp 内衬，这里补 6 凑成页面 16dp；
               // 原来给 16 会变成 26（双重缩进），比其它页深一截。
-              padding: const EdgeInsets.symmetric(
-                horizontal: 6,
-                vertical: AppSpacing.sm,
+              // 玻璃模式 Dock 抬升后会压住最后几项，按 Dock 净空补齐底部。
+              padding: EdgeInsets.only(
+                left: 6,
+                right: 6,
+                top: AppSpacing.sm,
+                bottom: glassBottomContentInset(context, min: AppSpacing.sm),
               ),
               itemCount: results.length,
               itemBuilder: (context, index) {
@@ -636,8 +733,7 @@ class _SearchPageState extends State<SearchPage>
               child: M3ELoadingIndicator(constraints: BoxConstraints.tightFor(width: 24, height: 24)),
             ),
           // loadMore 失败(已有数据时的 error):底部给出可重试入口。
-          if (kugouProvider.error != null) _buildLoadMoreRetry('song'),
-        ],
+          if (kugouProvider.error != null) _buildLoadMoreRetry('song'),        ],
       ),
     );
   }
@@ -657,7 +753,7 @@ class _SearchPageState extends State<SearchPage>
       child: TvCardFocus(
         onSelect: retry,
         debugLabel: 'search-loadmore-retry',
-        child: TextButton(
+        child: AppTextButton(
           onPressed: retry,
           child: Text(
             '加载失败，点击重试',
@@ -674,20 +770,21 @@ class _SearchPageState extends State<SearchPage>
   Widget _buildLyricResults() {
     final kugouProvider = context.watch<KugouProvider>();
 
-    if (kugouProvider.isLoading &&
-        (kugouProvider.searchResults?.songs.isEmpty ?? true)) {
+    // 同 [_buildSongResults]:只认本类型数据,未搜过给 loading,不落空态兜底。
+    final searchResults = kugouProvider.getCachedSearchResult(_query, 'lyric');
+
+    if (searchResults == null) {
       return const Center(child: M3ELoadingIndicator());
     }
 
-    if (kugouProvider.error != null &&
-        (kugouProvider.searchResults?.songs.isEmpty ?? true)) {
+    if (kugouProvider.error != null && searchResults.songs.isEmpty) {
       return _buildErrorState(kugouProvider.error!, () {
         kugouProvider.clearError();
         _performSearchByType(_query, 'lyric');
       });
     }
 
-    final results = kugouProvider.searchResults?.songs ?? const <KugouSongDetail>[];
+    final results = searchResults.songs;
 
     if (results.isEmpty) {
       return _buildNoResult();
@@ -707,9 +804,12 @@ class _SearchPageState extends State<SearchPage>
             child: ListView.builder(
               // SongListItem 自带 10dp 内衬，这里补 6 凑成页面 16dp；
               // 原来给 16 会变成 26（双重缩进），比其它页深一截。
-              padding: const EdgeInsets.symmetric(
-                horizontal: 6,
-                vertical: AppSpacing.sm,
+              // 玻璃模式 Dock 抬升后会压住最后几项，按 Dock 净空补齐底部。
+              padding: EdgeInsets.only(
+                left: 6,
+                right: 6,
+                top: AppSpacing.sm,
+                bottom: glassBottomContentInset(context, min: AppSpacing.sm),
               ),
               itemCount: results.length,
               itemBuilder: (context, index) {
@@ -780,25 +880,21 @@ class _SearchPageState extends State<SearchPage>
   Widget _buildAlbumResults() {
     final kugouProvider = context.watch<KugouProvider>();
 
-    if (kugouProvider.isLoading &&
-        (kugouProvider.searchResults?.albums.isEmpty ?? true)) {
+    // 同 [_buildSongResults]:只认本类型数据,未搜过给 loading,不落空态兜底。
+    final searchResults = kugouProvider.getCachedSearchResult(_query, 'album');
+
+    if (searchResults == null) {
       return const Center(child: M3ELoadingIndicator());
     }
 
-    if (kugouProvider.error != null &&
-        (kugouProvider.searchResults?.albums.isEmpty ?? true)) {
+    if (kugouProvider.error != null && searchResults.albums.isEmpty) {
       return _buildErrorState(kugouProvider.error!, () {
         kugouProvider.clearError();
         _performSearchByType(_query, 'album');
       });
     }
 
-    final searchResults = kugouProvider.searchResults;
-    List<Album> results = [];
-
-    if (searchResults != null && searchResults.albums.isNotEmpty) {
-      results = searchResults.albums.map((e) => e.toAlbum()).toList();
-    }
+    final results = searchResults.albums.map((e) => e.toAlbum()).toList();
 
     if (results.isEmpty) {
       return _buildNoResult();
@@ -829,9 +925,12 @@ class _SearchPageState extends State<SearchPage>
             // 用 PinchableGridView 替代固定 2 列的 GridView,
             // Pad 模式下可双指捏合动态调整列数,非 Pad 模式按局部可用宽度自动调整列数
             child: PinchableGridView(
-              padding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.lg,
-                vertical: AppSpacing.sm,
+              padding: EdgeInsets.only(
+                left: AppSpacing.lg,
+                right: AppSpacing.lg,
+                top: AppSpacing.sm,
+                // 玻璃模式 Dock 抬升，底部按净空补齐，避免最后一行被压住。
+                bottom: glassBottomContentInset(context, min: AppSpacing.sm),
               ),
               childAspectRatio: 0.8,
               spacing: AppSpacing.md,
@@ -872,25 +971,21 @@ class _SearchPageState extends State<SearchPage>
   Widget _buildArtistResults() {
     final kugouProvider = context.watch<KugouProvider>();
 
-    if (kugouProvider.isLoading &&
-        (kugouProvider.searchResults?.artists.isEmpty ?? true)) {
+    // 同 [_buildSongResults]:只认本类型数据,未搜过给 loading,不落空态兜底。
+    final searchResults = kugouProvider.getCachedSearchResult(_query, 'artist');
+
+    if (searchResults == null) {
       return const Center(child: M3ELoadingIndicator());
     }
 
-    if (kugouProvider.error != null &&
-        (kugouProvider.searchResults?.artists.isEmpty ?? true)) {
+    if (kugouProvider.error != null && searchResults.artists.isEmpty) {
       return _buildErrorState(kugouProvider.error!, () {
         kugouProvider.clearError();
         _performSearchByType(_query, 'artist');
       });
     }
 
-    final searchResults = kugouProvider.searchResults;
-    List<KugouArtistBrief> results = [];
-
-    if (searchResults != null && searchResults.artists.isNotEmpty) {
-      results = searchResults.artists;
-    }
+    final results = searchResults.artists;
 
     if (results.isEmpty) {
       return _buildNoResult();
@@ -910,9 +1005,12 @@ class _SearchPageState extends State<SearchPage>
           Expanded(
             // 歌手是卡片型结果:手机竖屏(<600)单列,变宽后铺成多列横向卡片(计划 ⑥)。
             child: AdaptiveContentGrid(
-              padding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.lg,
-                vertical: AppSpacing.sm,
+              padding: EdgeInsets.only(
+                left: AppSpacing.lg,
+                right: AppSpacing.lg,
+                top: AppSpacing.sm,
+                // 玻璃模式 Dock 抬升，底部按净空补齐。
+                bottom: glassBottomContentInset(context, min: AppSpacing.sm),
               ),
               targetExtent: 380,
               childAspectRatio: 3.5,
@@ -960,25 +1058,21 @@ class _SearchPageState extends State<SearchPage>
   Widget _buildPlaylistResults() {
     final kugouProvider = context.watch<KugouProvider>();
 
-    if (kugouProvider.isLoading &&
-        (kugouProvider.searchResults?.playlists.isEmpty ?? true)) {
+    // 同 [_buildSongResults]:只认本类型数据,未搜过给 loading,不落空态兜底。
+    final searchResults = kugouProvider.getCachedSearchResult(_query, 'special');
+
+    if (searchResults == null) {
       return const Center(child: M3ELoadingIndicator());
     }
 
-    if (kugouProvider.error != null &&
-        (kugouProvider.searchResults?.playlists.isEmpty ?? true)) {
+    if (kugouProvider.error != null && searchResults.playlists.isEmpty) {
       return _buildErrorState(kugouProvider.error!, () {
         kugouProvider.clearError();
         _performSearchByType(_query, 'special');
       });
     }
 
-    final searchResults = kugouProvider.searchResults;
-    List<KugouPlaylistBrief> results = [];
-
-    if (searchResults != null && searchResults.playlists.isNotEmpty) {
-      results = searchResults.playlists;
-    }
+    final results = searchResults.playlists;
 
     if (results.isEmpty) {
       return _buildNoResult();
@@ -1010,9 +1104,12 @@ class _SearchPageState extends State<SearchPage>
             // 用 PinchableGridView 替代固定 2 列的 GridView，
             // Pad 模式下可双指捏合动态调整列数，非 Pad 模式按局部可用宽度自动调整列数
             child: PinchableGridView(
-              padding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.lg,
-                vertical: AppSpacing.sm,
+              padding: EdgeInsets.only(
+                left: AppSpacing.lg,
+                right: AppSpacing.lg,
+                top: AppSpacing.sm,
+                // 玻璃模式 Dock 抬升，底部按净空补齐，避免最后一行被压住。
+                bottom: glassBottomContentInset(context, min: AppSpacing.sm),
               ),
               childAspectRatio: 0.8,
               spacing: AppSpacing.md,
@@ -1422,25 +1519,37 @@ class _SearchAlbumCard extends StatelessWidget {
 }
 
 class _TabBarDelegate extends SliverPersistentHeaderDelegate {
-  final TabBar tabBar;
+  /// 非玻璃 = 原 TabBar；玻璃 = [_GlassTabStrip]。
+  final Widget child;
+
+  final double extent;
+
   /// 启用壁纸时让页面底层背景直接透出。
   final bool useBackgroundImage;
 
+  /// 玻璃模式下整头透明：让结果列表滚动内容直接透进切换行
+  /// （与底部 Dock 同款透过效果；旧版此处垫的不透明 surface 是遮挡来源）。
+  final bool glass;
+
   _TabBarDelegate({
-    required this.tabBar,
+    required this.child,
+    required this.extent,
     required this.useBackgroundImage,
+    required this.glass,
   });
 
   @override
-  double get minExtent => tabBar.preferredSize.height;
+  double get minExtent => extent;
 
   @override
-  double get maxExtent => tabBar.preferredSize.height;
+  double get maxExtent => extent;
 
   @override
   bool shouldRebuild(covariant _TabBarDelegate oldDelegate) {
-    return tabBar != oldDelegate.tabBar ||
-        useBackgroundImage != oldDelegate.useBackgroundImage;
+    return child != oldDelegate.child ||
+        extent != oldDelegate.extent ||
+        useBackgroundImage != oldDelegate.useBackgroundImage ||
+        glass != oldDelegate.glass;
   }
 
   @override
@@ -1449,10 +1558,12 @@ class _TabBarDelegate extends SliverPersistentHeaderDelegate {
     double shrinkOffset,
     bool overlapsContent,
   ) {
+    // 玻璃：不垫任何底色，内容逐帧透出（与壁纸分支同处理）。
+    if (glass) return child;
     final colorScheme = Theme.of(context).colorScheme;
     if (!useBackgroundImage) {
-      return Container(color: colorScheme.surface, child: tabBar);
+      return Container(color: colorScheme.surface, child: child);
     }
-    return tabBar;
+    return child;
   }
 }

@@ -10,6 +10,8 @@ import '../../core/theme/app_dimens.dart';
 import '../../core/utils/app_text_context_menu.dart';
 import '../../core/utils/app_toast.dart';
 import '../../services/kugou_api/kugou_api_client.dart';
+import '../../widgets/glass/glass_controls.dart';
+import '../../widgets/glass/glass_sheet.dart';
 
 /// 社区音效条目（/get/model → ocean/v6/sound/list 的 data[] 元素）。
 ///
@@ -586,7 +588,7 @@ class _SoundsPageState extends State<SoundsPage> {
       appBar: AppBar(
         title: _searchMode ? _buildSearchField(cs) : const Text('音效'),
         actions: [
-          IconButton(
+          AppIconButton(
             icon: Icon(_searchMode ? Icons.close : Icons.search),
             tooltip: _searchMode ? '退出搜索' : '搜索音效',
             onPressed: () {
@@ -905,7 +907,7 @@ class _SoundsPageState extends State<SoundsPage> {
 
   void _showDetail(KugouSoundItem item) {
     final cs = Theme.of(context).colorScheme;
-    showM3EModalBottomSheet(
+    showGlassM3EModalSheet(
       context: context,
       showDragHandle: true,
       builder: (ctx) => Padding(

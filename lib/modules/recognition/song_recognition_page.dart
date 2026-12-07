@@ -12,6 +12,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:record/record.dart';
 
 import '../../core/build_flags.dart';
+import '../../core/glass/glass_mode.dart';
 import '../../core/platform_capabilities.dart';
 import '../../core/services/windows_audio_input_device_service.dart';
 import '../../core/services/windows_system_audio_capture_service.dart';
@@ -21,6 +22,7 @@ import '../../services/kugou_api/kugou_api_client.dart';
 import '../player/secondary_mini_player.dart';
 import 'floating_recognition_service.dart';
 import 'recognition_utils.dart';
+import '../../widgets/scroll_aware_app_bar.dart';
 
 class SongRecognitionPage extends StatefulWidget {
   const SongRecognitionPage({super.key});
@@ -546,21 +548,33 @@ class _SongRecognitionPageState extends State<SongRecognitionPage>
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
 
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('听歌识曲'),
-      ),
-      // 悬浮播放器宿主统一承载：二级形态渲染悬浮条，一级 Tab 形态自动退化
-      // 交由主脚手架底部常驻 MiniPlayer（复用 isSecondaryRoutePage 路由栈判据）
-      body: SecondaryMiniPlayerHost(
-        child: _buildRecognitionBody(colorScheme, textTheme),
-      ),
+    // 液态玻璃：顶栏浮在内容之上 + alpha 渐变遮罩；开关翻转时重建同帧换型。
+    return ListenableBuilder(
+      listenable: kLiquidGlassEnabled,
+      builder: (context, _) {
+        final glass = glassAppBarFloats();
+        return Scaffold(
+          extendBodyBehindAppBar: glass,
+          // 与听书页同款 ScrollAwareAppBar（遮罩无断层，返回键自动玻璃化）。
+          appBar: ScrollAwareAppBar(
+            title: '听歌识曲',
+            opaque: true,
+          ),
+          // 悬浮播放器宿主统一承载：二级形态渲染悬浮条，一级 Tab 形态自动退化
+          // 交由主脚手架底部常驻 MiniPlayer（复用 isSecondaryRoutePage 路由栈判据）
+          body: SecondaryMiniPlayerHost(
+            child: _buildRecognitionBody(colorScheme, textTheme),
+          ),
+        );
+      },
     );
   }
 
   Widget _buildRecognitionBody(ColorScheme colorScheme, TextTheme textTheme) {
     return Column(
         children: [
+          // 与听书页同口径：内容紧贴栏底，遮罩平滑渐隐无断层。
+          SizedBox(height: glassTopContentInsetWithMask(context)),
           // 悬浮窗识曲依赖 Android 悬浮窗权限 + MediaProjection，桌面端不出现
           if (supportsFloatingSongRecognition)
             _buildFloatingEntry(colorScheme, textTheme),

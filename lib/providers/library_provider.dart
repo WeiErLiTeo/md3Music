@@ -76,6 +76,27 @@ class LibraryProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 外部编辑器（Lyrico 等）改过本地文件后，原地刷新这几首的标签与歌词。
+  ///
+  /// 歌曲的 title/artist/album/localLyrics 是扫描那一刻的快照，同时持久化在
+  /// shared_preferences 里；只重读文件不会改变访问器看到的值，表现为
+  /// 「改了没生效」。这里重解析受影响文件并同步两处缓存：
+  /// - 持久化缓存（[LocalMusicRepository.refreshTagsForPaths]）；
+  /// - 内存索引 [_indexedSongs]（`_rebuildCategories` 的数据源）。
+  ///
+  /// 只处理传入路径，不触发全库重扫。返回实际更新的首数。
+  Future<int> refreshLocalTags(Iterable<String> paths) async {
+    final updated = await _repository.refreshTagsForPaths(paths);
+    if (updated == 0) return 0;
+    // 重新读取持久化缓存，保持内存索引与磁盘一致。
+    final refreshed = await _repository.getSavedSongs();
+    if (refreshed.isEmpty) return 0;
+    _indexedSongs = refreshed;
+    _rebuildCategories();
+    notifyListeners();
+    return updated;
+  }
+
   Future<void> setFilterShortAudio(bool enabled) async {
     await _repository.setFilterShortAudio(enabled);
     _filterShortAudio = enabled;

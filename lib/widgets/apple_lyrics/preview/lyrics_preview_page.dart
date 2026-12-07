@@ -19,6 +19,8 @@ import 'package:md3music/widgets/apple_lyrics/models/lyric_line.dart';
 import 'package:md3music/widgets/apple_lyrics/parsers/lyric_parser_chain.dart';
 import 'package:md3music/widgets/apple_lyrics/layout/lyric_preferences.dart';
 import 'package:md3music/widgets/apple_lyrics/utils/lyric_credit_filter.dart';
+import 'package:md3music/widgets/glass/glass_controls.dart';
+import 'package:md3music/widgets/glass/glass_sheet.dart';
 
 class LyricsPreviewPage extends StatefulWidget {
   const LyricsPreviewPage({super.key});
@@ -119,11 +121,11 @@ class _LyricsPreviewPageState extends State<LyricsPreviewPage>
         title: const Text('歌词预览'),
         actions: [
           // 歌词显示设置（字号/行间距）
-          IconButton(
+          AppIconButton(
             icon: const Icon(Icons.lyrics),
             tooltip: '歌词显示设置',
             onPressed: () {
-              showM3EModalBottomSheet(
+              showGlassM3EModalSheet(
                 context: context,
                 isScrollControlled: true,
                 builder: (context) => SafeArea(
@@ -133,14 +135,19 @@ class _LyricsPreviewPageState extends State<LyricsPreviewPage>
             },
           ),
           // 示例数据按钮：一键加载 KRC / LRC 示例并立即渲染
-          PopupMenuButton<String>(
+          // 用 m3e_core 的 M3EPopupMenuButton：itemBuilder/onSelected 语义与
+          // PopupMenuButton 一致，额外获得弹簧入场与 M3E 菜单行观感。
+          // triggerStyle 取 text：原 PopupMenuButton 未传 icon 时是裸 more_vert
+          // 图标触发器、无容器背景；默认 tonal 会平白加一层色块。
+          M3EPopupMenuButton<String>(
+            triggerStyle: M3EButtonStyle.text,
             onSelected: (value) {
               _textController.text = value == 'krc' ? _krcSample : _lrcSample;
               _parseAndRender();
             },
             itemBuilder: (_) => const [
-              PopupMenuItem(value: 'krc', child: Text('加载 KRC 示例')),
-              PopupMenuItem(value: 'lrc', child: Text('加载 LRC 示例')),
+              M3EPopupMenuItem(value: 'krc', child: Text('加载 KRC 示例')),
+              M3EPopupMenuItem(value: 'lrc', child: Text('加载 LRC 示例')),
             ],
           ),
         ],

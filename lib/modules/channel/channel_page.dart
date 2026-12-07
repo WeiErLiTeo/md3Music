@@ -9,6 +9,7 @@ import '../../core/remote/tv_card_focus.dart';
 import '../../core/remote/tv_scroll_region.dart';
 import '../../services/kugou_api/kugou_api_client.dart';
 import '../../services/kugou_api/kugou_models.dart';
+import '../../widgets/glass/glass_dialog.dart';
 import '../../widgets/pinchable_grid_view.dart';
 import '../../widgets/playlist_cover_hero.dart';
 import '../../widgets/scroll_aware_app_bar.dart';
@@ -110,32 +111,21 @@ class _ChannelPageState extends State<ChannelPage> {
     return const [];
   }
 
-  void _showLoginRequiredDialog() {
-    showDialog(
+  Future<void> _showLoginRequiredDialog() async {
+    final go = await showGlassConfirmDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('请先登录'),
-        content: const Text('频道功能需要登录账号，是否前往登录？'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('取消'),
-          ),
-          TextButton(
-            onPressed: () async {
-              Navigator.of(ctx).pop();
-              await Navigator.of(context,
-                rootNavigator: true,
-              ).push(
-                MaterialPageRoute(builder: (_) => const LoginPage()));
-              // 登录返回后重新加载
-              if (mounted) _load();
-            },
-            child: const Text('去登录'),
-          ),
-        ],
-      ),
+      title: '请先登录',
+      content: '频道功能需要登录账号，是否前往登录？',
+      confirmText: '去登录',
+      filled: false,
     );
+    if (go != true || !mounted) return;
+    await Navigator.of(context,
+      rootNavigator: true,
+    ).push(
+      MaterialPageRoute(builder: (_) => const LoginPage()));
+    // 登录返回后重新加载
+    if (mounted) _load();
   }
 
   @override
@@ -143,6 +133,7 @@ class _ChannelPageState extends State<ChannelPage> {
     final cs = Theme.of(context).colorScheme;
     final heroFirstIndex = firstIndexById(_channels.map((c) => c.id));
     return Scaffold(
+      extendBodyBehindAppBar: glassAppBarFloats(),
       appBar: ScrollAwareAppBar(
         title: '频道',
         // 有壁纸时顶栏完全透明（与发现页一致），无壁纸时恒不透明 surface
@@ -163,7 +154,13 @@ class _ChannelPageState extends State<ChannelPage> {
                     controller: _scrollController,
                     itemCount: _channels.length,
                     childAspectRatio: 0.72,
-                    padding: const EdgeInsets.all(16),
+                    padding: EdgeInsets.fromLTRB(
+                      16,
+                      // 液态玻璃：网格不自带 MediaQuery 补白，补顶栏/底栏让位。
+                      16 + glassTopContentInset(context),
+                      16,
+                      glassBottomContentInset(context, min: 16),
+                    ),
                     itemBuilder: (context, i) => _ChannelCard(
                       channel: _channels[i],
                       // 该 id 首次出现的卡才参与飞行（避免同子树重复 tag）。

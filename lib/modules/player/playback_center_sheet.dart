@@ -14,6 +14,8 @@ import '../../core/theme/app_dimens.dart';
 import '../../core/utils/app_toast.dart';
 import '../../data/models/song.dart';
 import '../../providers/player_provider.dart';
+import '../../widgets/glass/glass_controls.dart';
+import '../../widgets/glass/glass_sheet.dart';
 import '../../widgets/player_volume_slider.dart';
 import 'audio_quality_dialog.dart';
 import 'dlna_cast_sheet.dart';
@@ -32,7 +34,7 @@ Future<void> showPlaybackCenterSheet(
   String? mvUrl,
   String? mvTitle,
 }) {
-  return showM3EModalBottomSheet<void>(
+  return showGlassM3EModalSheet<void>(
     context: context,
     isScrollControlled: true,
     // 与「更多」菜单一致：实色底，避免压在封面/壁纸上时内容难辨。
@@ -119,26 +121,13 @@ class _PlaybackCenterSheetState extends State<PlaybackCenterSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final ColorScheme cs = Theme.of(context).colorScheme;
     final PlayerProvider player = context.read<PlayerProvider>();
     return SafeArea(
       top: false,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          // MD3E 拖拽把手（与「界面设置」二级菜单同一形态）
-          Container(
-            width: 32,
-            height: 4,
-            margin: const EdgeInsets.only(
-              top: AppSpacing.md,
-              bottom: AppSpacing.xs,
-            ),
-            decoration: BoxDecoration(
-              color: cs.outline.withValues(alpha: 0.4),
-              borderRadius: BorderRadius.circular(2),
-            ),
-          ),
+          // 把手由玻璃 pane 提供，这里不再自绘。
           Padding(
             padding: const EdgeInsets.fromLTRB(
               AppSpacing.lg,
@@ -522,7 +511,7 @@ class _UsbExclusiveTrayRowState extends State<UsbExclusiveTrayRow> {
                       ],
                     ),
                   ),
-                  Switch(
+                  AppSwitch(
                     value: enabled,
                     // 未连接（或操作中）置灰；点开关区域不进二级页。
                     onChanged: (!connected || _loading)

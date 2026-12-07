@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:m3e_core/m3e_core.dart';
 
 import '../../core/build_flags.dart';
+import '../../core/glass/glass_mode.dart';
 import '../../core/utils/app_haptics.dart';
 import '../../widgets/tv_dropdown_menu.dart';
 import '../../services/kugou_api/comment_sort.dart';
@@ -76,7 +77,7 @@ class CommentSortFilterBar extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
       child: Row(
         children: [
-          _buildSortGroup(),
+          _buildSortGroup(context),
           const Spacer(),
           SizedBox(width: 100, child: _buildScopeDropdown()),
           const SizedBox(width: 8),
@@ -86,7 +87,7 @@ class CommentSortFilterBar extends StatelessWidget {
     );
   }
 
-  Widget _buildSortGroup() {
+  Widget _buildSortGroup(BuildContext context) {
     // tv: TV 构建换自有分段控件。M3EToggleButtonGroup 的每一段都是 M3E 自建的
     // 焦点节点（真机 logcat 可见 `M3EToggleButtonGroup Button N`），聚焦时 M3E 的
     // `FocusRing` 无条件绘制（m3e_core 的 `m3e_button.dart:488`，没有关闭参数），
@@ -97,6 +98,12 @@ class CommentSortFilterBar extends StatelessWidget {
       return _TvSortSegments(sortMode: sortMode, isAmStyle: isAmStyle, onChanged: onSortModeChanged);
     }
     // AM 皮肤下选中段更亮、未选中段更淡；MD3 走默认分组底色。
+    //
+    // 玻璃态（MD3）分组底改透明：filled 分段默认未选中是 surfaceContainer
+    // 实色（m3e_core m3e_toggle_button.dart:573），压在玻璃弹层上是一块
+    // 补丁。传 decoration 后未选中透明、选中换浅 primary 胶囊，段落语义
+    // 不变（decoration.backgroundColor 非 null 即覆盖默认值，见同文件
+    // ButtonStyle backgroundColor resolveWith 的覆盖顺序）。
     final groupDecoration = isAmStyle
         ? M3EToggleButtonDecoration(
             backgroundColor: WidgetStateProperty.resolveWith(
@@ -108,6 +115,17 @@ class CommentSortFilterBar extends StatelessWidget {
               (states) => states.contains(WidgetState.selected)
                   ? Colors.white
                   : const Color(0xB3FFFFFF),
+            ),
+          )
+        : (kLiquidGlassSupported && kLiquidGlassEnabled.value)
+        ? M3EToggleButtonDecoration(
+            backgroundColor: WidgetStateProperty.resolveWith(
+              (states) => states.contains(WidgetState.selected)
+                  ? Theme.of(context)
+                        .colorScheme
+                        .primary
+                        .withValues(alpha: 0.18)
+                  : Colors.transparent,
             ),
           )
         : null;
@@ -135,6 +153,10 @@ class CommentSortFilterBar extends StatelessWidget {
       items: scopeItems,
       singleSelect: true,
       showChipAnimation: false,
+      // 玻璃态连字段一起玻璃化：弹层本体已是玻璃，字段实色胶囊在玻璃上
+      // 是一块补丁。AM 皮肤的半透明白字段保留（压在玻璃上可读、且与
+      // 排序分段同款半透明语言）。
+      glassField: !isAmStyle,
       onSelectionChanged: (selected) {
         if (selected.isEmpty) return;
         final value = selected.first.value;

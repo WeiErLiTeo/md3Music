@@ -1,7 +1,7 @@
-import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../main.dart' show appNavigatorKey;
+import '../../widgets/glass/glass_sheet.dart';
 import '../../modules/player/dlna_cast_sheet.dart';
 import '../../modules/player/full_player_route.dart';
 import 'media_notification_service.dart';
@@ -46,7 +46,7 @@ class LockScreenActionService {
     switch (action) {
       case 'openCast':
         // ignore: discarded_futures
-        showM3EModalBottomSheet(
+        showGlassM3EModalSheet(
           context: ctx,
           isScrollControlled: true,
           backgroundColor: Theme.of(ctx).colorScheme.surfaceContainerLow,

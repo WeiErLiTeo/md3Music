@@ -44,6 +44,9 @@ import '../../core/utils/local_lyric_loader.dart';
 import '../../core/utils/app_haptics.dart';
 import '../../core/utils/app_toast.dart';
 import '../../widgets/add_to_playlist_dialog.dart';
+import '../../widgets/glass/glass_controls.dart';
+import '../../widgets/glass/glass_sheet.dart';
+import '../../widgets/scroll_aware_app_bar.dart';
 import '../../main.dart';
 import '../../data/models/album.dart';
 import '../../data/models/song.dart';
@@ -746,7 +749,7 @@ class _FullPlayerState extends State<FullPlayer>
     Song song,
     List<String> artists,
   ) {
-    showM3EModalBottomSheet(
+    showGlassM3EModalSheet(
       context: context,
       // 播放页所有弹层统一用实色背景（全局 M3E 主题默认 0.97 alpha 让背景图透出，
       // 压在封面/壁纸上时内容会透底难辨），逐个调用点显式覆盖。
@@ -2326,7 +2329,7 @@ class _FullPlayerState extends State<FullPlayer>
     if (currentSong == null) {
       return Scaffold(
         backgroundColor: colorScheme.surface,
-        appBar: AppBar(leading: const BackButton()),
+        appBar: AppBar(leading: glassBackLeading(context)),
         body: const Center(child: Text('暂无播放')),
       );
     }
@@ -2663,9 +2666,8 @@ class _FullPlayerState extends State<FullPlayer>
                   child: Builder(
                     builder: (context) {
                       // 封面 / 曲名 / 进度尺 / 播放键共用**同一个内容盒**：左右内衬只按
-                      // 栏宽取一次比例，四件都贴这条边线（改造前各吃各的：栏内衬写死 16、
-                      // 曲名按封面边长、播放键按自然宽、尺还额外叠一层控制带的 16，
-                      // 实测 800×360 上 147 / 120 / 164 三种宽度并存，边缘对不齐）。
+                      // 栏宽取一次比例。曲名与进度尺贴满内容宽；封面在盒内居中，高度
+                      // 不足时按 coverSize 缩小，不再反过来限制曲名宽度。
                       // 纵向居中令上下留白相等。
                       return Padding(
                         padding: EdgeInsets.symmetric(
@@ -2680,8 +2682,8 @@ class _FullPlayerState extends State<FullPlayer>
                           builder: (context, _) => LayoutBuilder(
                           builder: (context, constraints) {
                             // 封面正方形边长：宽、高两个方向取小的那个。chrome 取
-                            // 「实际排在曲名下方那几件」的实测预留，预留准了封面边长
-                            // 才等于曲名盒的宽度，四件才共用一条左右边线。
+                            // 「实际排在曲名下方那几件」的实测预留，避免封面被 Flexible
+                            // 压成非方形；曲名盒宽度独立取 constraints.maxWidth。
                             //
                             // **chrome 要按 Zen 进度折算**：曲名 / 进度尺 / 播放键在
                             // Zen 下被 `ZenFade` 的 SizeTransition 折成 0 高，空间确实
@@ -2712,9 +2714,9 @@ class _FullPlayerState extends State<FullPlayer>
                                   // 封面：横屏 + 写真背景开启时隐藏（避免与背景写真重复）
                                   if (!hideArtworkForPhotoBg)
                                     Flexible(
-                                      // 封面定正方形且**按 size 收宽**：与下面的曲名盒同宽，
-                                      // 左栏四件（封面/曲名/尺/播放键）才共用同一条左右边线。
-                                      // chrome 预留按实测算，故这里不会被压成非方形。
+                                      // 封面定正方形且**按 size 收宽**，在完整内容盒内居中；
+                                      // 高度不足时可以比下面的曲名盒窄。chrome 预留按实测算，
+                                      // 故这里不会被压成非方形。
                                       child: SizedBox.square(
                                         dimension: size,
                                         // 封面支持向下拖拽原路返回关闭播放器（横屏/pad 与竖屏一致），
@@ -2821,14 +2823,13 @@ class _FullPlayerState extends State<FullPlayer>
                                           height: PlayerWidePane.titleGap,
                                         ),
                                         // 歌名 / 艺人·专辑：横屏一律**居中**于封面下方，
-                                        // 宽度取封面布局盒 size（写真背景隐封面时退回整栏宽），
-                                        // 与封面同轴；常驻档再往下就是控制带，整列一起居中。
+                                        // 宽度取左栏内容宽，与下方进度尺一致；封面因高度
+                                        // 不足缩小时，长歌名仍可使用整行，不被封面边长卡住。
+                                        // 常驻档再往下就是控制带，整列一起居中。
                                         // Zen 与传输簇同源淡出：曲名/艺人·专辑也是 chrome，
                                         // 留在屏幕上会与「只剩封面与歌词」的 Zen 语义冲突。
                                         SizedBox(
-                                          width: hideArtworkForPhotoBg
-                                              ? null
-                                              : size,
+                                          width: constraints.maxWidth,
                                           child: _buildTitleBlockMorph(
                                             playerProvider,
                                             currentSong,
@@ -3069,7 +3070,7 @@ class _FullPlayerState extends State<FullPlayer>
                   child: Builder(
                     builder: (context) {
                       // 封面 + 曲名 +（常驻档的尺与播放键）共用同一个内容盒，
-                      // **水平居中**于左栏：内衬按栏宽取比例，四件贴同一条左右边线
+                      // 内衬按栏宽取比例。曲名与尺贴满内容宽，封面在盒内居中缩小
                       // （口径与 _buildLandscapeLayout 完全一致）。
                       return Padding(
                         padding: EdgeInsets.symmetric(
@@ -3105,8 +3106,8 @@ class _FullPlayerState extends State<FullPlayer>
                                   // 封面：横屏 + 写真背景开启时隐藏（避免与背景写真重复）
                                   if (!hideArtworkForPhotoBg)
                                     Flexible(
-                                      // 与 _buildLandscapeLayout 同口径：封面按 maxSize 定方
-                                      // 正方形，与曲名/尺/播放键共用一条左右边线。
+                                      // 与 _buildLandscapeLayout 同口径：封面按 maxSize 定
+                                      // 正方形并居中，不限制曲名/进度尺的内容宽。
                                       child: SizedBox.square(
                                         dimension: maxSize,
                                         // 封面支持向下拖拽原路返回关闭播放器（横屏/pad 与竖屏一致），
@@ -3203,14 +3204,13 @@ class _FullPlayerState extends State<FullPlayer>
                                           height: PlayerWidePane.titleGap,
                                         ),
                                         // 歌名 / 艺人·专辑：横屏一律**居中**于封面下方，
-                                        // 宽度取封面布局盒 maxSize（写真背景隐封面时退回整栏宽），
-                                        // 与封面同轴；常驻档再往下就是控制带，整列一起居中。
+                                        // 宽度取左栏内容宽，与下方进度尺一致；封面因高度
+                                        // 不足缩小时，长歌名仍可使用整行，不被封面边长卡住。
+                                        // 常驻档再往下就是控制带，整列一起居中。
                                         // Zen 与传输簇同源淡出：曲名/艺人·专辑也是 chrome，
                                         // 留在屏幕上会与「只剩封面与歌词」的 Zen 语义冲突。
                                         SizedBox(
-                                          width: hideArtworkForPhotoBg
-                                              ? null
-                                              : maxSize,
+                                          width: constraints.maxWidth,
                                           child: _buildTitleBlockMorph(
                                             playerProvider,
                                             currentSong,
@@ -3440,7 +3440,7 @@ class _FullPlayerState extends State<FullPlayer>
               children: [
                 // 车机模式：面板不可收起，左侧按钮改为「退出车机模式」（二次确认）
                 if (widget.dockMode)
-                IconButton(
+                AppIconButton(
                   icon: const Icon(Icons.close_fullscreen),
                   tooltip: '退出车机模式',
                   onPressed: _confirmExitCarMode,
@@ -4971,7 +4971,7 @@ class _FullPlayerState extends State<FullPlayer>
     if (song == null) return;
 
     // 动态标题原为 ListTile 文案（专辑名/歌手名截断），改宫格后不再需要。
-    showM3EModalBottomSheet(
+    showGlassM3EModalSheet(
       context: rootContext,
       isScrollControlled: true,
       sheetAnimationStyle: isWindowsDesktop
@@ -5237,7 +5237,7 @@ class _FullPlayerState extends State<FullPlayer>
                               active: false,
                               onTap: () {
                                 Navigator.pop(sheetContext);
-                                showM3EModalBottomSheet(
+                                showGlassM3EModalSheet(
                                   context: rootContext,
                                   isScrollControlled: true,
                                   backgroundColor: Theme.of(
@@ -5275,7 +5275,7 @@ class _FullPlayerState extends State<FullPlayer>
 
   /// 界面设置：二级菜单弹层（歌词显示设置 / 评论设置 / 音乐频谱）。
   void _showMoreSettingsSheet(BuildContext rootContext) {
-    showM3EModalBottomSheet(
+    showGlassM3EModalSheet(
       context: rootContext,
       isScrollControlled: true,
       sheetAnimationStyle: isWindowsDesktop
@@ -5296,16 +5296,7 @@ class _FullPlayerState extends State<FullPlayer>
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  // MD3E 拖拽把手
-                  Container(
-                    width: 32,
-                    height: 4,
-                    margin: const EdgeInsets.only(top: 12, bottom: 4),
-                    decoration: BoxDecoration(
-                      color: colorScheme.outline.withValues(alpha: 0.4),
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
+                  // 把手由玻璃 pane 提供，这里不再自绘。
                   Padding(
                     padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
                     child: Align(
@@ -5344,7 +5335,7 @@ class _FullPlayerState extends State<FullPlayer>
                   ),
                   // 歌手写真背景（原一级菜单开关收纳到二级菜单）
                   Consumer<ThemeProvider>(
-                    builder: (context, theme, _) => SwitchListTile(
+                    builder: (context, theme, _) => AppSwitchTile(
                       title: const Text('歌手写真背景'),
                       value: theme.useArtistPhotoBackground,
                       onChanged: theme.setUseArtistPhotoBackground,
@@ -5357,7 +5348,7 @@ class _FullPlayerState extends State<FullPlayer>
                   if (!kTvBuild)
                     ValueListenableBuilder<bool>(
                       valueListenable: SettingsRepository.songDanmakuEnabled,
-                      builder: (context, enabled, _) => SwitchListTile(
+                      builder: (context, enabled, _) => AppSwitchTile(
                         title: const Text('歌曲弹幕'),
                         subtitle: Text(
                           enabled
@@ -5374,7 +5365,7 @@ class _FullPlayerState extends State<FullPlayer>
                     ),
                   // 音乐频谱环绕：Android / Windows 都支持（同一套通道协议）
                   if (supportsMusicSpectrum)
-                    SwitchListTile(
+                    AppSwitchTile(
                       title: const Text('音乐频谱环绕'),
                       subtitle: Text(
                         _spectrumEnabled
@@ -5398,7 +5389,7 @@ class _FullPlayerState extends State<FullPlayer>
                     builder: (context, status, _) => Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        SwitchListTile(
+                        AppSwitchTile(
                           title: const Text('专辑动态封面'),
                           subtitle: const Text('封面播放专辑动态封面短视频'),
                           value: _dynamicCoverEnabled,
@@ -5427,7 +5418,7 @@ class _FullPlayerState extends State<FullPlayer>
                     StatefulBuilder(
                       builder: (context, setSheetState) => FutureBuilder<bool>(
                         future: SettingsRepository().getDepthCoverEnabled(),
-                        builder: (context, snap) => SwitchListTile(
+                        builder: (context, snap) => AppSwitchTile(
                           title: const Text('3D 封面'),
                           value: snap.data ?? false,
                           onChanged: (v) {
@@ -5452,7 +5443,7 @@ class _FullPlayerState extends State<FullPlayer>
   /// 评论显示设置：调节楼主 / 楼中楼字体大小。
   /// 楼中楼字号 = 楼主 - 1（自动计算，不暴露独立设置）。
   void _showCommentDisplaySheet(BuildContext rootContext) {
-    showM3EModalBottomSheet(
+    showGlassM3EModalSheet(
       context: rootContext,
       isScrollControlled: true,
       backgroundColor: Theme.of(rootContext).colorScheme.surfaceContainerLow,
@@ -5470,17 +5461,6 @@ class _FullPlayerState extends State<FullPlayer>
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Center(
-                      child: Container(
-                        width: 32,
-                        height: 4,
-                        margin: const EdgeInsets.only(bottom: 12),
-                        decoration: BoxDecoration(
-                          color: colorScheme.outline.withValues(alpha: 0.4),
-                          borderRadius: BorderRadius.circular(2),
-                        ),
-                      ),
-                    ),
                     Text(
                       '评论显示设置',
                       style: Theme.of(context).textTheme.titleMedium?.copyWith(
@@ -5774,7 +5754,7 @@ class _FullPlayerState extends State<FullPlayer>
   /// 弹出 MD3 风格播放页的歌词显示设置面板（字号/行间距/字体）。
   /// 与 Apple Music 风格的 `LyricPreferences` 完全独立。
   void _showLyricPreferencesSheet(BuildContext context) {
-    showM3EModalBottomSheet(
+    showGlassM3EModalSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Theme.of(context).colorScheme.surfaceContainerLow,

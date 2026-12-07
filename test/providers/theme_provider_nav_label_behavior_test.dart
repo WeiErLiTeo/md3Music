@@ -24,6 +24,7 @@ void main() {
   // 与 theme_provider.dart 私有常量 `_navLabelBehaviorKey` 的字符串值保持一致；
   // 该常量不对外暴露，改名时本文件会以失败用例报警。
   const key = 'nav_label_behavior';
+  const railWidthKey = 'rail_width_adjustment';
 
   // 构造函数触发的各 loader 均为异步（unawaited），沿用仓内 theme_provider_*_test
   // 的既有手法：等 50ms 让 SharedPreferences 读回与迁移覆写落地。
@@ -89,6 +90,53 @@ void main() {
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getString(key), 'alwaysShow', reason: '值不变，仍为原 name');
       expect(prefs.get(key), isA<String>());
+    });
+  });
+
+  group('侧边栏宽度增量', () {
+    test('默认 0，设置后持久化并可由新实例读回', () async {
+      final tp = ThemeProvider();
+      await settle();
+      expect(tp.railWidthAdjustment, 0);
+
+      await tp.setRailWidthAdjustment(40);
+      var prefs = await SharedPreferences.getInstance();
+      expect(prefs.getDouble(railWidthKey), 40);
+
+      final tp2 = ThemeProvider();
+      await settle();
+      expect(tp2.railWidthAdjustment, 40);
+    });
+
+    test('Android 限制 -50~50，桌面限制 -100~100', () {
+      expect(
+        ThemeProvider.normalizeRailWidthAdjustment(999, isAndroid: true),
+        50,
+      );
+      expect(
+        ThemeProvider.normalizeRailWidthAdjustment(-999, isAndroid: true),
+        -50,
+      );
+      expect(
+        ThemeProvider.normalizeRailWidthAdjustment(999, isAndroid: false),
+        100,
+      );
+      expect(
+        ThemeProvider.normalizeRailWidthAdjustment(-999, isAndroid: false),
+        -100,
+      );
+      expect(
+        ThemeProvider.normalizeRailWidthAdjustment(0, isAndroid: true),
+        0,
+      );
+    });
+
+    test('越界存量加载时按当前平台范围收敛', () async {
+      SharedPreferences.setMockInitialValues({railWidthKey: 350.0});
+      final tp = ThemeProvider();
+      await settle();
+      // 测试宿主为 Windows，对应便携版范围。
+      expect(tp.railWidthAdjustment, 100);
     });
   });
 

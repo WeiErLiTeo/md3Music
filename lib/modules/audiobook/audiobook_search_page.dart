@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 
 import '../../providers/kugou_provider.dart';
 import '../../services/kugou_api/kugou_models.dart';
+import '../../widgets/scroll_aware_app_bar.dart';
 import '../../widgets/smart_artwork_image.dart';
 import 'audiobook_album_detail_page.dart';
 
@@ -88,7 +89,8 @@ class _AudiobookSearchPageState extends State<AudiobookSearchPage> {
 
     return Scaffold(
       appBar: AppBar(
-        leading: const BackButton(),
+        // 玻璃模式换成正圆玻璃返回键；关闭时回落 Material 自动 leading。
+        leading: glassBackLeading(context),
         titleSpacing: 0,
         title: TextField(
           controller: _controller,

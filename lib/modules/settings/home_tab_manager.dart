@@ -7,6 +7,7 @@ import '../../core/remote/tv_reorder.dart';
 import '../../core/utils/app_haptics.dart';
 import '../../core/utils/app_toast.dart';
 import '../../providers/tab_config_provider.dart';
+import '../../widgets/glass/glass_controls.dart';
 
 /// 统一的主页 Tab 图标映射。
 ///
@@ -155,7 +156,9 @@ class _HomeTabManagerListState extends State<HomeTabManagerList> {
             mainAxisSize: MainAxisSize.min,
             children: [
               if (tab.isRemovable)
-                Switch(
+                // 液态玻璃：开关换成 prism 实现（本行是自定义布局，不能用
+                // AppSwitchTile 整行封装，故用裸 [AppSwitch]）。
+                AppSwitch(
                   value: !isHidden,
                   onChanged: (_) {
                     AppHaptics.lightImpact(HapticCategory.control);

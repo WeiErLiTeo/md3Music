@@ -70,8 +70,32 @@ class CoverPlayerWidgetProvider : AppWidgetProvider() {
             lastColors[key] ?: (defaultColors[key] ?: 0)
 
         /// 全局封面缓存：由 AudioPlaybackService 加载通知封面时写入（400px）。
-        @Volatile
-        var cachedArtwork: Bitmap? = null
+        ///
+        /// 实际存放与持久化都在 [WidgetArtworkState]：本字段只是转发，
+        /// 保证既有调用点（`cachedArtwork = ...`）语义不变。进程重启后
+        /// [resolveArtwork] 会用持久化的 URL 从磁盘缓存把封面取回来。
+        var cachedArtwork: Bitmap?
+            get() = WidgetArtworkState.cachedArtwork
+            set(value) {
+                // 直接赋值（不知道 URL）时只更新内存位图，不覆盖已持久化的 URL。
+                WidgetArtworkState.cachedArtwork = value
+            }
+
+        /// 当前封面来源 URL（持久化值的内存镜像）。
+        var cachedArtUrl: String?
+            get() = WidgetArtworkState.cachedUrl
+            set(value) {
+                WidgetArtworkState.cachedUrl = value
+            }
+
+        /// 供 AudioPlaybackService 写入封面 + 来源 URL（二者成对更新，并持久化 URL）。
+        fun setCachedArtwork(context: Context, bmp: Bitmap?, url: String?) {
+            WidgetArtworkState.setArtwork(context, bmp, url)
+        }
+
+        /** 取当前封面：内存优先，为空（进程刚重启）时用持久化 URL 从磁盘缓存恢复。 */
+        fun resolveArtwork(context: Context): Bitmap? =
+            WidgetArtworkState.resolveArtwork(context)
 
         /** 从 Flutter 侧调用：更新所有已放置的 widget 实例。 */
         fun updateAllWidgets(
@@ -233,8 +257,13 @@ class CoverPlayerWidgetProvider : AppWidgetProvider() {
             lastArtist = artist
             lastPlaying = isPlaying
 
-            val art = cachedArtwork
-            Log.i(TAG, "[diag] updateWidget title=$title artist=$artist isPlaying=$isPlaying artNull=${art == null} artHash=${art?.let { System.identityHashCode(it) }}")
+            val art = resolveArtwork(context)
+            Log.i(TAG, "[diag] updateWidget title=$title artist=$artist isPlaying=$isPlaying artNull=${art == null} artUrl=$cachedArtUrl artHash=${art?.let { System.identityHashCode(it) }}")
+            if (art == null) {
+                // 进程被杀后首次刷新常见：磁盘缓存也取不到（未产生过封面 / 被清理）。
+                // 文本先照常渲染，封面保持占位底，等下一次 play/artwork 广播补全。
+                Log.i(TAG, "[diag] artwork unavailable (url=$cachedArtUrl)")
+            }
             val scrimLight = if (art != null) {
                 ensurePalette(art)
                 scrimIsLight()

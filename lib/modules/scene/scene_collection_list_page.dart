@@ -7,6 +7,7 @@ import '../../widgets/md3_pull_to_refresh.dart';
 import '../../services/kugou_api/kugou_api_client.dart';
 import '../../services/kugou_api/kugou_models.dart';
 import '../../core/theme/app_dimens.dart';
+import '../../core/glass/glass_mode.dart';
 import '../../widgets/pinchable_grid_view.dart';
 import '../../widgets/scroll_aware_app_bar.dart';
 import '../../widgets/playlist_cover_hero.dart';
@@ -128,8 +129,19 @@ class _SceneCollectionListPageState extends State<SceneCollectionListPage> {
 
   @override
   Widget build(BuildContext context) {
+    // 液态玻璃开关翻转时本页必须自己重建（GlassLayer 只换宿主 Scope，
+    // 缓存的子页不会重跑 build）。
+    return ListenableBuilder(
+      listenable: kLiquidGlassEnabled,
+      builder: (context, _) => _buildContent(context),
+    );
+  }
+
+  Widget _buildContent(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return Scaffold(
+      // 玻璃态 body 顶到栏下，栏体透明 + 遮罩才有内容可透出；非玻璃态为 false。
+      extendBodyBehindAppBar: glassAppBarFloats(),
       appBar: ScrollAwareAppBar(
         title: widget.title ?? '场景歌单',
         opaque: true,
@@ -146,7 +158,15 @@ class _SceneCollectionListPageState extends State<SceneCollectionListPage> {
                     controller: _scrollController,
                     itemCount: _lists.length,
                     childAspectRatio: 0.75,
-                    padding: const EdgeInsets.all(16),
+                    // 网格不自带 MediaQuery 补白：玻璃态顶部让出顶栏高 +
+                    // 2×遮罩 overhang（内容才能滚到栏后被采样），底部补系统
+                    // 净空；玻璃关闭时两者分别是 0 / 16，与改动前一致。
+                    padding: EdgeInsets.fromLTRB(
+                      16,
+                      16 + glassTopContentInsetWithMask(context),
+                      16,
+                      glassBottomContentInset(context, min: 16),
+                    ),
                     loadingWidget: _loadingMore
                         ? const Padding(
                             padding: EdgeInsets.symmetric(vertical: 12),

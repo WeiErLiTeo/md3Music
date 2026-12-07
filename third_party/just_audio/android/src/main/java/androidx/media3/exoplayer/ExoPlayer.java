@@ -1657,6 +1657,21 @@ public interface ExoPlayer extends Player {
   @UnstableApi
   int getAudioSessionId();
 
+  /**
+   * MD3Music fork（issue #254）：当前播放器是否**真的持有**音频焦点。
+   *
+   * <p>上游没有这个查询入口，而 {@code playWhenReady} 与
+   * {@code playbackSuppressionReason} 都无法反映「焦点已被 abandon」——
+   * {@code stop()} 在 IDLE 态会放弃焦点却保留 pwr=true，形成
+   * 「pwr=true + suppression=NONE + 无焦点」的畸形态，此时 play() 的
+   * pwr=true 早退分支再也不会重新申请焦点，系统侧因此永远没有活跃
+   * AudioTrack（真机 2026-11-28 日志实证）。
+   *
+   * @return 持有焦点返回 true；未申请 / 申请失败 / 已被放弃返回 false。
+   */
+  @UnstableApi
+  boolean hasAudioFocus();
+
   /** Sets information on an auxiliary audio effect to attach to the underlying audio track. */
   @UnstableApi
   void setAuxEffectInfo(AuxEffectInfo auxEffectInfo);

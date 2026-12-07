@@ -8,6 +8,7 @@ import '../../core/theme/app_dimens.dart';
 import '../../core/utils/app_text_context_menu.dart';
 import '../../core/utils/app_toast.dart';
 import '../../providers/kugou_provider.dart';
+import '../../widgets/glass/glass_dialog.dart';
 
 /// 编辑资料页：我的页面点击头像进入。
 ///
@@ -102,22 +103,11 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
     }
     if (file == null || !mounted) return;
 
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showGlassConfirmDialog(
       context: context,
-      builder: (dialogCtx) => AlertDialog(
-        title: const Text('更换头像'),
-        content: const Text('将所选图片上传为账号头像？'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogCtx).pop(false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogCtx).pop(true),
-            child: const Text('上传'),
-          ),
-        ],
-      ),
+      title: '更换头像',
+      content: '将所选图片上传为账号头像？',
+      confirmText: '上传',
     );
     if (confirmed != true || !mounted) return;
 

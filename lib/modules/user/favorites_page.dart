@@ -10,7 +10,9 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/build_flags.dart';
+import '../../core/services/player_frame_driver.dart';
 import '../../core/layout/adaptive_content_grid.dart';
+import '../../core/layout/glass_dock_raise.dart';
 import '../../core/layout/adaptive_navigator.dart';
 import '../../core/layout/page_layout.dart';
 import '../../core/layout/page_title_alignment.dart';
@@ -19,6 +21,11 @@ import '../../core/theme/app_dimens.dart';
 import '../../core/utils/app_text_context_menu.dart';
 import '../../core/utils/app_toast.dart';
 import '../../core/utils/tab_snap_physics.dart';
+import '../../widgets/glass/glass_controls.dart';
+import '../../widgets/glass/glass_dialog.dart';
+import '../../widgets/glass/glass_sheet.dart';
+import '../../widgets/glass/glass_tab_bar.dart';
+import '../../widgets/glass_floating_header.dart';
 import '../../data/repositories/favorite_lists_cache.dart';
 import '../../data/repositories/settings_repository.dart';
 import '../../providers/favorites_provider.dart';
@@ -27,13 +34,16 @@ import '../../providers/playlist_collection_notifier.dart';
 import '../../services/kugou_api/kugou_api_client.dart';
 import '../../services/kugou_api/kugou_models.dart';
 import '../../utils/playlist_write_payload.dart';
+import '../../widgets/app_empty_state.dart';
 import '../../widgets/playlist_cover_hero.dart';
 import '../artist/artist_detail_page.dart';
-import '../playlist/playlist_edit_page.dart';
+import 'playlist_edit_dialog.dart';
 import '../playlist/playlist_page.dart';
 import '../playlist/playlist_songs_loader.dart';
 import 'import_playlist_page.dart';
+import 'playlist_cover_morph.dart';
 import 'widgets/offline_banner.dart';
+import '../../widgets/scroll_aware_app_bar.dart';
 
 class FavoritesPage extends StatefulWidget {
   const FavoritesPage({super.key});
@@ -45,6 +55,9 @@ class FavoritesPage extends StatefulWidget {
 class _FavoritesPageState extends State<FavoritesPage>
     with SingleTickerProviderStateMixin {
   late TabController _tabController;
+
+  /// 页签是否随滚动收起（上滑滚走、下滑回顶再出现）。
+  bool _tabsCollapsed = false;
 
   // 歌单
   List<KugouPlaylistBrief> _playlists = [];
@@ -123,6 +136,12 @@ class _FavoritesPageState extends State<FavoritesPage>
   /// 正在「点击封面一键播放」的歌单行下标：封面上显示进度并防重复点击。
   final Set<int> _coverPlayingIndices = {};
 
+  // —— 歌单封面预览态（页面级单选） ——
+  // 空闲封面单击进入预览（遮罩+小三角，3 秒超时退回），再次单击触发一键播放；
+  // 点击其他封面时预览转移。key 与 [_playlistKey] 同口径。
+  String? _previewPlaylistId;
+  Timer? _previewTimer;
+
   @override
   void initState() {
     super.initState();
@@ -177,6 +196,7 @@ class _FavoritesPageState extends State<FavoritesPage>
       _syncPlaylistOrderToCloud(_reorderingGroup);
     }
     _networkProbeTimer?.cancel();
+    _previewTimer?.cancel();
     _playlistCollectionNotifier?.removeListener(_onCollectionChanged);
     _playlistCollectionNotifier = null;
     _tabController.removeListener(_onTabChanged);
@@ -366,7 +386,15 @@ class _FavoritesPageState extends State<FavoritesPage>
       // 只等到队列构建完成即释放进度环，不等整条 URL 解析/播放链
       // （playOnlinePlaylist 内部自带 try/catch，失败时会链式 next()，
       //  若在此 await 整条链，进度环会长期不消失 → 一直转圈）。
-      unawaited(context.read<PlayerProvider>().playOnlinePlaylist(ordered, 0));
+      unawaited(
+        context.read<PlayerProvider>().playOnlinePlaylist(
+          ordered,
+          0,
+          // 整单播放入口：标记队列来源歌单（与 _playlistKey 同口径），
+          // 封面 overlay 据此进入播放/暂停态。
+          playingSourcePlaylistId: playlist.globalCollectionId ?? playlist.id,
+        ),
+      );
       showToast('开始播放「${playlist.name}」');
     } catch (_) {
       if (mounted) showToast('歌单加载失败，请检查网络后重试', long: true);
@@ -376,6 +404,51 @@ class _FavoritesPageState extends State<FavoritesPage>
       } else {
         _coverPlayingIndices.remove(index);
       }
+    }
+  }
+
+  /// 歌单封面单击（空闲/预览/播放/暂停四态入口，改版计划四）：
+  /// - 队列来源=该歌单：播放中→暂停、暂停中→恢复（不动来源标记）；
+  /// - 已处预览态：触发一键播放，预览态清除、让位加载进度环；
+  /// - 空闲：进入预览态（3 秒超时自动退回）。
+  void _onPlaylistCoverTap(KugouPlaylistBrief playlist, int index) {
+    final key = _playlistKey(playlist);
+    final player = context.read<PlayerProvider>();
+    if (player.playingSourcePlaylistId == key) {
+      if (player.isPlaying) {
+        unawaited(player.pause());
+      } else {
+        unawaited(player.resume());
+      }
+      return;
+    }
+    if (_previewPlaylistId == key) {
+      _clearPlaylistCoverPreview();
+      unawaited(_playPlaylistFromCover(playlist, index));
+      return;
+    }
+    _showPlaylistCoverPreview(playlist);
+  }
+
+  /// 进入/转移封面预览态：3 秒无操作自动退回空闲。
+  void _showPlaylistCoverPreview(KugouPlaylistBrief playlist) {
+    final key = _playlistKey(playlist);
+    _previewTimer?.cancel();
+    if (_previewPlaylistId != key) {
+      setState(() => _previewPlaylistId = key);
+    }
+    _previewTimer = Timer(const Duration(seconds: 3), () {
+      if (!mounted) return;
+      setState(() => _previewPlaylistId = null);
+    });
+  }
+
+  /// 清除封面预览态（触发播放等场景）。
+  void _clearPlaylistCoverPreview() {
+    _previewTimer?.cancel();
+    _previewTimer = null;
+    if (_previewPlaylistId != null) {
+      setState(() => _previewPlaylistId = null);
     }
   }
 
@@ -772,21 +845,26 @@ class _FavoritesPageState extends State<FavoritesPage>
   /// （`/user/playlist` 响应的 `data.total_ver`）：v4 modify_list 的乐观锁是
   /// 整个歌单列表的版本（kugou_sdk 实网口径，2026-10-14 本机探针验证
   /// pre_total_ver=119 → total_ver=120），不是 brief 里逐条的 `list_ver`。
-  Future<void> _openEditPlaylist(KugouPlaylistBrief playlist) async {
+  /// 打开「编辑歌单」弹窗；有改动返回时刷新列表（名称/封面都会变）。
+  ///
+  /// totalVer 用**列表级**全局版本 [KugouApiClient.lastKnownPlaylistTotalVer]
+  /// （`/user/playlist` 响应的 `data.total_ver`）：v4 modify_list 的乐观锁是
+  /// 整个歌单列表的版本，不是 brief 里逐条的 `list_ver`。
+  ///
+  /// 编辑模式里的编辑笔只出现在自建歌单封面上，故 type 固定 0（自建）。
+  Future<void> _showEditPlaylistDialog(KugouPlaylistBrief playlist) async {
     final api = KugouApiClient();
     if (!api.isLoggedIn) {
       showToast('请先登录', long: true);
       return;
     }
-    final changed = await AdaptiveNav.openDetail<bool>(
+    final changed = await showEditPlaylistDialog(
       context,
-      (_) => PlaylistEditPage(
-        playlist: playlist.toPlaylist(),
-        totalVer: api.lastKnownPlaylistTotalVer,
-        type: _isCreated(playlist) ? 0 : 1,
-      ),
+      playlist: playlist.toPlaylist(),
+      totalVer: api.lastKnownPlaylistTotalVer,
+      type: 0,
     );
-    if (changed == true && mounted) {
+    if (changed && mounted) {
       _loadPlaylists(forceNoCache: true, showLoading: false);
     }
   }
@@ -865,35 +943,25 @@ class _FavoritesPageState extends State<FavoritesPage>
     });
   }
 
-  /// tab 切换完成后自动退出批量管理模式（避免歌单/专辑选中错位）
+  /// tab 切换完成后重建页签选中态，并自动退出批量管理模式（避免歌单/专辑选中错位）
   void _onTabChanged() {
-    if (!_tabController.indexIsChanging && _isManaging) {
-      _exitManageMode();
+    if (_tabController.indexIsChanging) return;
+    if (_isManaging) {
+      _exitManageMode(); // 内部已 setState
+    } else if (mounted) {
+      setState(() {}); // 页签移入 body 后由父页重建选中态
     }
   }
 
   Future<void> _deleteSelectedPlaylists() async {
     if (_selectedIndices.isEmpty) return;
 
-    final confirm = await showDialog<bool>(
+    final confirm = await showGlassConfirmDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('确认删除'),
-        content: Text('确定要删除选中的 ${_selectedIndices.length} 个歌单吗？'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: FilledButton.styleFrom(
-              backgroundColor: Theme.of(ctx).colorScheme.error,
-            ),
-            child: const Text('删除'),
-          ),
-        ],
-      ),
+      title: '确认删除',
+      content: '确定要删除选中的 ${_selectedIndices.length} 个歌单吗？',
+      confirmText: '删除',
+      destructive: true,
     );
 
     if (confirm != true) return;
@@ -944,25 +1012,12 @@ class _FavoritesPageState extends State<FavoritesPage>
   Future<void> _deleteSelectedAlbums() async {
     if (_selectedIndices.isEmpty) return;
 
-    final confirm = await showDialog<bool>(
+    final confirm = await showGlassConfirmDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('确认删除'),
-        content: Text('确定要删除选中的 ${_selectedIndices.length} 个专辑吗？'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: FilledButton.styleFrom(
-              backgroundColor: Theme.of(ctx).colorScheme.error,
-            ),
-            child: const Text('删除'),
-          ),
-        ],
-      ),
+      title: '确认删除',
+      content: '确定要删除选中的 ${_selectedIndices.length} 个专辑吗？',
+      confirmText: '删除',
+      destructive: true,
     );
 
     if (confirm != true) return;
@@ -1009,6 +1064,46 @@ class _FavoritesPageState extends State<FavoritesPage>
 
   // ==================== UI构建 ====================
 
+  /// 页签条：从原 AppBar.bottom 原样提取，参数全部保留。
+  Widget _buildTabStrip(TextTheme textTheme) {
+    return GlassTabBar(
+      labels: const ['歌单', '专辑', '歌手'],
+      selectedIndex: _tabController.index,
+      // 横滑时父页不一定重绘，指示器交给组件自己跟 controller 走。
+      indexAnimation: _tabController.animation,
+      indexOf: () => _tabController.index,
+      onSelect: (index) => _tabController.animateTo(index),
+      materialBuilder: () => TabBar(
+        controller: _tabController,
+        // 图标与文字都比顶栏标题小一档；分组标题（_GroupSection）再小一档
+        labelStyle: textTheme.labelMedium?.copyWith(
+          fontWeight: FontWeight.w600,
+        ),
+        unselectedLabelStyle: textTheme.labelMedium,
+        labelPadding: const EdgeInsets.symmetric(
+          vertical: AppSpacing.xxs,
+        ),
+        tabs: const [
+          Tab(
+            height: 52,
+            icon: Icon(Icons.queue_music, size: 18),
+            text: '歌单',
+          ),
+          Tab(
+            height: 52,
+            icon: Icon(Icons.album, size: 18),
+            text: '专辑',
+          ),
+          Tab(
+            height: 52,
+            icon: Icon(Icons.person, size: 18),
+            text: '歌手',
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
@@ -1020,7 +1115,14 @@ class _FavoritesPageState extends State<FavoritesPage>
         _exitManageMode();
       },
       child: Scaffold(
-        appBar: AppBar(
+        // 玻璃模式：body 延伸到顶栏下，页签后面的列表内容才能透出玻璃。
+        extendBodyBehindAppBar: glassAppBarFloats(),
+        // 五件套统一走 [glassAppBar]。本页顶栏有页签（bottom），遮罩只能
+        // 盖到「状态栏 + 工具栏」，否则页签被糊住、透不出下方内容。
+        appBar: glassAppBar(
+          context,
+          leading: glassBackLeading(context),
+          maskHeight: glassAppBarMaskHeight(context),
           // 统一对齐规则：作为底部导航栏一级页面时左对齐，被 push 成二级页面时居中
           centerTitle: centerPageTitle(context, tabId: 'favorites'),
           title: Text(
@@ -1028,68 +1130,140 @@ class _FavoritesPageState extends State<FavoritesPage>
             style: textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w600),
           ),
           actions: [
-            // 新建歌单入口已移到「我创建的歌单」分组标题右侧，
+            // 新建/导入/排序等常规操作已收敛到歌单分组头右侧的 ⋯ 弹层，
             // 这里只在批量管理模式下保留删除按钮。
             if (_isManaging)
-              IconButton(
+              AppIconButton(
                 icon: const Icon(Icons.delete),
                 onPressed: _managingTab == 1
                     ? _deleteSelectedAlbums
                     : _deleteSelectedPlaylists,
               ),
           ],
-          bottom: TabBar(
-            controller: _tabController,
-            // 图标与文字都比顶栏标题小一档；分组标题（_GroupSection）再小一档
-            labelStyle: textTheme.labelMedium?.copyWith(
-              fontWeight: FontWeight.w600,
-            ),
-            unselectedLabelStyle: textTheme.labelMedium,
-            labelPadding: const EdgeInsets.symmetric(vertical: AppSpacing.xxs),
-            tabs: const [
-              Tab(
-                height: 52,
-                icon: Icon(Icons.queue_music, size: 18),
-                text: '歌单',
-              ),
-              Tab(height: 52, icon: Icon(Icons.album, size: 18), text: '专辑'),
-              Tab(height: 52, icon: Icon(Icons.person, size: 18), text: '歌手'),
-            ],
-          ),
         ),
-        body: Column(
-          children: [
-            // 监听 dio 拦截器维护的全局网络状态：任意 dio 请求失败 → 显示 banner
-            ValueListenableBuilder<bool>(
-              valueListenable: KugouApiClient.networkReachable,
-              builder: (context, reachable, _) {
-                if (reachable) return const SizedBox.shrink();
-                return OfflineBanner(
-                  lastSyncTime: _lastSyncTime,
-                  onRetry: _retryFromBanner,
-                );
-              },
-            ),
-            Expanded(
-              // 大屏限宽：桌面/平板把 1936px 的窗口铺满会让单行拉到 1700px，
-              // 行尾图标被甩到最右、视线横跨整屏（用户反馈「不够高级」的
-              // 主要来源之一）。与其它页面同走 ContentWidth（92% 居中，
-              // 手机端无变化），只做限宽、不改任何行结构或交互。
-              child: ContentWidth(
-                child: TabBarView(
-                  controller: _tabController,
-                  physics: const TabSnapPhysics(),
-                  children: [
-                    _buildPlaylistsTab(),
-                    _buildAlbumsTab(),
-                    _buildArtistsTab(),
-                  ],
-                ),
-              ),
-            ),
-          ],
+        body: NotificationListener<ScrollNotification>(
+          // 只看纵向滚动：TabBarView 横滑切 tab 的 PageView 滚动要放过。
+          onNotification: _onVerticalScroll,
+          // 玻璃态把页签/离线横幅改成**浮层头部**，列表铺满整页从它背后滚过；
+          // 非玻璃态仍是原来的「占位头部 + Expanded 列表」，逐像素不变。
+          child: glassAppBarFloats()
+              ? _buildGlassBody(textTheme)
+              : _buildMaterialBody(textTheme),
         ),
       ),
+    );
+  }
+
+  /// 上下滚动的折叠判定（滞回防抖，形状与改造前逐字一致）。
+  bool _onVerticalScroll(ScrollNotification notification) {
+    if (notification.metrics.axis != Axis.vertical) return false;
+    final double pixels = notification.metrics.pixels;
+    // 滞回：>120 才收起、<20 才展开，中间区不动，避免临界抖动。
+    // 只在目标态与当前态不同时 setState，禁止每帧重建。
+    if (pixels > 120 && !_tabsCollapsed) {
+      setState(() => _tabsCollapsed = true);
+    } else if (pixels < 20 && _tabsCollapsed) {
+      setState(() => _tabsCollapsed = false);
+    }
+    return false; // 继续冒泡，下拉刷新等组件仍依赖该通知
+  }
+
+  /// 玻璃态 body：页签条 + 离线横幅是**浮层**，列表视口铺到 y=0 从它背后滚过。
+  ///
+  /// 页签若在 `Column` 里占位，列表只能从页签下方才开始，页签胶囊背后永远是
+  /// 空白页面底 —— 玻璃读起来就是一块实色（真机反馈「页签底下无法透过内容」，
+  /// 与云盘页 / 设置页同一条教训）。让位由 [GlassFloatingHeader] 按**实测**
+  /// 头部高度经 `MediaQuery.padding.top` 注入，收起页签时自动收缩。
+  Widget _buildGlassBody(TextTheme textTheme) {
+    return ContentWidth(
+      child: GlassFloatingHeader(
+        // 内衬必须在**页面 context** 求值：Scaffold 会给 body 注入
+        // `removeTopPadding` 的 MediaQuery，body 内读 viewPadding.top 恒为 0。
+        topInset: glassTopContentInset(context),
+        header: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _buildCollapsibleTabStrip(textTheme),
+            _buildOfflineBanner(),
+          ],
+        ),
+        child: Builder(
+          builder: (inner) {
+            // 让位值来自组件写进 MediaQuery.padding.top 的「内衬 + 实测头部高」。
+            // **必须显式读**：三处列表都自带 padding（底部要叠系统净空与胶囊
+            // 避让），ScrollView 一旦收到非 null padding 就不再消费 MediaQuery。
+            final double top = MediaQuery.paddingOf(inner).top;
+            return TabBarView(
+              controller: _tabController,
+              physics: const TabSnapPhysics(),
+              children: [
+                _buildPlaylistsTab(top),
+                _buildAlbumsTab(top),
+                _buildArtistsTab(top),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  /// 非玻璃态 body：改造前的结构原样保留（顶部内衬恒 0、头部占位）。
+  Widget _buildMaterialBody(TextTheme textTheme) {
+    return Column(
+      children: [
+        // 可折叠页签：与下方 TabBarView 同走 ContentWidth，保证胶囊
+        // 与列表内容左右基线一致。收起时高度归 0，Expanded 自动长高。
+        ContentWidth(child: _buildCollapsibleTabStrip(textTheme)),
+        _buildOfflineBanner(),
+        Expanded(
+          // 大屏限宽：桌面/平板把 1936px 的窗口铺满会让单行拉到 1700px，
+          // 行尾图标被甩到最右、视线横跨整屏（用户反馈「不够高级」的
+          // 主要来源之一）。与其它页面同走 ContentWidth（92% 居中，
+          // 手机端无变化），只做限宽、不改任何行结构或交互。
+          child: ContentWidth(
+            child: TabBarView(
+              controller: _tabController,
+              physics: const TabSnapPhysics(),
+              children: [
+                _buildPlaylistsTab(0),
+                _buildAlbumsTab(0),
+                _buildArtistsTab(0),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// 可折叠页签条（收起时高度归 0，AnimatedSize 过渡）。
+  Widget _buildCollapsibleTabStrip(TextTheme textTheme) {
+    return AnimatedSize(
+      duration: const Duration(milliseconds: 200),
+      curve: Curves.easeInOut,
+      clipBehavior: Clip.hardEdge,
+      alignment: Alignment.topCenter,
+      child: _tabsCollapsed
+          ? const SizedBox(width: double.infinity)
+          : SizedBox(
+              width: double.infinity,
+              child: _buildTabStrip(textTheme),
+            ),
+    );
+  }
+
+  /// 离线横幅：监听 dio 拦截器维护的全局网络状态，任意请求失败即显示。
+  Widget _buildOfflineBanner() {
+    return ValueListenableBuilder<bool>(
+      valueListenable: KugouApiClient.networkReachable,
+      builder: (context, reachable, _) {
+        if (reachable) return const SizedBox.shrink();
+        return OfflineBanner(
+          lastSyncTime: _lastSyncTime,
+          onRetry: _retryFromBanner,
+        );
+      },
     );
   }
 
@@ -1106,45 +1280,24 @@ class _FavoritesPageState extends State<FavoritesPage>
 
   // ==================== 歌单Tab ====================
 
-  Widget _buildPlaylistsTab() {
+  /// [topInset]：列表顶部让位。玻璃态由 [GlassFloatingHeader] 注入的
+  /// 「内衬 + 实测头部高」，非玻璃态为 0（页签在列表上方占位）。
+  Widget _buildPlaylistsTab(double topInset) {
     if (_isLoadingPlaylists) {
       return const Center(child: M3ELoadingIndicator());
     }
 
     if (_playlists.isEmpty) {
-      return Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(
-              Icons.queue_music,
-              size: 64,
-              color: Theme.of(
-                context,
-              ).colorScheme.onSurfaceVariant.withValues(alpha: 0.3),
-            ),
-            const Gap(AppSpacing.lg),
-            Text(
-              '还没有歌单',
-              style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              ),
-            ),
-            const Gap(AppSpacing.sm),
-            Text(
-              '去发现页找找喜欢的歌单吧',
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              ),
-            ),
-            const Gap(AppSpacing.lg),
-            // 空列表时分组标题不渲染，这里补一个新建歌单入口
-            FilledButton.tonalIcon(
-              onPressed: _showCreatePlaylistDialog,
-              icon: const Icon(Icons.add),
-              label: const Text('新建歌单'),
-            ),
-          ],
+      // 空态统一走 AppEmptyState（图标 48 + titleMedium + bodySmall，全站同一契约）；
+      // 空列表时分组标题不渲染，这里保留新建歌单入口作引导
+      return AppEmptyState(
+        icon: Icons.queue_music,
+        title: '还没有歌单',
+        subtitle: '去发现页找找喜欢的歌单吧',
+        action: FilledButton.tonalIcon(
+          onPressed: _showCreatePlaylistDialog,
+          icon: const Icon(Icons.add),
+          label: const Text('新建歌单'),
         ),
       );
     }
@@ -1165,13 +1318,16 @@ class _FavoritesPageState extends State<FavoritesPage>
           controller: _scrollController,
           // 内容不满一屏时也能下拉（M3EPullToRefreshIndicator 依赖 overscroll）
           physics: const AlwaysScrollableScrollPhysics(),
-          // 底部叠加系统手势条（小横条）高度，避免末项被压住
+          // 底部叠加系统手势条（小横条）高度，避免末项被压住；
+          // 顶部内衬让内容能滚到页签后面（玻璃态由浮层注入，非玻璃态为 0）。
           padding: EdgeInsets.only(
-            top: AppSpacing.sm,
-            bottom: AppSpacing.sm + MediaQuery.paddingOf(context).bottom,
+            top: topInset + AppSpacing.sm,
+            bottom: AppSpacing.sm +
+                MediaQuery.paddingOf(context).bottom +
+                floatingPlayerBottomAvoidance(context),
           ),
           children: [
-            // 分组标题常驻（即使暂无自建歌单），保证右侧「+」新建入口始终可达
+            // 分组标题常驻（即使暂无自建歌单），保证分组操作入口始终可达
             _GroupSection(
               title: '我创建的歌单',
               expanded: _createdExpanded,
@@ -1184,29 +1340,9 @@ class _FavoritesPageState extends State<FavoritesPage>
               keyFor: _playlistKey,
               onBuildTile: (playlist) =>
                   _buildPlaylistTile(playlist, _playlists.indexOf(playlist)),
-              // 新建歌单：原顶栏右上角的 "+" 移到此处；排序按钮靠最右
-              trailing: _isManaging
-                  ? null
-                  : Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (_reorderingGroup != 1) ...[
-                          IconButton(
-                            icon: const Icon(Icons.input, size: 20),
-                            visualDensity: VisualDensity.compact,
-                            tooltip: '导入外部歌单',
-                            onPressed: _openImportPlaylistPage,
-                          ),
-                          IconButton(
-                            icon: const Icon(Icons.add, size: 20),
-                            visualDensity: VisualDensity.compact,
-                            tooltip: '新建歌单',
-                            onPressed: _showCreatePlaylistDialog,
-                          ),
-                        ],
-                        _buildPlaylistSortButton(1),
-                      ],
-                    ),
+              // 新建/导入/排序/批量管理收进 ⋯ 弹层：分组头只留一个操作点，
+              // 该组进入排序模式时原位变 ✓ 退出按钮
+              trailing: _isManaging ? null : _buildGroupTrailing(1),
             ),
             if (_collectedPlaylists.isNotEmpty)
               _GroupSection(
@@ -1221,9 +1357,7 @@ class _FavoritesPageState extends State<FavoritesPage>
                 keyFor: _playlistKey,
                 onBuildTile: (playlist) =>
                     _buildPlaylistTile(playlist, _playlists.indexOf(playlist)),
-                trailing: _isManaging
-                    ? null
-                    : _buildPlaylistSortButton(2),
+                trailing: _isManaging ? null : _buildGroupTrailing(2),
               ),
             // 底部加载更多指示器
             if (_isLoadingMorePlaylists)
@@ -1250,21 +1384,148 @@ class _FavoritesPageState extends State<FavoritesPage>
     );
   }
 
-  /// 分组标题右侧的排序按钮：点击进入自由排序模式（长按拖拽调整顺序），
-  /// 排序模式下变为「完成」勾选，点击退出排序模式。
-  Widget _buildPlaylistSortButton(int group) {
+  /// 分组头 trailing：常规态只留一个 ⋯（导入/新建/排序/批量管理收进弹层，
+  /// 页面不再摆一排按钮）；该组处于排序模式时原位变 ✓，点击退出排序
+  /// （退出语义与旧排序按钮一致：同步该组顺序到云端）。
+  Widget _buildGroupTrailing(int group) {
     final cs = Theme.of(context).colorScheme;
-    final reordering = _reorderingGroup == group;
+    if (_reorderingGroup == group) {
+      return IconButton(
+        icon: Icon(Icons.check, size: 20, color: cs.primary),
+        visualDensity: VisualDensity.compact,
+        tooltip: '完成排序',
+        onPressed: () => _toggleReorderingGroup(group),
+      );
+    }
     return IconButton(
-      icon: Icon(
-        reordering ? Icons.check : Icons.sort,
-        size: 20,
-        color: reordering ? cs.primary : cs.onSurfaceVariant,
-      ),
+      icon: const Icon(Icons.more_horiz, size: 20),
       visualDensity: VisualDensity.compact,
-      tooltip: reordering ? '完成排序' : '自由排序',
-      onPressed: () => _toggleReorderingGroup(group),
+      tooltip: '更多操作',
+      onPressed: () => _showPlaylistGroupActions(group),
     );
+  }
+
+  /// 打开分组操作底部弹层：分组头原外露的 导入/新建/排序 按钮收敛于此。
+  ///
+  /// 容器结构照抄 user_center_page 的「账号管理」面板（本模块弹层标准范例）。
+  /// 走 [showGlassM3EModalSheet]：玻璃开换成 prism 玻璃托盘（拖拽把手 / 玻璃
+  /// 遮罩 / 圆角 / 底部净空由该层统一承担），玻璃关逐参数回落原
+  /// `showM3EModalBottomSheet`，两态下本函数的内容结构完全一致。
+  Future<void> _showPlaylistGroupActions(int group) async {
+    final created = group == 1;
+    final count = created
+        ? _createdPlaylists.length
+        : _collectedPlaylists.length;
+    await showGlassM3EModalSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      backgroundColor: Theme.of(context).colorScheme.surfaceContainerLow,
+      builder: (sheetCtx) {
+        final cs = Theme.of(sheetCtx).colorScheme;
+        final tt = Theme.of(sheetCtx).textTheme;
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(
+              AppSpacing.lg,
+              0,
+              AppSpacing.lg,
+              AppSpacing.lg,
+            ),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(sheetCtx).size.height * 0.7,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Text(
+                        created ? '我创建的歌单' : '我收藏的歌单',
+                        style: tt.titleMedium,
+                      ),
+                      const Spacer(),
+                      Text(
+                        '$count 个歌单',
+                        style: tt.bodySmall?.copyWith(
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const Gap(AppSpacing.sm),
+                  const Divider(height: 1),
+                  // m3e 弹层链路插入的是 material_ui 的同名 Material，
+                  // 内层 ListTile 必须自带一层透明 Material
+                  // （同 cloud_upload_queue_sheet.dart 的处理）。
+                  Material(
+                    type: MaterialType.transparency,
+                    child: Column(
+                      children: [
+                        if (created) ...[
+                          _groupActionRow(
+                            sheetCtx,
+                            Icons.add,
+                            '新建歌单',
+                            _showCreatePlaylistDialog,
+                          ),
+                          _groupActionRow(
+                            sheetCtx,
+                            Icons.input,
+                            '导入外部歌单',
+                            _openImportPlaylistPage,
+                          ),
+                        ],
+                        _groupActionRow(
+                          sheetCtx,
+                          Icons.sort,
+                          '手动排序',
+                          () => _toggleReorderingGroup(group),
+                        ),
+                        _groupActionRow(
+                          sheetCtx,
+                          Icons.checklist,
+                          '批量管理',
+                          () => _enterManageMode(0),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  /// 弹层菜单行：先关弹层再执行动作（沿用 song_list_item 弹层菜单的模式）。
+  /// TV 包 DpadFocusable 保证遥控可达（触屏路径零变化，模式同
+  /// library_page 的 _tvSheetRow）。
+  Widget _groupActionRow(
+    BuildContext sheetCtx,
+    IconData icon,
+    String label,
+    VoidCallback action,
+  ) {
+    void run() {
+      Navigator.pop(sheetCtx, true);
+      action();
+    }
+
+    final row = ListTile(
+      leading: Icon(
+        icon,
+        color: Theme.of(sheetCtx).colorScheme.onSurfaceVariant,
+      ),
+      title: Text(label),
+      onTap: run,
+    );
+    if (!kTvBuild) return row;
+    return DpadFocusable(onSelect: run, enabled: true, child: row);
   }
 
   /// 52×52 圆角封面图（含占位/错误兜底）。
@@ -1335,44 +1596,23 @@ class _FavoritesPageState extends State<FavoritesPage>
               radius: AppRadius.smAll,
               child: cover,
             ),
-            // 右下角一键播放角标：提示「点击封面即可从头播放」。
-            // 原实现是无底白三角 + 黑投影（硬编码黑白，项目明令禁止）。
-            // 改为主题主色实心圆徽：既有对比底色保证任意封面上可辨识，
-            // 又天然跟随动态取色。徽章不吃命中：包 IgnorePointer，点击仍落到封面。
-            if (!loading && !_isManaging && !reordering)
-              Positioned(
-                right: AppSpacing.xxs,
-                bottom: AppSpacing.xxs,
-                child: IgnorePointer(
-                  child: Container(
-                    width: 20,
-                    height: 20,
-                    decoration: BoxDecoration(
-                      color: cs.primary.withValues(alpha: 0.92),
-                      shape: BoxShape.circle,
-                    ),
-                    child: Icon(
-                      Icons.play_arrow_rounded,
-                      size: 14,
-                      color: cs.onPrimary,
-                    ),
-                  ),
-                ),
-              ),
-            if (loading)
-              Container(
-                // scrim 是 M3 语义遮罩色，替代硬编码黑色
-                color: cs.scrim.withValues(alpha: 0.45),
-                alignment: Alignment.center,
-                child: SizedBox(
-                  width: AppCapsule.cellIcon,
-                  height: AppCapsule.cellIcon,
-                  child: CircularProgressIndicator(
-                    strokeWidth: AppSpacing.xxs,
-                    color: cs.onPrimary,
-                  ),
-                ),
-              ),
+            // 封面状态机 overlay（空闲/预览/播放/暂停/加载，改版计划四）：
+            // 原右下角常驻圆徽角标已删除，统一由 overlay 表达。
+            // 只订阅「来源歌单 + 播放中」两个低频字段（Selector 值不变不重建），
+            // 不走整页 setState。整体不吃命中：包 IgnorePointer，点击仍落到封面。
+            Selector<PlayerProvider, (String?, bool)>(
+              selector: (_, p) => (p.playingSourcePlaylistId, p.isPlaying),
+              builder: (context, snap, _) {
+                final key = playlist.globalCollectionId ?? playlist.id;
+                return _PlaylistCoverOverlay(
+                  playlistKey: key,
+                  loading: loading,
+                  isSource: snap.$1 == key,
+                  isPlaying: snap.$2,
+                  preview: _previewPlaylistId == key,
+                );
+              },
+            ),
           ],
         ),
       ),
@@ -1382,7 +1622,7 @@ class _FavoritesPageState extends State<FavoritesPage>
     if (_isManaging || reordering) return clipped;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTap: loading ? null : () => _playPlaylistFromCover(playlist, index),
+      onTap: loading ? null : () => _onPlaylistCoverTap(playlist, index),
       child: clipped,
     );
   }
@@ -1463,9 +1703,10 @@ class _FavoritesPageState extends State<FavoritesPage>
                       ),
                     ),
                     const Gap(AppSpacing.xxs),
+                    // 副文本对齐项目行副标题标准档位（SongListItem 同款 labelSmall）
                     Text(
                       '${playlist.songCount} 首',
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
                         color: colorScheme.onSurfaceVariant,
                       ),
                     ),
@@ -1486,10 +1727,10 @@ class _FavoritesPageState extends State<FavoritesPage>
               // （excludeChildFocus），行内图标收不到焦点，故 TV 侧暂无入口。
               else if (!kTvBuild && !_isManaging && _isCreated(playlist))
                 IconButton(
-                  icon: const Icon(Icons.edit_outlined, size: 18),
+                  icon: const Icon(Icons.edit_outlined, size: 20),
                   visualDensity: VisualDensity.compact,
                   tooltip: '编辑歌单',
-                  onPressed: () => _openEditPlaylist(playlist),
+                  onPressed: () => _showEditPlaylistDialog(playlist),
                 ),
             ],
           ),
@@ -1512,32 +1753,18 @@ class _FavoritesPageState extends State<FavoritesPage>
 
   // ==================== 专辑Tab ====================
 
-  Widget _buildAlbumsTab() {
+  /// [topInset]：列表顶部让位（玻璃态由浮层头部注入，非玻璃态为 0）。
+  Widget _buildAlbumsTab(double topInset) {
     if (_isLoadingAlbums) {
       return const Center(child: M3ELoadingIndicator());
     }
 
     if (_albums.isEmpty) {
-      return Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(
-              Icons.album,
-              size: 64,
-              color: Theme.of(
-                context,
-              ).colorScheme.onSurfaceVariant.withValues(alpha: 0.3),
-            ),
-            const Gap(AppSpacing.lg),
-            Text(
-              '还没有收藏专辑',
-              style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              ),
-            ),
-          ],
-        ),
+      // 空态与歌单 Tab 同走 AppEmptyState，补副文案引导
+      return AppEmptyState(
+        icon: Icons.album,
+        title: '还没有收藏专辑',
+        subtitle: '去发现页找找喜欢的专辑吧',
       );
     }
 
@@ -1546,9 +1773,12 @@ class _FavoritesPageState extends State<FavoritesPage>
       // 卡片类内容按实宽自适应：手机竖屏（<600）保持单列，横屏 / 平板变宽后
       // 铺成多列横向卡片（计划 ⑥）。歌曲列表不走此组件、始终单列。
       child: AdaptiveContentGrid(
+        // 顶部内衬让内容能滚到页签后面。
         padding: EdgeInsets.only(
-          top: AppSpacing.sm,
-          bottom: AppSpacing.sm + MediaQuery.paddingOf(context).bottom,
+          top: topInset + AppSpacing.sm,
+          bottom: AppSpacing.sm +
+              MediaQuery.paddingOf(context).bottom +
+              floatingPlayerBottomAvoidance(context),
         ),
         targetExtent: 300,
         childAspectRatio: 3.5,
@@ -1569,9 +1799,6 @@ class _FavoritesPageState extends State<FavoritesPage>
     // 使用收藏记录中的专辑编号，保留原歌手和发行版本。
     final originalId = album.numericId;
     final isSelected = _selectedIndices.contains(index);
-    debugPrint(
-      '[AlbumTile] ${album.name}: originalId=$originalId',
-    );
 
     return InkWell(
       onTap: _isManaging
@@ -1585,9 +1812,6 @@ class _FavoritesPageState extends State<FavoritesPage>
               });
             }
           : () {
-              debugPrint(
-                '[AlbumTile] tapping ${album.name} -> albumGlobalCollectionId=$originalId',
-              );
               AdaptiveNav.openDetail(
                 context,
                 (_) => PlaylistPage(
@@ -1680,18 +1904,14 @@ class _FavoritesPageState extends State<FavoritesPage>
                   const Gap(AppSpacing.xxs),
                   Text(
                     '${album.songCount} 首',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
                       color: colorScheme.onSurfaceVariant,
                     ),
                   ),
                 ],
               ),
             ),
-            Icon(
-              Icons.chevron_right,
-              color: colorScheme.onSurfaceVariant,
-              size: 20,
-            ),
+            // 行尾不放箭头：与歌单行（改版计划四）口径统一，整行点击即进入
           ],
         ),
       ),
@@ -1700,32 +1920,18 @@ class _FavoritesPageState extends State<FavoritesPage>
 
   // ==================== 歌手Tab ====================
 
-  Widget _buildArtistsTab() {
+  /// [topInset]：列表顶部让位（玻璃态由浮层头部注入，非玻璃态为 0）。
+  Widget _buildArtistsTab(double topInset) {
     if (_isLoadingArtists) {
       return const Center(child: M3ELoadingIndicator());
     }
 
     if (_artists.isEmpty) {
-      return Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(
-              Icons.person,
-              size: 64,
-              color: Theme.of(
-                context,
-              ).colorScheme.onSurfaceVariant.withValues(alpha: 0.3),
-            ),
-            const Gap(AppSpacing.lg),
-            Text(
-              '还没有关注歌手',
-              style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              ),
-            ),
-          ],
-        ),
+      // 空态与歌单/专辑 Tab 同走 AppEmptyState，补副文案引导
+      return AppEmptyState(
+        icon: Icons.person,
+        title: '还没有关注的歌手',
+        subtitle: '去发现页找找喜欢的歌手吧',
       );
     }
 
@@ -1734,9 +1940,12 @@ class _FavoritesPageState extends State<FavoritesPage>
       // 卡片类内容按实宽自适应：手机竖屏（<600）保持单列，变宽后铺成多列
       // 横向卡片（计划 ⑥）。
       child: AdaptiveContentGrid(
+        // 顶部内衬让内容能滚到页签后面。
         padding: EdgeInsets.only(
-          top: AppSpacing.sm,
-          bottom: AppSpacing.sm + MediaQuery.paddingOf(context).bottom,
+          top: topInset + AppSpacing.sm,
+          bottom: AppSpacing.sm +
+              MediaQuery.paddingOf(context).bottom +
+              floatingPlayerBottomAvoidance(context),
         ),
         targetExtent: 300,
         childAspectRatio: 3.5,
@@ -1825,11 +2034,6 @@ class _FavoritesPageState extends State<FavoritesPage>
                   ),
                 ],
               ),
-            ),
-            Icon(
-              Icons.chevron_right,
-              color: colorScheme.onSurfaceVariant,
-              size: 20,
             ),
           ],
         ),
@@ -1939,7 +2143,7 @@ class _GroupSection extends StatefulWidget {
   /// 歌单的稳定 key（reordering 为 true 时必填，供拖拽列表去重）。
   final String Function(KugouPlaylistBrief)? keyFor;
 
-  /// 标题行最右侧的附加控件（如「我创建的歌单」的新建按钮）。
+  /// 标题行最右侧的附加控件（如分组头收敛后的 ⋯ 操作入口）。
   final Widget? trailing;
 
   const _GroupSection({
@@ -2018,74 +2222,71 @@ class _GroupSectionState extends State<_GroupSection>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: InkWell(
-                onTap: widget.onToggle,
-                child: Padding(
-                  // 分组标题属于「组与组」的分界：上间距放宽（xl）成节奏，
-                  // 下间距收紧（xs）让它贴近自己那一组，分组关系才立得住。
-                  padding: const EdgeInsets.only(
-                    left: AppSpacing.lg,
-                    right: AppSpacing.lg,
-                    top: AppSpacing.xl,
-                    bottom: AppSpacing.xs,
-                  ),
-                  child: Row(
-                    children: [
-                      AnimatedRotation(
-                        turns: widget.expanded ? 0.5 : 0.0,
-                        duration: const Duration(milliseconds: 200),
-                        curve: Curves.easeInOut,
-                        child: Icon(
-                          Icons.expand_more,
-                          color: colorScheme.onSurfaceVariant,
-                          size: 18,
-                        ),
-                      ),
-                      const Gap(AppSpacing.xs),
-                      // 分组标题：原为 labelSmall(11) 比行标题(14) 还小，层级倒挂
-                      // （页面上最不重要的字反而是分区标题）。升到 labelLarge(14/w600)，
-                      // 用字重与行标题区分，字号不再倒挂。
-                      Text(
-                        widget.title,
-                        style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                          fontWeight: FontWeight.w600,
-                          color: colorScheme.onSurface,
-                        ),
-                      ),
-                      const Gap(AppSpacing.sm),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: AppSpacing.sm,
-                          vertical: AppSpacing.xxs,
-                        ),
-                        decoration: ShapeDecoration(
-                          color: colorScheme.surfaceContainerHighest,
-                          shape: const StadiumBorder(),
-                        ),
-                        child: Text(
-                          '${widget.playlists.length}',
-                          style:
-                              Theme.of(context).textTheme.labelSmall?.copyWith(
-                                    color: colorScheme.onSurfaceVariant,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                        ),
-                      ),
-                    ],
+        InkWell(
+          onTap: widget.onToggle,
+          child: Padding(
+            // 分组标题属于「组与组」的分界：下间距收紧（xs）让它贴近
+            // 自己那一组；上间距从 xl 收到 md，压缩分组头的纵向占位。
+            padding: const EdgeInsets.only(
+              left: AppSpacing.lg,
+              right: AppSpacing.lg,
+              top: AppSpacing.md,
+              bottom: AppSpacing.xs,
+            ),
+            child: Row(
+              children: [
+                AnimatedRotation(
+                  turns: widget.expanded ? 0.5 : 0.0,
+                  duration: const Duration(milliseconds: 200),
+                  curve: Curves.easeInOut,
+                  child: Icon(
+                    Icons.expand_more,
+                    color: colorScheme.onSurfaceVariant,
+                    size: 18,
                   ),
                 ),
-              ),
+                const Gap(AppSpacing.xs),
+                // 分组标题：原为 labelSmall(11) 比行标题(14) 还小，层级倒挂
+                // （页面上最不重要的字反而是分区标题）。升到 labelLarge(14/w600)，
+                // 用字重与行标题区分，字号不再倒挂。
+                Text(
+                  widget.title,
+                  style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: colorScheme.onSurface,
+                  ),
+                ),
+                const Gap(AppSpacing.sm),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.sm,
+                    vertical: AppSpacing.xxs,
+                  ),
+                  decoration: ShapeDecoration(
+                    color: colorScheme.surfaceContainerHighest,
+                    shape: const StadiumBorder(),
+                  ),
+                  child: Text(
+                    '${widget.playlists.length}',
+                    style:
+                        Theme.of(context).textTheme.labelSmall?.copyWith(
+                              color: colorScheme.onSurfaceVariant,
+                              fontWeight: FontWeight.w600,
+                            ),
+                  ),
+                ),
+                // trailing 与标题同处一个 Row 才能严格同线：原先放在外层 Row
+                // 的第二个子项、两个子项各自按行高居中——标题块带着上 xl/下 xs
+                // 的不对称内衬参与居中，文字视觉重心整体偏下，与居中的 ⋯ 错位
+                // （表现为「标题置底、圆点居中」）。Spacer 把按钮推到行尾，
+                // 右基线与原先 Padding(right: lg) 一致。
+                if (widget.trailing != null) ...[
+                  const Spacer(),
+                  widget.trailing!,
+                ],
+              ],
             ),
-            if (widget.trailing != null)
-              Padding(
-                // 与行尾内容同一条右基线（行内右内衬是 lg）
-                padding: const EdgeInsets.only(right: AppSpacing.lg),
-                child: widget.trailing,
-              ),
-          ],
+          ),
         ),
         ClipRect(
           child: SizeTransition(
@@ -2145,6 +2346,238 @@ class _GroupSectionState extends State<_GroupSection>
           ),
         ),
       ],
+    );
+  }
+}
+
+/// 歌单封面 overlay（收藏页歌单 Tab，52×52）：按队列来源与播放状态显示叠加层。
+///
+/// 状态与视觉（封面单击入口见 [_FavoritesPageState._onPlaylistCoverTap]）：
+/// - 空闲：无叠加；
+/// - 预览（空闲封面单击，3 秒超时退回）：遮罩 40% + 居中描边圆角三角；
+/// - 加载（一键播放进行中）：遮罩 + 进度环；
+/// - 播放（队列来源=该歌单且播放中）：遮罩 45% + 居中波动线；
+/// - 暂停（队列来源=该歌单且已暂停）：遮罩 45% + 居中描边圆角三角（常驻）。
+///
+/// 三角与波形是同一自绘元素的两种形态（[PlaylistCoverMorphPainter] 逐点
+/// 形变，t=0/1），
+/// 播放↔暂停为形态连贯变换（约 300ms），进入波形态振幅约 500ms ramp。
+/// 动效全部隐式动画（AnimatedContainer/AnimatedOpacity/AnimatedScale/
+/// AnimatedSwitcher/TweenAnimationBuilder）；唯一常驻动画是波形态的相位流动，
+/// 已挂共享 `PlayerFrameDriver`（挂/摘纪律照抄 wavy_playback_line.dart：
+/// TickerMode、前后台、不可见即摘）。TV 下 overlay 为纯视觉层
+/// （IgnorePointer），不影响 DpadFocusable 单停点语义。
+class _PlaylistCoverOverlay extends StatefulWidget {
+  const _PlaylistCoverOverlay({
+    required this.playlistKey,
+    required this.loading,
+    required this.isSource,
+    required this.isPlaying,
+    required this.preview,
+  });
+
+  /// 歌单稳定 key（globalCollectionId ?? id，与收藏页 [_playlistKey] 同口径）。
+  final String playlistKey;
+
+  /// 一键播放加载中（进度环）。
+  final bool loading;
+
+  /// 队列来源 = 该歌单。
+  final bool isSource;
+
+  final bool isPlaying;
+
+  /// 处于页面级预览态。
+  final bool preview;
+
+  @override
+  State<_PlaylistCoverOverlay> createState() => _PlaylistCoverOverlayState();
+}
+
+class _PlaylistCoverOverlayState extends State<_PlaylistCoverOverlay>
+    with TickerProviderStateMixin, WidgetsBindingObserver {
+  // —— 波形相位（挂/摘纪律照抄 wavy_playback_line.dart §10.3） ——
+  // 仅波形态推进相位，离开波形态（暂停/空闲/加载）即冻结并摘驱动；
+  // TickerMode 关闭（被路由覆盖/切 tab）与 App 退后台时同步摘除。
+  late final AnimationController _phase;
+  bool _phaseDriverBound = false;
+  bool _tickerModeMuted = false;
+  bool _appSuspended = false;
+
+  // 遮罩淡入 180ms、淡出 200ms（40%↔45% 档位过渡同走淡入口径，
+  // 与设计的 200ms 差 20ms、肉眼不可辨）。
+  static const Duration _maskIn = Duration(milliseconds: 180);
+  static const Duration _maskOut = Duration(milliseconds: 200);
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    // 波长 18px / 波速 20px/s → 一个周期 900ms（与 WavyPlaybackLine 同口径）。
+    _phase = AnimationController(vsync: this, duration: const Duration(milliseconds: 900));
+    _syncPhaseDriver();
+  }
+
+  /// 波形态目标：来源=该歌单且播放中且未被加载进度环接管。
+  bool get _waveWanted =>
+      widget.isSource && widget.isPlaying && !widget.loading;
+
+  /// 相位驱动需要运行：波形态 + TickerMode 开启 + 前台。
+  bool get _phaseWanted => _waveWanted && !_tickerModeMuted && !_appSuspended;
+
+  /// 唯一收口：仅在需要流动时挂共享 60fps 节拍（幂等）。
+  void _syncPhaseDriver() {
+    final shouldRun = _phaseWanted;
+    if (shouldRun == _phaseDriverBound) return;
+    if (shouldRun) {
+      PlayerFrameDriver.instance.addListener(_onPhaseTick);
+    } else {
+      PlayerFrameDriver.instance.removeListener(_onPhaseTick);
+    }
+    _phaseDriverBound = shouldRun;
+  }
+
+  /// 共享节拍回调：按一个波长周期步进相位（0→1 循环）。
+  void _onPhaseTick() {
+    final int ms = _phase.duration?.inMilliseconds ?? 0;
+    if (ms <= 0) return;
+    _phase.value =
+        (_phase.value + PlayerFrameDriver.step.inMilliseconds / ms) % 1.0;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final bool muted = !TickerMode.valuesOf(context).enabled;
+    if (muted == _tickerModeMuted) return;
+    _tickerModeMuted = muted;
+    _syncPhaseDriver();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final bool suspended = state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached;
+    if (suspended == _appSuspended) return;
+    _appSuspended = suspended;
+    _syncPhaseDriver();
+  }
+
+  @override
+  void didUpdateWidget(covariant _PlaylistCoverOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // 播放↔暂停/来源变化：重估相位驱动（离开波形态相位即冻结）。
+    _syncPhaseDriver();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    if (_phaseDriverBound) {
+      PlayerFrameDriver.instance.removeListener(_onPhaseTick);
+      _phaseDriverBound = false;
+    }
+    _phase.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final showPreviewIcon =
+        widget.preview && !widget.isSource && !widget.loading;
+    // 遮罩：预览约 40%、播放/暂停/加载 45%。取 M3 语义遮罩色 scrim
+    // （仓内既有先例），不硬编码黑白色。
+    final maskVisible = widget.loading || widget.isSource || widget.preview;
+    final maskAlpha = showPreviewIcon ? 0.40 : 0.45;
+    // 形变元素（三角↔波形）可见：预览态与播放/暂停态显示；空闲与加载隐藏。
+    final morphVisible = !widget.loading && (widget.isSource || widget.preview);
+
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            // 遮罩层：AnimatedContainer 同步承担「淡入/淡出」与
+            // 40%↔45% 档位过渡（同为隐式动画，无 Ticker 开销）。
+            AnimatedContainer(
+              duration: maskVisible ? _maskIn : _maskOut,
+              curve: Curves.easeOut,
+              color: cs.scrim.withValues(alpha: maskVisible ? maskAlpha : 0),
+            ),
+            // 加载进度环：AnimatedSwitcher 挂载/卸载，淡入淡出各 150ms
+            // （卸载即停转，不会在不可见时持续 tick）。
+            AnimatedSwitcher(
+              duration: const Duration(milliseconds: 150),
+              child: widget.loading
+                  ? Center(
+                      key: const ValueKey('cover-loading'),
+                      child: SizedBox(
+                        width: AppCapsule.cellIcon,
+                        height: AppCapsule.cellIcon,
+                        child: CircularProgressIndicator(
+                          strokeWidth: AppSpacing.xxs,
+                          color: cs.onPrimary,
+                        ),
+                      ),
+                    )
+                  : const SizedBox.shrink(key: ValueKey('cover-idle')),
+            ),
+            // 单一形变元素（居中）：三角(t=0)↔中央波形(t=1) 连贯形变，
+            // 预览与暂停同款圆角三角、播放态铺平为波动线。淡入 180ms +
+            // 缩放 0.85→1.0；淡出口径：加载接管 150ms，其余（空闲）200ms。
+            Center(
+              child: AnimatedOpacity(
+                opacity: morphVisible ? 1.0 : 0.0,
+                duration: morphVisible
+                    ? _maskIn
+                    : (widget.loading
+                          ? const Duration(milliseconds: 150)
+                          : _maskOut),
+                curve: Curves.easeOut,
+                child: AnimatedScale(
+                  scale: morphVisible ? 1.0 : 0.85,
+                  duration: _maskIn,
+                  curve: Curves.easeOut,
+                  child: SizedBox(
+                    // 宽 42 为波形全宽；高 26 容纳三角（圆角后 ≈21.3）+
+                    // 描边端帽外探，二者水平/垂直共用同一居中盒。
+                    width: 42,
+                    height: 26,
+                    child: TweenAnimationBuilder<double>(
+                      // morph t：播放↔暂停 300ms easeInOutCubic；
+                      // 换队列淡出时与形态复位并行（前半程形态基本保持当前形态）。
+                      tween: Tween(begin: 0.0, end: _waveWanted ? 1.0 : 0.0),
+                      duration: const Duration(milliseconds: 300),
+                      curve: Curves.easeInOutCubic,
+                      builder: (context, t, _) =>
+                          TweenAnimationBuilder<double>(
+                            // 振幅 ramp：进入波形态 0→2 约 500ms（替代原展开）。
+                            tween: Tween(
+                              begin: 0.0,
+                              end: _waveWanted ? 2.0 : 0.0,
+                            ),
+                            duration: const Duration(milliseconds: 500),
+                            curve: Curves.easeOut,
+                            builder: (context, amp, _) => CustomPaint(
+                              painter: PlaylistCoverMorphPainter(
+                                repaint: _phase,
+                                morphT: t,
+                                amplitude: amp,
+                                phase: _phase,
+                              ),
+                            ),
+                          ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

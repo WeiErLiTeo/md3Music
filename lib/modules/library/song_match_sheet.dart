@@ -1,5 +1,4 @@
 import 'package:dpad/dpad.dart';
-import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
@@ -12,6 +11,8 @@ import '../../data/models/song.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/song_match_provider.dart';
 import '../../services/kugou_api/kugou_models.dart';
+import '../../widgets/glass/glass_controls.dart';
+import '../../widgets/glass/glass_sheet.dart';
 import '../../widgets/smart_artwork_image.dart';
 
 /// 本地歌曲「匹配在线信息」弹层。
@@ -20,7 +21,7 @@ import '../../widgets/smart_artwork_image.dart';
 /// 手动匹配（覆盖自动结果）。匹配生效后：无内嵌封面时用在线封面兜底、
 /// 歌词走在线精确检索、评论区按在线歌曲拉取。
 Future<void> showSongMatchSheet(BuildContext context, Song song) async {
-  await showM3EModalBottomSheet(
+  await showGlassM3EModalSheet(
     context: context,
     // 与 SongListItem 更多菜单同一口径：实色背景，避免透出封面/壁纸难辨认
     backgroundColor: Theme.of(context).colorScheme.surfaceContainerLow,
@@ -253,7 +254,7 @@ class _SongMatchSheetState extends State<_SongMatchSheet> {
                 ),
               ),
               // 单曲偏好：写进这首歌自己的匹配记录，不全局生效
-              SwitchListTile(
+              AppSwitchTile(
                 dense: true,
                 title: const Text('使用在线歌词（覆盖内嵌）'),
                 value: info.preferOnlineLyrics,
@@ -262,7 +263,7 @@ class _SongMatchSheetState extends State<_SongMatchSheet> {
                   match.setUseOnlineLyrics(widget.song, value);
                 },
               ),
-              SwitchListTile(
+              AppSwitchTile(
                 dense: true,
                 title: const Text('使用在线封面（覆盖内嵌）'),
                 value: info.preferOnlineCover,

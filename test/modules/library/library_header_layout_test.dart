@@ -102,7 +102,8 @@ void main() {
     );
     expect(delta, closeTo(0, .1), reason: '竖屏五个分类的整体中点应位于页面中线');
     expect(portraitFab, 1);
-    expect(inAppBar, isTrue);
+    expect(find.byIcon(Icons.add), findsOneWidget);
+    expect(inAppBar, isFalse);
     expect(landscapeFab, 0);
     expect(add.center.dy, closeTo(category.center.dy, 1));
     expect(add.center.dx, greaterThan(category.right));
@@ -151,17 +152,29 @@ void main() {
     });
   }
 
-  testWidgets('横屏空库仍可从右上角打开扫描', (tester) async {
-    await pump(tester, const Size(900, 420), withMusic: false);
-    expect(find.byType(M3EFab), findsNothing);
-    await tester.tap(find.byKey(const ValueKey('library_scan_toolbar')));
-    await tester.pumpAndSettle();
-    expect(
-      find.descendant(of: find.byType(ListTile), matching: find.text('扫描音乐')),
-      findsOneWidget,
-    );
-    expect(tester.takeException(), isNull);
-  });
+  for (final size in const [Size(900, 420), Size(500, 420)]) {
+    testWidgets('横屏空库仍可从右上角打开扫描 $size', (tester) async {
+      await pump(tester, size, withMusic: false);
+      expect(find.byType(M3EFab), findsNothing);
+      expect(find.byKey(const ValueKey('library_scan_toolbar')), findsOneWidget);
+      expect(find.byIcon(Icons.add), findsOneWidget);
+      final inAppBar = find
+          .ancestor(of: find.byIcon(Icons.add), matching: find.byType(AppBar))
+          .evaluate()
+          .isNotEmpty;
+      expect(inAppBar, isTrue, reason: '空库仅保留标题栏扫描入口');
+      await tester.tap(find.byKey(const ValueKey('library_scan_toolbar')));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: find.byType(ListTile),
+          matching: find.text('扫描音乐'),
+        ),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('大字体竖屏保留居中配置与可滚动分类', (tester) async {
     await pump(tester, const Size(320, 700), scale: 1.5);

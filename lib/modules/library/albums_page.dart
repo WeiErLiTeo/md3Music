@@ -3,6 +3,7 @@ import '../../widgets/app_empty_state.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/layout/adaptive_navigator.dart';
+import '../../core/layout/glass_dock_raise.dart';
 import '../../core/layout/responsive_layout.dart';
 import '../../data/models/album.dart';
 import '../../data/models/song.dart';
@@ -13,11 +14,15 @@ import '../../widgets/album_card.dart';
 import '../../widgets/app_animation.dart';
 import '../../widgets/song_list_item.dart';
 import '../player/secondary_mini_player.dart';
+import '../../widgets/scroll_aware_app_bar.dart';
 
 class AlbumsPage extends StatefulWidget {
   final List<Album> albums;
 
-  const AlbumsPage({super.key, required this.albums});
+  /// 网格顶部内衬：玻璃态传入顶栏总高，内容滚到栏下时可被页签玻璃采样。
+  final double topInset;
+
+  const AlbumsPage({super.key, required this.albums, this.topInset = 0});
 
   @override
   State<AlbumsPage> createState() => _AlbumsPageState();
@@ -81,7 +86,14 @@ class _AlbumsPageState extends State<AlbumsPage> {
         final gridView = GridView.builder(
           // 列数变化时让 AnimatedSwitcher 识别为新 child，触发淡入淡出过渡
           key: ValueKey(crossAxisCount),
-          padding: const EdgeInsets.all(16),
+          padding: EdgeInsets.fromLTRB(
+            16,
+            widget.topInset + 16,
+            16,
+            16 +
+                MediaQuery.paddingOf(context).bottom +
+                floatingPlayerBottomAvoidance(context),
+          ),
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: crossAxisCount,
             childAspectRatio: 0.72,
@@ -149,6 +161,7 @@ class AlbumSongsPage extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
+        leading: glassBackLeading(context),
         title: Text(
           album.name,
           style: Theme.of(context).textTheme.titleLarge?.copyWith(
