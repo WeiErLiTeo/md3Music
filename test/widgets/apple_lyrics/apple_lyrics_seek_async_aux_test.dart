@@ -157,7 +157,10 @@ void main() {
       expect(s.auxTargetForTest(0), 0.0,
           reason: '无翻译时目标必须为 0');
 
-      // —— 阶段 2：翻译异步合并（模拟第二包到达），首行开始展开
+      // —— 阶段 2：翻译异步合并（模拟第二包到达），首行开始展开。
+      // 先推进过首行起点（800ms）：「尚未开唱」期间首行不是当前行、副行目标
+      // 恒为 0（开唱前常亮已修复），必须开唱后才轮到翻译展开的几何验证。
+      pos.value = const Duration(milliseconds: 1000);
       await tester.pumpWidget(
         MaterialApp(
           home: _Host(

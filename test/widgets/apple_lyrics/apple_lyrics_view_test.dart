@@ -975,6 +975,120 @@ void main() {
     });
   });
 
+  // 回归：逐行歌词（LRC 行级，间奏点被禁用）首句在开唱前「常亮」。
+  //
+  // 根因：头部槽位的「无行激活」口径被间奏点开关绑死——enableInterludeDots=false
+  // 时槽位不登记，findCurrentLineIndex 的「早于第一行返回 0」兜底让首行从歌曲
+  // 开头就被当作当前行（放大 + 清晰 + 豁免模糊 + 副行展开），直到唱到才熄灭。
+  //
+  // 修复：「尚未开唱」（权威时间 < 首行起点且无槽位接管）与间奏点解耦，统一由
+  // _headSlotOwnsFocus 判定焦点 / 模糊豁免 / 副行目标；滚动定位仍以首行为准。
+  group('AppleLyricsView 逐行歌词：首句开唱前不常亮（无头部间奏点）', () {
+    const step = Duration(milliseconds: 16);
+
+    Future<void> pumpFrames(WidgetTester tester, int n) async {
+      for (int i = 0; i < n; i++) {
+        await tester.pump(step);
+      }
+    }
+
+    /// 逐行 LRC 夹具：首行 12s 起唱（长前奏），间奏点禁用（enableInterludeDots=false）。
+    Future<dynamic> mountLineLevel(
+      WidgetTester tester,
+      ValueNotifier<Duration> pos, {
+      int firstLineStartMs = 12000,
+    }) async {
+      SharedPreferences.setMockInitialValues({});
+      // 显式开启高斯模糊：验证「焦点翻转帧触发模糊等级重算」这条修复路径
+      //（默认关闭时 _cachedBlurLevels 不会同步）。
+      await LyricPreferences.instance.setUseGaussianBlur(true);
+      addTearDown(() => LyricPreferences.instance.reset());
+      tester.view.physicalSize = const Size(800, 600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 800,
+              height: 600,
+              child: AppleLyricsView(
+                lines: <LyricLine>[
+                  LyricLine(
+                    startTime: firstLineStartMs,
+                    duration: 4000,
+                    text: '逐行歌词第一句',
+                    translation: '第一行翻译',
+                  ),
+                  LyricLine(
+                    startTime: 30000,
+                    duration: 4000,
+                    text: '逐行歌词第二句',
+                    translation: '第二行翻译',
+                  ),
+                ],
+                currentTimeMs: 0,
+                positionListenable: pos,
+                isPlaying: true,
+                enableInterludeDots: false,
+              ),
+            ),
+          ),
+        ),
+      );
+      return tester.state(find.byType(AppleLyricsView));
+    }
+
+    testWidgets('长前奏期间首句按未播行渲染（暗态 + 模糊 + 缩小 + 无副行）',
+        (tester) async {
+      final pos = ValueNotifier<Duration>(const Duration(milliseconds: 2000));
+      addTearDown(pos.dispose);
+      final state = await mountLineLevel(tester, pos) as dynamic;
+
+      await pumpFrames(tester, 60);
+      expect(state.focusLineIndexForTest, -1,
+          reason: '开唱前没有任何行处于焦点（修复前：首行被当作当前行常亮）');
+      expect(state.currentLineIndexForTest, 0,
+          reason: '滚动定位仍以首行为准（居中），仅渲染口径不激活');
+      expect(state.blurLevelForTest(0), greaterThan(0),
+          reason: '首行必须参与模糊（修复前：当前行豁免模糊 → 常亮清晰）');
+      expect((state.blurLevelsForTest as Map)[0], greaterThan(0),
+          reason: '模糊等级缓存必须包含首行（焦点翻转帧触发重算）');
+      expect(state.lineScaleForTest(0), lessThan(0.99),
+          reason: '首行应按非当前行缩小（修复前：activeScale=1.0）');
+      expect(state.auxTargetForTest(0), 0.0,
+          reason: '开唱前副行不应展开');
+      expect(state.interludeDotsActiveForTest, isFalse,
+          reason: '逐行歌词禁用间奏点，不应有圆点');
+
+      // 首行唱到（12500ms > 12000ms）：焦点翻回首行，激活清晰 + 放大 + 副行展开
+      pos.value = const Duration(milliseconds: 12500);
+      await pumpFrames(tester, 60);
+      expect(state.focusLineIndexForTest, 0, reason: '开唱后焦点回到首行');
+      expect(state.blurLevelForTest(0), 0, reason: '当前行豁免模糊');
+      expect(state.blurLevelsForTest.containsKey(0), isFalse,
+          reason: '焦点翻转帧必须让首行退出模糊等级缓存');
+      expect(state.auxTargetForTest(0), 1.0, reason: '当前行副行展开');
+      expect(state.lineScaleForTest(0), greaterThan(0.99),
+          reason: '当前行放大到 activeScale');
+    });
+
+    testWidgets('首行 0s 起唱：不受影响（焦点直接为首行）', (tester) async {
+      final pos = ValueNotifier<Duration>(const Duration(milliseconds: 500));
+      addTearDown(pos.dispose);
+      final state =
+          await mountLineLevel(tester, pos, firstLineStartMs: 0) as dynamic;
+
+      await pumpFrames(tester, 30);
+      expect(state.focusLineIndexForTest, 0,
+          reason: '首行 0s 起唱时没有"尚未开唱"阶段，行为与修复前一致');
+      expect(state.blurLevelForTest(0), 0);
+      expect(state.auxTargetForTest(0), 1.0);
+    });
+  });
+
   // 回归：省电模式（eco）下 AM 歌词节奏点「最后收起」卡顿。
   //
   // 根因一（台阶卡顿，用例 1 直接护栏——曾实测该用例在旧的 30fps 累加器下失败）：

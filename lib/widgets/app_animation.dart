@@ -211,6 +211,10 @@ class _ShimmerLoadingState extends State<ShimmerLoading>
   /// [TickerMode] 是否被关闭（被不透明路由覆盖 / 切走 tab）。
   bool _tickerModeMuted = false;
 
+  /// 系统「减弱动态效果」（与 glass_chrome / prism_ui SkeletonPill 同口径）：
+  /// 为 true 时不挂帧驱动，骨架渲染为静态底色块。
+  bool _reduceMotion = false;
+
   /// App 是否退到后台（引擎不产帧，Timer 空转纯属唤醒浪费）。
   bool _appSuspended = false;
 
@@ -241,8 +245,10 @@ class _ShimmerLoadingState extends State<ShimmerLoading>
   void didChangeDependencies() {
     super.didChangeDependencies();
     final bool muted = !TickerMode.valuesOf(context).enabled;
-    if (muted == _tickerModeMuted) return;
+    final bool reduceMotion = MediaQuery.disableAnimationsOf(context);
+    if (muted == _tickerModeMuted && reduceMotion == _reduceMotion) return;
     _tickerModeMuted = muted;
+    _reduceMotion = reduceMotion;
     _syncDriver();
   }
 
@@ -257,12 +263,13 @@ class _ShimmerLoadingState extends State<ShimmerLoading>
     _syncDriver();
   }
 
-  /// 唯一收口：仅在「可见 + 前台」时挂共享 60fps 节拍（幂等）。
+  /// 唯一收口：仅在「可见 + 前台 + 未开减弱动效」时挂共享 60fps 节拍（幂等）。
   ///
   /// 原实现用 `repeat()`：控制器 Ticker 每帧 scheduleFrame，120Hz 屏上骨架屏
   /// 会让整页保持 120fps（AGENTS.md §10.1.1 / §10.4.1）。
   void _syncDriver() {
-    final bool shouldRun = !_tickerModeMuted && !_appSuspended;
+    final bool shouldRun =
+        !_tickerModeMuted && !_appSuspended && !_reduceMotion;
     if (shouldRun == _driverBound) return;
     if (shouldRun) {
       PlayerFrameDriver.instance.addListener(_onTick);
@@ -312,7 +319,11 @@ class _ShimmerLoadingState extends State<ShimmerLoading>
             _controller.value,
             diagonal: widget.diagonal,
             base: colorScheme.surfaceContainerHighest,
-            highlight: colorScheme.surfaceContainerLow,
+            // 高亮与底色解耦：surfaceBright 是色阶最亮档，浅色 / 深色 /
+            // OLED 纯黑（覆盖只改 Lowest~Highest）三态下都比 Highest 亮，
+            // 扫光恒为"高光掠过"；弃用 surfaceContainerLow——它在深色 /
+            // OLED 下比底色还暗，扫光会反转成暗影。
+            highlight: colorScheme.surfaceBright.withValues(alpha: 0.6),
             radius: widget.radius,
           ),
           child: SizedBox(

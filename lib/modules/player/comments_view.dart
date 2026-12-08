@@ -1,7 +1,7 @@
 import '../../widgets/comment_verification.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:dpad/dpad.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import 'package:flutter/rendering.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:provider/provider.dart';

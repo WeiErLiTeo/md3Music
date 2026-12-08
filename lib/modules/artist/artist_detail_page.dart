@@ -1,5 +1,5 @@
 import 'package:dpad/dpad.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 
 import '../../widgets/app_empty_state.dart';
 import 'package:provider/provider.dart';
@@ -26,6 +26,7 @@ import '../../widgets/glass/glass_controls.dart';
 import '../../widgets/glass/glass_sheet.dart';
 import '../../widgets/glass/glass_top_mask.dart';
 import '../../widgets/m3e_sort_sheet.dart';
+import '../../widgets/m3e_shape_clip.dart';
 import '../../widgets/song_list_item.dart';
 import '../album/album_detail_page.dart';
 import '../player/mv_player_page.dart';
@@ -33,6 +34,7 @@ import '../player/secondary_mini_player.dart';
 import 'artist_media_grid.dart';
 import 'artist_album_list_builder.dart';
 import 'artist_photo_banner.dart';
+import 'artist_song_pager.dart';
 import 'artist_photo_header.dart';
 import 'artist_scroll_gate.dart';
 import 'artist_song_list_builder.dart';
@@ -80,7 +82,10 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
   int _fetchToken = 0;
 
   List<Song> _songs = [];
+  /// 整页闸门：歌手详情与歌曲第一页都回来才结束（期间整页转圈）。
   bool _isLoading = true;
+  /// 歌曲区闸门：第一页歌曲回来即关（列表渐进渲染，不再等全量分页）。
+  bool _songsLoading = true;
   String? _error;
   bool _isFollowing = false;
   bool _isFollowLoading = false;
@@ -443,35 +448,106 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
 
     setState(() {
       _isLoading = true;
+      _songsLoading = true;
       _error = null;
     });
 
-    try {
-      final api = KugouApiClient();
-      final artistId = widget.artistId;
-      final artistName = widget.artistName;
-      final currentSort = _artistSongSort;
+    final api = KugouApiClient();
+    final artistId = widget.artistId;
+    final artistName = widget.artistName;
+    final currentSort = _artistSongSort;
 
-      // 并行获取歌手详情和第一页歌曲
-      const batchSize = 500;
-      const maxPages = 100;
-      final detailFuture = api.getArtistDetail(artistId);
-      final firstPageFuture = api.getArtistAudios(
+    // 渐进式加载（对齐 EchoMusic PagedSongLoader）：
+    // 歌手详情与歌曲第一页并行——第一页回来即渲染列表，剩余页并发补页。
+    // 详情只富化 header 字段（简介/头像/专辑数/关注态），失败不阻断歌曲渲染。
+    final detailFuture = api.getArtistDetail(artistId);
+    // late：onComplete 闭包内引用自身（闭包执行时已赋值）
+    late final ArtistSongPager<KugouSongDetail> pager;
+    pager = ArtistSongPager<KugouSongDetail>(
+      fetch: (page, pagesize) async {
+        final res = await api.getArtistAudios(
+          artistId,
+          page: page,
+          pagesize: pagesize,
+          sort: currentSort,
+        );
+        return (
+          items: res?.songs ?? const <KugouSongDetail>[],
+          total: res?.total ?? 0,
+        );
+      },
+      dedupeKey: (s) => s.hash,
+      isCurrent: () => mounted && token == _fetchToken,
+      onBatch: (items, page) {
+        // 后台批次到达：增量上屏（token 已在 pager 侧校验）
+        _applySongs(items);
+      },
+      onComplete: () {
+        if (!mounted || token != _fetchToken) return;
+        // 全量完成：接口明显不足时用搜索补充（旧口径）
+        final expectedTotal = pager.total;
+        final all = pager.items;
+        if (all.isEmpty ||
+            (expectedTotal > 0 &&
+                all.length < expectedTotal &&
+                all.length < 30)) {
+          _supplementBySearch(
+            api,
+            artistId,
+            artistName,
+            all,
+            isCurrent: () => mounted && token == _fetchToken,
+          );
+        }
+      },
+      onError: (e) {
+        // 已渲染部分保留；首屏失败走 failed 分支不进这里提示
+        if (_songs.isNotEmpty) {
+          showToast('歌曲列表部分加载失败', long: true);
+        }
+      },
+    );
+
+    await pager.loadFirstPage();
+    if (!mounted || token != _fetchToken) return;
+
+    if (pager.failed) {
+      setState(() {
+        _error = '获取歌手歌曲失败';
+        _isLoading = false;
+        _songsLoading = false;
+      });
+      return;
+    }
+
+    if (pager.items.isEmpty) {
+      // 第一页为空：搜索兜底（与旧口径一致）
+      await _supplementBySearch(
+        api,
         artistId,
-        page: 1,
-        pagesize: batchSize,
-        sort: currentSort,
-        noCache: true,
+        artistName,
+        pager.items,
+        isCurrent: () => mounted && token == _fetchToken,
       );
-
-      final initial = await Future.wait([detailFuture, firstPageFuture]);
       if (!mounted || token != _fetchToken) return;
+      setState(() {
+        _isLoading = false;
+        _songsLoading = false;
+      });
+    } else {
+      // 首屏渲染：第一页已由 pager 的 onBatch 回调上屏，这里只开闸门
+      setState(() {
+        _isLoading = false;
+        _songsLoading = false;
+      });
+      // 后台并发补页（不 await：失败已由 pager 收敛为部分列表）
+      pager.loadRemaining();
+    }
 
-      final detail = initial[0] as KugouArtistDetail?;
-      final firstPage = initial[1] as KugouArtistAudios?;
-
-      // 获取歌手简介与头像（头像用于无写真时的 banner 兜底）
-      if (detail != null) {
+    // 详情富化：不阻塞歌曲渲染，到达即更新 header
+    detailFuture.then((detail) {
+      if (!mounted || token != _fetchToken || detail == null) return;
+      setState(() {
         if (detail.description != null &&
             detail.description!.isNotEmpty) {
           _description = detail.description;
@@ -486,80 +562,60 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
         if (detail.hasFollowStatus) {
           _isFollowing = detail.isFollowed;
         }
-      }
-
-      // 一次性拉取全部歌曲
-      final allSongs = <KugouSongDetail>[];
-      if (firstPage != null && firstPage.songs.isNotEmpty) {
-        allSongs.addAll(firstPage.songs);
-        final total = firstPage.total;
-        final targetTotal = (total > 0) ? total : 999999;
-
-        int currentPage = 2;
-        while (allSongs.length < targetTotal && currentPage <= maxPages) {
-          if (!mounted || token != _fetchToken) return;
-          final pageResult = await api.getArtistAudios(
-            artistId,
-            page: currentPage,
-            pagesize: batchSize,
-            sort: currentSort,
-            noCache: true,
-          );
-          if (pageResult == null || pageResult.songs.isEmpty) break;
-          allSongs.addAll(pageResult.songs);
-          if (pageResult.songs.length < batchSize) break;
-          currentPage++;
-        }
-      }
-
-      // API 返回不足时，用搜索补充
-      final expectedTotal = firstPage?.total ?? 0;
-      if (allSongs.isEmpty || (expectedTotal > 0 && allSongs.length < expectedTotal && allSongs.length < 30)) {
-        final searchSongs = await _searchArtistSongs(api, artistId, artistName);
-        if (!mounted || token != _fetchToken) return;
-        if (searchSongs.isNotEmpty) {
-          final existingHashes = allSongs.map((s) => s.hash).toSet();
-          for (final song in searchSongs) {
-            if (!existingHashes.contains(song.hash)) {
-              allSongs.add(song);
-              existingHashes.add(song.hash);
-            }
-          }
-        }
-      }
-
-      if (!mounted || token != _fetchToken) return;
-
-      setState(() {
-        _songs = allSongs.map((s) {
-          final song = s.toSong();
-          return song.copyWith(artistId: song.artistId ?? artistId);
-        }).toList();
-        // 写真取图键：优先「本歌手独唱曲」。热门曲常是多歌手合作曲，上游
-        // `/images/audio` 按歌曲返回该曲**全部歌手**的写真，直接用第一首 hash
-        // 会让别人的照片混进本页轮播（缺陷修复）。
-        // 已有值时只做「非 solo → solo」的改善式替换：hot/new 切换会让本函数重跑，
-        // 无谓换键会让 banner 重新拉图、轮播跳回第 0 页。
-        final photoPick = pickArtistPhotoHash(
-          _songs,
-          artistId: artistId,
-          artistName: artistName,
-        );
-        if (_photoHash == null || (!_photoHashIsSolo && photoPick.isSolo)) {
-          _photoHash = photoPick.hash;
-          _photoHashIsSolo = photoPick.isSolo;
-        }
-        _isLoading = false;
-        _invalidateDisplaySongs();
       });
-    } catch (e) {
-      if (mounted && token == _fetchToken) {
-        setState(() {
-          _error = e.toString();
-          _isLoading = false;
-        });
+    });
+  }
+
+  /// 歌曲上屏（含写真取图键优选）。每批 / 首屏 / 搜索补充共用。
+  void _applySongs(List<KugouSongDetail> fetched) {
+    if (!mounted) return;
+    setState(() {
+      _songs = fetched.map((s) {
+        final song = s.toSong();
+        return song.copyWith(artistId: song.artistId ?? widget.artistId);
+      }).toList();
+      // 写真取图键：优先「本歌手独唱曲」。热门曲常是多歌手合作曲，上游
+      // `/images/audio` 按歌曲返回该曲**全部歌手**的写真，直接用第一首 hash
+      // 会让别人的照片混进本页轮播（缺陷修复）。
+      // 已有值时只做「非 solo → solo」的改善式替换：hot/new 切换会让本函数重跑，
+      // 无谓换键会让 banner 重新拉图、轮播跳回第 0 页。
+      final photoPick = pickArtistPhotoHash(
+        _songs,
+        artistId: widget.artistId,
+        artistName: widget.artistName,
+      );
+      if (_photoHash == null || (!_photoHashIsSolo && photoPick.isSolo)) {
+        _photoHash = photoPick.hash;
+        _photoHashIsSolo = photoPick.isSolo;
       }
+      _invalidateDisplaySongs();
+    });
+  }
+
+  /// 搜索补充并合入已有歌曲（hash 去重）。[existing] 为当前已上屏的接口数据。
+  Future<void> _supplementBySearch(
+    KugouApiClient api,
+    String artistId,
+    String artistName,
+    List<KugouSongDetail> existing, {
+    bool Function()? isCurrent,
+  }) async {
+    final searchSongs = await _searchArtistSongs(api, artistId, artistName);
+    if (isCurrent != null && !isCurrent()) return;
+    if (!mounted) return;
+    if (searchSongs.isEmpty) {
+      // 无补充：仅把已有数据上屏（首屏为空时落「暂无歌曲」空态）
+      if (existing.isNotEmpty) _applySongs(existing);
+      return;
     }
+    final existingHashes = <String>{for (final s in existing) s.hash};
+    final merged = <KugouSongDetail>[...existing];
+    for (final song in searchSongs) {
+      if (existingHashes.contains(song.hash)) continue;
+      existingHashes.add(song.hash);
+      merged.add(song);
+    }
+    _applySongs(merged);
   }
 
   /// 通过搜索获取该歌手的歌曲，用 artistId 精确匹配
@@ -926,10 +982,12 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
 
   /// 写真底缘的三按钮行：ⓘ 歌手详情 / ▶ 播放全部 / ☆ 关注。
   ///
-  /// 玻璃关闭时逐像素沿用原 M3EFilledButton 版式（tonal 56 / 主钮 80 / tonal
-  /// 56，间距 [AppSpacing.xl]）；开启后换成同一尺寸的正圆玻璃钮 —— 直径与
-  /// 间距完全一致，切换开关时整行不跳变。主钮靠图标色（primary）保留强调，
-  /// 关注态仍用 error 色。
+  /// 外形取自 m3e 原生 shapes：左「歌手详情」= 4 瓣 cookie、右「关注」= 8 角 sunny、
+  /// 中间「播放全部」= 128×56 胶囊（`M3EButtonShape.round` 在非正方形下即
+  /// stadium）。玻璃关时用 [m3eShapeClip] 把原 M3EFilledButton 裁出轮廓；玻璃开时
+  /// 换成同尺寸同轮廓的 [GlassShapeButton]（clipper 走同一套 `M3EClipper`），
+  /// 切换开关整行不跳变。图标色仍按强调程度区分：主钮 primary、侧钮 onSurface、
+  /// 关注态 error。
   Widget _buildPhotoActionRow(ColorScheme colorScheme) {
     // 玻璃开关与档位即时生效：设置页拨开关/切档时本页可能仍在栈内（不会重建），
     // 这里订阅而不是只读一次，切回来才是新的玻璃形态。
@@ -949,41 +1007,50 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
         _displaySongs.isNotEmpty ? _playAll : null;
     final VoidCallback? followAction = _isFollowLoading ? null : _toggleFollow;
 
+    // 左右两颗侧钮：参考图是 4 瓣 / 8 角的不规则形状，形状取自 m3e 的
+    // `Shapes` 目录（与 M3E 加载指示器同一套引擎），按钮本体不变、只裁外形。
     final Widget infoButton = _tvFocusableButton(
       infoAction,
       debugLabel: _description != null ? 'artist_info' : 'artist_info_disabled',
       glass
-          ? GlassCircleButton(
+          ? GlassShapeButton(
               onPressed: infoAction,
-              side: 56,
+              size: const Size.square(56),
+              shape: Shapes.c4SidedCookie,
               iconColor: colorScheme.onSurface,
               tooltip: _description != null ? '歌手详情' : '暂无歌手介绍',
               icon: const Icon(Icons.info_outline),
             )
-          : M3EFilledButton.tonal(
-              onPressed: infoAction,
-              tooltip: _description != null ? '歌手详情' : '暂无歌手介绍',
-              shape: M3EButtonShape.round,
-              decoration: M3EButtonDecoration(
-                fixedSize: const Size(56, 56),
-                padding: EdgeInsets.zero,
-                backgroundColor: _photoButtonBackground(colorScheme),
-                foregroundColor: _photoButtonForeground(colorScheme),
+          : m3eShapeClip(
+              Shapes.c4SidedCookie,
+              child: M3EFilledButton.tonal(
+                onPressed: infoAction,
+                tooltip: _description != null ? '歌手详情' : '暂无歌手介绍',
+                shape: M3EButtonShape.round,
+                decoration: M3EButtonDecoration(
+                  fixedSize: const Size(56, 56),
+                  padding: EdgeInsets.zero,
+                  backgroundColor: _photoButtonBackground(colorScheme),
+                  foregroundColor: _photoButtonForeground(colorScheme),
+                ),
+                child: const Icon(Icons.info_outline),
               ),
-              child: const Icon(Icons.info_outline),
             ),
     );
 
+    // 中间主钮：参考图是横向白色胶囊（127×56 dp），不是正圆。
+    // m3e 的 `M3EButtonShape.round` 圆角取高度一半，128×56 下天然是 stadium，
+    // 与参考图一致；不要换成 `Shapes.pill` —— 那个路径是斜的，拉伸后是蛋形。
     final Widget playButton = _tvFocusableButton(
       playAction,
       debugLabel: _displaySongs.isNotEmpty
           ? 'artist_play_all'
           : 'artist_play_all_disabled',
       glass
-          ? GlassCircleButton(
+          ? GlassShapeButton(
               onPressed: playAction,
-              side: 80,
-              iconSize: 36,
+              size: const Size(128, 56),
+              iconSize: 28,
               iconColor: colorScheme.primary,
               tooltip: '播放全部',
               icon: const Icon(Icons.play_arrow),
@@ -993,12 +1060,12 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
               tooltip: '播放全部',
               shape: M3EButtonShape.round,
               decoration: M3EButtonDecoration(
-                fixedSize: const Size(80, 80),
+                fixedSize: const Size(128, 56),
                 padding: EdgeInsets.zero,
                 backgroundColor: WidgetStatePropertyAll(colorScheme.primary),
                 foregroundColor: WidgetStatePropertyAll(colorScheme.onPrimary),
               ),
-              child: const Icon(Icons.play_arrow, size: 36),
+              child: const Icon(Icons.play_arrow, size: 28),
             ),
     );
 
@@ -1006,9 +1073,10 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
       followAction,
       debugLabel: 'artist_follow',
       glass
-          ? GlassCircleButton(
+          ? GlassShapeButton(
               onPressed: followAction,
-              side: 56,
+              size: const Size.square(56),
+              shape: Shapes.sunny,
               iconColor: _isFollowing ? colorScheme.error : colorScheme.onSurface,
               tooltip: _isFollowing ? '取消关注' : '关注歌手',
               icon: _isFollowLoading
@@ -1022,35 +1090,41 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
                           : Icons.favorite_border,
                     ),
             )
-          : M3EFilledButton.tonal(
-              onPressed: followAction,
-              tooltip: _isFollowing ? '取消关注' : '关注歌手',
-              shape: M3EButtonShape.round,
-              decoration: M3EButtonDecoration(
-                fixedSize: const Size(56, 56),
-                padding: EdgeInsets.zero,
-                backgroundColor: _photoButtonBackground(colorScheme),
-                foregroundColor: _photoButtonForeground(colorScheme),
+          : m3eShapeClip(
+              Shapes.sunny,
+              child: M3EFilledButton.tonal(
+                onPressed: followAction,
+                tooltip: _isFollowing ? '取消关注' : '关注歌手',
+                shape: M3EButtonShape.round,
+                decoration: M3EButtonDecoration(
+                  fixedSize: const Size(56, 56),
+                  padding: EdgeInsets.zero,
+                  backgroundColor: _photoButtonBackground(colorScheme),
+                  foregroundColor: _photoButtonForeground(colorScheme),
+                ),
+                child: _isFollowLoading
+                    ? const M3ELoadingIndicator(
+                        constraints:
+                            BoxConstraints.tightFor(width: 24, height: 24),
+                      )
+                    : Icon(
+                        _isFollowing
+                            ? Icons.favorite
+                            : Icons.favorite_border,
+                        color: _isFollowing ? colorScheme.error : null,
+                      ),
               ),
-              child: _isFollowLoading
-                  ? const M3ELoadingIndicator(
-                      constraints:
-                          BoxConstraints.tightFor(width: 24, height: 24),
-                    )
-                  : Icon(
-                      _isFollowing ? Icons.favorite : Icons.favorite_border,
-                      color: _isFollowing ? colorScheme.error : null,
-                    ),
             ),
     );
 
+    // 间距按参考图的 10~12 dp（原 24 dp 在加了胶囊主钮后会显得太散）。
     return Row(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
         infoButton,
-        const Gap(AppSpacing.xl),
+        const Gap(AppSpacing.md),
         playButton,
-        const Gap(AppSpacing.xl),
+        const Gap(AppSpacing.md),
         followButton,
       ],
     );
@@ -1482,7 +1556,7 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
                     _buildTabBarSliver(),
                     // 歌曲列表控制栏
                     if (_tab == _ArtistTab.songs &&
-                        (_songs.isNotEmpty || _isLoading))
+                        (_songs.isNotEmpty || _songsLoading))
                       SliverToBoxAdapter(
                         child: Padding(
                           padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
@@ -1596,6 +1670,12 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
                           title: '没有找到「$_searchQuery」相关的歌曲',
                         ),
                       )
+                    else if (_tab == _ArtistTab.songs &&
+                            _songsLoading &&
+                            _songs.isEmpty)
+                      // 首屏歌曲加载中：整页闸门已开（header/页签可见），
+                      // 歌曲区只占小指示，不再整页转圈
+                      _buildLoadingSliver(small: true)
                     else if (_tab == _ArtistTab.songs && _songs.isEmpty)
                       const SliverToBoxAdapter(
                         child: AppEmptyState(

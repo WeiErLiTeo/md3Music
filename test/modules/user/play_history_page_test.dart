@@ -129,6 +129,22 @@ void main() {
       expect(find.text('暂无本地歌曲播放记录'), findsOneWidget);
       expect(find.text('在线歌曲的播放记录请查看「云端历史」'), findsOneWidget);
     });
+
+    testWidgets('本地 Tab：播放全部只出现在顶栏，行内不再重复一颗', (tester) async {
+      await pumpPage(tester);
+
+      await tester.tap(find.text('本地歌曲').first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // 回归：顶栏 [SplitPlayAllEntry] 已提供播放入口，行内「共 N 首」那行
+      // 的旧 `TextButton.icon('播放全部')` 曾在非玻璃态同时渲染，同一页出现
+      // 两个播放入口。非 TV 构建下必须只有一个。
+      //
+      // 顶栏那颗是纯图标分体钮（无文字），行内那颗带「播放全部」文字，
+      // 所以按文字断言即可区分：有文字 = 旧的重复按钮又回来了。
+      expect(find.text('播放全部'), findsNothing);
+    });
   });
 }
 

@@ -31,7 +31,7 @@ import 'package:dpad/dpad.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:m3e_core/m3e_core.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 
 import '../../core/build_flags.dart';
 import '../../core/glass/glass_mode.dart';
@@ -364,10 +364,13 @@ class _ListenWrappedPageState extends State<ListenWrappedPage> {
       extendBodyBehindAppBar: glass,
       // 五件套（透明栏体 / 关 elevation / 关 tint / 栏底遮罩）统一走
       // [glassAppBar]；本页顶栏没有 bottom，遮罩铺满整条栏即可。
+      // chrome 必须显式 always：本页没有纵向滚动（故事卡是横向 PageView），
+      // 收不到 ScrollUpdateNotification，auto 会让遮罩永远不出现。
       appBar: glassAppBar(
         context,
         leading: glassBackLeading(context),
         title: const Text('年度总结'),
+        chrome: GlassAppBarChrome.always,
       ),
       body: _loading
           ? const Center(child: M3ELoadingIndicator())

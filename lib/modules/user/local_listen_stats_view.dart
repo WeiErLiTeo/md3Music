@@ -1,6 +1,6 @@
 import 'package:dpad/dpad.dart';
 import 'package:m3e_core/m3e_core.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import 'package:provider/provider.dart';
 
 import '../../core/build_flags.dart';

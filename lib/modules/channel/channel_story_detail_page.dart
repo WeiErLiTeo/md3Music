@@ -1,9 +1,10 @@
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import 'package:m3e_core/m3e_core.dart';
 import '../../widgets/md3_pull_to_refresh.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/glass/glass_mode.dart';
 import '../../providers/player_provider.dart';
 import '../../services/kugou_api/kugou_api_client.dart';
 import '../../services/kugou_api/kugou_models.dart';
@@ -159,7 +160,19 @@ class _ChannelStoryDetailPageState extends State<ChannelStoryDetailPage> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final tt = Theme.of(context).textTheme;
+    // 玻璃开关翻转时必须自己重建：GlassLayer 只换宿主 Scope，缓存的页面子树
+    // 不会重跑 build（charts_page 的既有教训）。
+    return ListenableBuilder(
+      listenable: kLiquidGlassEnabled,
+      builder: (context, _) => _buildScaffold(context, cs, tt),
+    );
+  }
+
+  Widget _buildScaffold(BuildContext context, ColorScheme cs, TextTheme tt) {
+    final bool glass = glassAppBarFloats();
     return Scaffold(
+      // 五件套第 1 条：body 顶到栏下，内容才能滚到浮顶栏背后被采样。
+      extendBodyBehindAppBar: glass,
       appBar: ScrollAwareAppBar(
         title: widget.title,
         scrollController: _scrollController,
@@ -172,6 +185,7 @@ class _ChannelStoryDetailPageState extends State<ChannelStoryDetailPage> {
               child: ListView(
                 controller: _scrollController,
                 padding: EdgeInsets.only(
+                  top: glassTopContentInsetWithMask(context),
                   bottom: glassBottomContentInset(context, min: 24),
                 ),
                 children: [

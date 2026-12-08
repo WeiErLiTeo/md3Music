@@ -8,7 +8,7 @@
 // 因此数值与标题都只作为 Text 展示，不含 ListTile，不会产生索引条目。
 import 'package:dpad/dpad.dart';
 import 'package:m3e_core/m3e_core.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 
 import '../../core/build_flags.dart';
 import '../../core/remote/remote_slider.dart';

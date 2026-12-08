@@ -74,8 +74,8 @@ class MainActivity : FlutterActivity() {
     private val TASK_CHANNEL = "com.md3music.md3music/task"
     private var pendingDesktopLyricAction: String? = null
     private var folderPickerResult: SafeReplyOnceResult? = null
-    private var fontPickerResult: MethodChannel.Result? = null
-    private var backgroundPickerResult: MethodChannel.Result? = null
+    private var fontPickerResult: SafeReplyOnceResult? = null
+    private var backgroundPickerResult: SafeReplyOnceResult? = null
     // 悬浮窗识曲 channel：MediaProjection 授权结果等原生→Dart 回调
     private var recognitionChannel: MethodChannel? = null
     // MV 画中画 channel：原生→Dart 回调 onPipModeChanged
@@ -94,24 +94,31 @@ class MainActivity : FlutterActivity() {
     /// （诊断包 android.log 4 次 FATAL，混淆栈 androidx.lifecycle.m.l 即 reply）。
     /// 第一次 reply 的 ROM 时序路径无法静态还原，故统一幂等：重复 reply 静默
     /// 丢弃并留日志，Dart 端拿到的仍是首次结果。
+    ///
+    /// 2026-12-07 车机（issue #277）复现同类崩溃：`request=10000`（字体选择器）
+    /// RESULT_CANCELED 时 `fontPickerResult?.success(null)` 抛
+    /// `Reply already submitted` → 播放中当场闪退。根因是当时只把本包装套给了
+    /// 文件夹选择器，字体/背景图两处仍是裸 `MethodChannel.Result`。三个 picker
+    /// 结果位现已全部改用它，新增 picker 必须同样包一层。
     private class SafeReplyOnceResult(
-        private val origin: MethodChannel.Result
+        private val origin: MethodChannel.Result,
+        private val label: String,
     ) : MethodChannel.Result {
         private val replied = java.util.concurrent.atomic.AtomicBoolean(false)
 
         override fun success(result: Any?) {
             if (replied.compareAndSet(false, true)) origin.success(result)
-            else Log.w("MainActivity", "folder picker 重复 success 已丢弃")
+            else Log.w("MainActivity", "$label 重复 success 已丢弃")
         }
 
         override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) {
             if (replied.compareAndSet(false, true)) origin.error(errorCode, errorMessage, errorDetails)
-            else Log.w("MainActivity", "folder picker 重复 error 已丢弃")
+            else Log.w("MainActivity", "$label 重复 error 已丢弃")
         }
 
         override fun notImplemented() {
             if (replied.compareAndSet(false, true)) origin.notImplemented()
-            else Log.w("MainActivity", "folder picker 重复 notImplemented 已丢弃")
+            else Log.w("MainActivity", "$label 重复 notImplemented 已丢弃")
         }
     }
 
@@ -1306,19 +1313,21 @@ class MainActivity : FlutterActivity() {
         folderPickerChannel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "pickFolder" -> {
-                    val safe = SafeReplyOnceResult(result)
+                    val safe = SafeReplyOnceResult(result, "folder picker")
                     folderPickerResult = safe
                     val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
                     }
                     try {
+                        SwipeExitPolicy.markPickerStarted()
                         startActivityForResult(intent, FOLDER_PICKER_REQUEST_CODE)
                     } catch (error: Exception) {
                         // TV 等系统普遍没有 DocumentsUI（ACTION_OPEN_DOCUMENT_TREE
                         // 无解析目标），未捕获的 ActivityNotFoundException 会直接
                         // 闪退。这里区分"打不开"（PICKER_UNAVAILABLE，Dart 侧兜底
                         // 内置目录选择弹层）与"用户取消"（success(null)）。
+                        SwipeExitPolicy.markPickerFinished()
                         Log.e("FolderPicker", "打开 SAF 目录选择器失败: ${error.message}")
                         folderPickerResult = null
                         // 走安全包装：即使 reply 已被 ROM 时序提交过也不会崩
@@ -1372,7 +1381,8 @@ class MainActivity : FlutterActivity() {
         fontPickerChannel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "pickFontFile" -> {
-                    fontPickerResult = result
+                    val safe = SafeReplyOnceResult(result, "font picker")
+                    fontPickerResult = safe
                     val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE)
                         // 主 MIME：font/ttf；EXTRA_MIME_TYPES 兼容 OTF 与未注册 MIME
@@ -1391,7 +1401,17 @@ class MainActivity : FlutterActivity() {
                         )
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
-                    startActivityForResult(intent, FONT_PICKER_REQUEST_CODE)
+                    try {
+                        SwipeExitPolicy.markPickerStarted()
+                        startActivityForResult(intent, FONT_PICKER_REQUEST_CODE)
+                    } catch (error: Exception) {
+                        // 无 DocumentsUI 的 ROM（部分车机/TV）会抛 ActivityNotFoundException，
+                        // 未捕获即闪退。这里回错误码，Dart 侧按「未选到」静默降级。
+                        SwipeExitPolicy.markPickerFinished()
+                        Log.e("FontPicker", "打开字体选择器失败: ${error.message}")
+                        fontPickerResult = null
+                        safe.error("PICKER_UNAVAILABLE", "系统文件选择器不可用: ${error.message}", null)
+                    }
                 }
                 else -> result.notImplemented()
             }
@@ -1408,7 +1428,8 @@ class MainActivity : FlutterActivity() {
         backgroundPickerChannel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "pickBackgroundImage" -> {
-                    backgroundPickerResult = result
+                    val safe = SafeReplyOnceResult(result, "background picker")
+                    backgroundPickerResult = safe
                     val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE)
                         type = "image/*"
@@ -1417,7 +1438,16 @@ class MainActivity : FlutterActivity() {
                                 Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
                         )
                     }
-                    startActivityForResult(intent, BACKGROUND_PICKER_REQUEST_CODE)
+                    try {
+                        SwipeExitPolicy.markPickerStarted()
+                        startActivityForResult(intent, BACKGROUND_PICKER_REQUEST_CODE)
+                    } catch (error: Exception) {
+                        // 同上：无系统图片选择器的 ROM 会抛 ActivityNotFoundException。
+                        SwipeExitPolicy.markPickerFinished()
+                        Log.e("BackgroundPicker", "打开图片选择器失败: ${error.message}")
+                        backgroundPickerResult = null
+                        safe.error("PICKER_UNAVAILABLE", "系统图片选择器不可用: ${error.message}", null)
+                    }
                 }
                 else -> result.notImplemented()
             }
@@ -1725,6 +1755,27 @@ class MainActivity : FlutterActivity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        // 选择器已回到本 Activity：解除「picker 在途」保护（见 SwipeExitPolicy）。
+        // 必须放在下面的分支之外——任何分支（含异常路径）都要解除，否则一旦漏掉
+        // 就会永久屏蔽「划掉后台自动退出」。
+        if (requestCode == FOLDER_PICKER_REQUEST_CODE ||
+            requestCode == FONT_PICKER_REQUEST_CODE ||
+            requestCode == BACKGROUND_PICKER_REQUEST_CODE
+        ) {
+            SwipeExitPolicy.markPickerFinished()
+        }
+        try {
+            handleActivityResult(requestCode, resultCode, data)
+        } catch (t: Throwable) {
+            // 兜底：任何 picker 结果处理异常都绝不能冒泡出 onActivityResult。
+            // `Failure delivering result` 会直接杀进程（issue #277 车机播放中闪退），
+            // 而这里能失败的只有「reply 已提交」「URI 权限」「拷贝文件」这类
+            // 非致命错误——记日志后让 Dart 侧按超时/失败态降级即可。
+            Log.e("MainActivity", "处理 activity result 失败（request=$requestCode）", t)
+        }
+    }
+
+    private fun handleActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (requestCode == FOLDER_PICKER_REQUEST_CODE) {
             if (resultCode == RESULT_OK && data?.data != null) {
                 val treeUri = data.data!!

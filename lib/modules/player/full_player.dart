@@ -5,7 +5,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:dpad/dpad.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import 'package:flutter/gestures.dart' show kPrimaryButton;
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart';
@@ -3765,32 +3765,39 @@ class _FullPlayerState extends State<FullPlayer>
     return SongDanmakuHost(
       cover: PlayerCoverShadow.wrap(
         shadowColor: colorScheme.shadow,
-        child: CoverSwitchPager(
-          key: _coverPagerKey,
-          side: side,
-          radius: kCoverMorphFullRadius,
-          pages: [
-            _buildPagerPage(
-              _pagerNeighborSong(player, -1),
-              colorScheme,
-              iconSize: iconSize,
-            ),
-            _buildCurrentPagerPage(
-              currentSong,
-              colorScheme,
-              iconSize: iconSize,
-              isPlaying: isPlaying,
-            ),
-            _buildPagerPage(
-              _pagerNeighborSong(player, 1),
-              colorScheme,
-              iconSize: iconSize,
-            ),
-          ],
-          canGoPrevious: _pagerNeighborSong(player, -1) != null,
-          canGoNext: _pagerNeighborSong(player, 1) != null,
-          onCommit: _onCoverPagerCommit,
-          onDragStarted: _onCoverPagerDragStarted,
+        // 「播放页封面滑动切歌」开关（设置 → 播放 → 列表与交互，默认开启）：
+        // 关掉只摘手势，pager 的 playChange/rebase 切歌过渡照旧。订阅镜像而非
+        // 读盘，设置页改完已打开的播放页即时生效，不必重进路由。
+        child: ValueListenableBuilder<bool>(
+          valueListenable: SettingsRepository.coverSwipeSwitchEnabled,
+          builder: (context, swipeEnabled, _) => CoverSwitchPager(
+            key: _coverPagerKey,
+            side: side,
+            radius: kCoverMorphFullRadius,
+            pages: [
+              _buildPagerPage(
+                _pagerNeighborSong(player, -1),
+                colorScheme,
+                iconSize: iconSize,
+              ),
+              _buildCurrentPagerPage(
+                currentSong,
+                colorScheme,
+                iconSize: iconSize,
+                isPlaying: isPlaying,
+              ),
+              _buildPagerPage(
+                _pagerNeighborSong(player, 1),
+                colorScheme,
+                iconSize: iconSize,
+              ),
+            ],
+            canGoPrevious: _pagerNeighborSong(player, -1) != null,
+            canGoNext: _pagerNeighborSong(player, 1) != null,
+            onCommit: _onCoverPagerCommit,
+            onDragStarted: _onCoverPagerDragStarted,
+            swipeEnabled: swipeEnabled,
+          ),
         ),
       ),
     );

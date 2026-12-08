@@ -31,15 +31,15 @@ class _IdlePlayer extends ChangeNotifier implements PlayerProvider {
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+  // 竖屏加号是 M3E 风格 FAB 菜单：点加号展开 pill 菜单（「扫描音乐」直触、
+  // 「添加扫描文件夹」/「排除文件夹」开管理面板、两个开关收进「更多设置」）。
   for (final action in [
-    '返回菜单',
-    '点击外部退出',
     '扫描音乐',
     '添加扫描文件夹',
-    '关闭排除管理',
-    '添加排除文件夹',
+    '排除文件夹',
     '过滤开关',
     '只扫描指定文件夹',
+    '点击外部退出',
     '切换分类',
   ]) {
     testWidgets('$action 不恢复输入焦点，主动搜索仍可输入', (tester) async {
@@ -74,6 +74,11 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      // 竖屏才有右下角 FAB 菜单（测试默认视口 800×600 是横屏，会走顶栏入口）。
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpAndSettle();
       await tester.tap(find.byType(TextField));
       await tester.pumpAndSettle();
       final focus = tester.widget<TextField>(find.byType(TextField)).focusNode!;
@@ -82,41 +87,42 @@ void main() {
       if (action == '切换分类') {
         await tester.tap(find.text('文件夹'));
       } else {
-        await tester.tap(find.byIcon(Icons.add));
+        // 点加号展开 FAB 菜单（跨图标库按 tooltip 定位触发器）。
+        await tester.tap(find.byTooltip('扫描本地音乐'));
         await tester.pumpAndSettle();
         expect(focus.hasFocus, isFalse);
         if (action == '点击外部退出') {
+          // 点菜单外区域：菜单收起，搜索框焦点不恢复。
           await tester.tapAt(const Offset(5, 5));
-        } else if (action == '返回菜单') {
-          await tester.binding.handlePopRoute();
-        } else if (action == '关闭排除管理' || action == '添加排除文件夹') {
+        } else if (action == '排除文件夹') {
           await tester.tap(find.text('排除文件夹'));
           await tester.pumpAndSettle();
-          if (action == '添加排除文件夹') {
-            await tester.tap(find.text('添加排除文件夹'));
-            await tester.pumpAndSettle();
-            expect(pickerCalls, 1);
+          // 管理面板打开后按返回关闭（跨图标库匹配关闭图标不可靠）。
+          await tester.binding.handlePopRoute();
+          await tester.pumpAndSettle();
+        } else if (action == '只扫描指定文件夹' || action == '过滤开关') {
+          // 两个开关收进「更多设置」弹层。
+          await tester.tap(find.text('更多设置'));
+          await tester.pumpAndSettle();
+          final switchTitle = action == '只扫描指定文件夹'
+              ? '只扫描指定文件夹'
+              : '过滤不超过 60 秒的音频';
+          await tester.tap(find.text(switchTitle));
+          await tester.pumpAndSettle();
+          if (action == '只扫描指定文件夹') {
+            expect(library.scanOnlySelectedFolders, isTrue);
+          } else {
+            expect(library.filterShortAudio, isTrue);
           }
-          await tester.tap(find.text('关闭'));
-        } else if (action == '只扫描指定文件夹') {
-          await tester.ensureVisible(find.text('只扫描指定文件夹'));
-          await tester.tap(find.text('只扫描指定文件夹'));
-          await tester.pumpAndSettle();
-          expect(library.scanOnlySelectedFolders, isTrue);
           await tester.binding.handlePopRoute();
-        } else if (action == '过滤开关') {
-          await tester.ensureVisible(find.text('过滤不超过 60 秒的音频'));
-          await tester.tap(find.text('过滤不超过 60 秒的音频'));
           await tester.pumpAndSettle();
-          expect(library.filterShortAudio, isTrue);
-          await tester.binding.handlePopRoute();
         } else {
           await tester.tap(find.text(action));
         }
       }
       await tester.pumpAndSettle();
       if (action == '添加扫描文件夹') {
-        // 当前入口先展示目录管理面板，再由面板按钮打开系统选择器。
+        // 菜单「添加扫描文件夹」先展示目录管理面板，再由面板按钮打开系统选择器。
         await tester.tap(find.text('添加扫描文件夹'));
         await tester.pumpAndSettle();
         await tester.binding.handlePopRoute();

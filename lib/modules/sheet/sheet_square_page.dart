@@ -229,12 +229,23 @@ class _SheetSquarePageState extends State<SheetSquarePage>
   }
 
   Widget _buildPages(BuildContext context) {
-    final pages = TabBarView(
-      controller: _tabController,
-      children: [
-        _buildListTab(0),
-        _buildListTab(1),
-      ],
+    final pages = Builder(
+      // 让位值来自 [GlassFloatingHeader] 写进 `MediaQuery.padding.top` 的
+      // 「内衬 + 实测头部高」。**必须在这里取内层 context**：
+      // `ScrollView` 一旦收到非 null 的 `padding` 就不再消费 `MediaQuery`，
+      // 所以那三处列表本来就自带 padding（底部要叠系统净空），顶部这一截只能
+      // 显式读出来传下去。用页面级 context 读到的只是状态栏高度（24），
+      // 会让首屏谱目卡钻到浮顶栏与页签底下被整块盖住（favorites_page 同款改造）。
+      builder: (inner) {
+        final double topInset = MediaQuery.paddingOf(inner).top;
+        return TabBarView(
+          controller: _tabController,
+          children: [
+            _buildListTab(0, topInset),
+            _buildListTab(1, topInset),
+          ],
+        );
+      },
     );
     return glassAppBarFloats()
         ? pages
@@ -260,26 +271,35 @@ class _SheetSquarePageState extends State<SheetSquarePage>
     return Scaffold(
       // 玻璃态 body 延伸到顶栏之下：页签与下拉字段才有背后内容可透。
       extendBodyBehindAppBar: glass,
-      appBar: AppBar(
-        leading: glassBackLeading(context),
-        title: Text('曲谱'),
-        backgroundColor: glass ? Colors.transparent : null,
-        // 遮罩只画到工具栏底，不糊住页签区，页签才能透出下方内容。
-        flexibleSpace: glass
-            ? GlassTopMask(
-                height: MediaQuery.viewPaddingOf(context).top + kToolbarHeight,
-              )
-            : null,
-        bottom: GlassTabBar(
-          labels: const ['广场', '排行榜'],
-          selectedIndex: _tabController.index,
-          // 横滑时父页不一定重绘，指示器交给组件自己跟 controller 走。
-          indexAnimation: _tabController.animation,
-          indexOf: () => _tabController.index,
-          onSelect: (index) => _tabController.animateTo(index),
-          materialBuilder: () => TabBar(
-            controller: _tabController,
-            tabs: const [Tab(text: '广场'), Tab(text: '排行榜')],
+      // 手写五件套外套一层 [GlassChromeAppBar]：停在列表顶部时隐去遮罩与顶栏
+      // 按钮的玻璃底，开始滚动后淡入（见 glass_chrome.dart）。非玻璃态
+      // `enabled: false` 时它原样返回内层 AppBar，逐像素等于改造前。
+      appBar: GlassChromeAppBar(
+        enabled: glass,
+        appBar: AppBar(
+          leading: glassBackLeading(context),
+          title: Text('曲谱'),
+          backgroundColor: glass ? Colors.transparent : null,
+          // 遮罩只画到工具栏底，不糊住页签区，页签才能透出下方内容。
+          flexibleSpace: glass
+              ? GlassChromeFade(
+                  child: GlassTopMask(
+                    height:
+                        MediaQuery.viewPaddingOf(context).top + kToolbarHeight,
+                  ),
+                )
+              : null,
+          bottom: GlassTabBar(
+            labels: const ['广场', '排行榜'],
+            selectedIndex: _tabController.index,
+            // 横滑时父页不一定重绘，指示器交给组件自己跟 controller 走。
+            indexAnimation: _tabController.animation,
+            indexOf: () => _tabController.index,
+            onSelect: (index) => _tabController.animateTo(index),
+            materialBuilder: () => TabBar(
+              controller: _tabController,
+              tabs: const [Tab(text: '广场'), Tab(text: '排行榜')],
+            ),
           ),
         ),
       ),
@@ -410,7 +430,7 @@ class _SheetSquarePageState extends State<SheetSquarePage>
           M3EDropdownItem(label: t.name, value: int.tryParse(t.id) ?? 0),
       ];
 
-  Widget _buildListTab(int tab) {
+  Widget _buildListTab(int tab, double topInset) {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final items = _lists[tab] ?? const [];
@@ -463,10 +483,10 @@ class _SheetSquarePageState extends State<SheetSquarePage>
             controller: _scrollController,
             padding: EdgeInsets.only(
               // 玻璃态顶部让位由 [GlassFloatingHeader] 通过 MediaQuery 注入
-              // （浮顶栏 + 页签条 + 筛选栏实测高度），这里读它，不再写死
-              // `_topInset + _filterBarHeight`；非玻璃态筛选栏在 Column 里
-              // 正常占位，列表只需 4dp，沿用原值。
-              top: glassAppBarFloats() ? 4 + MediaQuery.paddingOf(context).top : 4,
+              // （浮顶栏 + 页签条 + 筛选栏实测高度），由 `_buildPages` 的内层
+              // Builder 显式读出传进来；非玻璃态筛选栏在 Column 里正常占位，
+              // 列表只需 4dp，沿用原值。
+              top: glassAppBarFloats() ? 4 + topInset : 4,
               bottom: glassBottomContentInset(context, min: 24),
             ),
             itemCount: items.length + (loading || (_hasMore[tab] ?? false) ? 1 : 0),

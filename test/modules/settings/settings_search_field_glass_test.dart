@@ -35,6 +35,7 @@ import 'package:md3music/providers/car_mode_provider.dart';
 import 'package:md3music/providers/device_provider.dart';
 import 'package:md3music/providers/tab_config_provider.dart';
 import 'package:md3music/providers/theme_provider.dart';
+import 'package:md3music/widgets/glass/glass_controls.dart';
 
 class _TestPaths extends PathProviderPlatform {
   @override
@@ -222,5 +223,91 @@ void main() {
         tester.getRect(find.byType(AppBar)).bottom;
     expect(gap, lessThanOrEqualTo(12),
         reason: '搜索框应几乎贴着栏底，只留自身边距，实测间距 $gap');
+  });
+
+  // ==================== 二级/三级页顶栏搜索按钮 ====================
+  //
+  // 2026-12-06：二级/三级页没有搜索框，顶栏右侧那枚「搜索设置」入口此前是
+  // 裸 IconButton —— 玻璃开启时与同栏的正圆玻璃返回键风格断裂（同页其他
+  // 顶栏按钮早已走 AppIconButton）。这里钉住它随玻璃开关换形态。
+
+  /// 导航进「外观」分类二级页（分类条目是总览列表第一条 ListTile）。
+  Future<void> openCategorySection(WidgetTester tester) async {
+    await tester.tap(find.text('外观'));
+    for (var i = 0; i < 60; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+  }
+
+  /// 顶栏「搜索设置」入口按钮（tooltip 全页唯一）。
+  Finder searchEntryButton() => find.byTooltip('搜索设置');
+
+  testWidgets('玻璃开：二级页顶栏搜索入口是正圆玻璃按钮', (tester) async {
+    await pumpSettings(tester, glass: true);
+    await openCategorySection(tester);
+
+    expect(searchEntryButton(), findsOneWidget,
+        reason: '二级页顶栏应渲染搜索入口（桌面布局/TV 关闭时）');
+    // 按钮必须是 AppIconButton（玻璃适配层），而不是裸 IconButton
+    expect(find.ancestor(
+      of: searchEntryButton(),
+      matching: find.byType(AppIconButton),
+    ), findsOneWidget,
+        reason: '搜索入口应走 AppIconButton，与返回键/预览按钮同一套玻璃语汇');
+    // 玻璃面：正圆 LiquidGlass 在按钮子树里（Tooltip 命中的是包裹层，
+    // 玻璃面要按 descendant 找）
+    expect(
+      find.descendant(
+        of: searchEntryButton(),
+        matching: find.byType(prism.LiquidGlass),
+      ),
+      findsWidgets,
+      reason: '玻璃态搜索入口应带 LiquidGlass 玻璃面',
+    );
+  });
+
+  testWidgets('玻璃关：二级页顶栏搜索入口回落普通 IconButton', (tester) async {
+    await pumpSettings(tester, glass: false);
+    await openCategorySection(tester);
+
+    expect(searchEntryButton(), findsOneWidget);
+    expect(find.byType(prism.LiquidGlass), findsNothing,
+        reason: '玻璃关时二级页不应残留任何玻璃面板');
+    expect(
+      find.ancestor(
+        of: searchEntryButton(),
+        matching: find.byType(IconButton),
+      ),
+      findsOneWidget,
+      reason: '玻璃关时搜索入口应回落普通 Material IconButton',
+    );
+  });
+
+  testWidgets('运行时翻转：二级页搜索入口两态即时互换', (tester) async {
+    await pumpSettings(tester, glass: false);
+    await openCategorySection(tester);
+    expect(find.byType(prism.LiquidGlass), findsNothing);
+
+    kLiquidGlassEnabled.value = true;
+    for (var i = 0; i < 60; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(
+      find.descendant(
+        of: searchEntryButton(),
+        matching: find.byType(prism.LiquidGlass),
+      ),
+      findsWidgets,
+      reason: '翻转后搜索入口应即时带上玻璃面（顶栏在顶层 ListenableBuilder 内）',
+    );
+
+    kLiquidGlassEnabled.value = false;
+    for (var i = 0; i < 60; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(find.byType(prism.LiquidGlass), findsNothing,
+        reason: '翻转回关后玻璃面应即时撤下');
+    expect(searchEntryButton(), findsOneWidget,
+        reason: '按钮本身始终存在，只是形态切换');
   });
 }

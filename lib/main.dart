@@ -192,6 +192,8 @@ Future<(bool, bool, bool, ThemeMode?)> runBootstrap() async {
     // 回填歌曲弹幕四镜像（开关/速度/颜色/只看）：宿主直读镜像，
     // 不回填则重启后设置静默回退默认值。
     _restoreSongDanmakuPref(),
+    // 回填「播放页封面滑动切歌」镜像：两个播放页直读镜像，同上。
+    _restoreCoverSwipePref(),
   ]);
   markStartup('local_preferences_ready');
 
@@ -505,6 +507,16 @@ Future<void> _restoreSpectrumCoverPref() async {
       settings.getSpectrumEnabled(),
       settings.getSpectrumStyle(),
     ]);
+  } catch (_) {}
+}
+
+/// 回填「播放页封面滑动切歌」镜像。
+///
+/// 两个播放页直读 [SettingsRepository.coverSwipeSwitchEnabled]，进程重启后镜像
+/// 停在默认值——不回填则用户关掉的开关会静默回到开启（与歌曲弹幕镜像同源问题）。
+Future<void> _restoreCoverSwipePref() async {
+  try {
+    await SettingsRepository().getCoverSwipeSwitchEnabled();
   } catch (_) {}
 }
 

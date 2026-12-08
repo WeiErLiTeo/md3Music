@@ -4,7 +4,7 @@ import '../../widgets/glass/glass_sheet.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import 'package:m3e_core/m3e_core.dart';
 import 'package:provider/provider.dart';
 import '../../providers/favorites_provider.dart';

@@ -1,6 +1,6 @@
 // 项目统一使用 material_ui（Flutter 3.47 起 Material 库已解耦为独立包）
 import 'package:m3e_core/m3e_core.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import 'package:provider/provider.dart';
 
 import '../../core/services/remote/remote_storage_config.dart';

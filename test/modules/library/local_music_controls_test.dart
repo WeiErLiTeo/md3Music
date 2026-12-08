@@ -18,6 +18,7 @@ import 'package:md3music/data/repositories/local_music_repository.dart';
 import 'package:md3music/modules/library/folders_page.dart';
 import 'package:md3music/modules/library/library_page.dart';
 import 'package:md3music/providers/library_provider.dart';
+import 'package:md3music/providers/local_favorites_provider.dart';
 import 'package:md3music/providers/tab_config_provider.dart';
 
 void main() {
@@ -100,6 +101,8 @@ void main() {
         ChangeNotifierProvider.value(value: library),
         // LibraryPage 的 build 会读取页面标题对齐配置，缺失即整页构建失败。
         ChangeNotifierProvider(create: (_) => TabConfigProvider()),
+        // 分类页签角标读取本地收藏集合，缺失即整页构建失败。
+        ChangeNotifierProvider(create: (_) => LocalFavoritesProvider()),
       ],
       child: MaterialApp(
         builder: (context, child) => MediaQuery(
@@ -114,26 +117,30 @@ void main() {
     );
     await tester.pumpWidget(page());
     await tester.pumpAndSettle();
-    final original = tester.getCenter(find.byIcon(Icons.add)).dy;
+    // 跨图标库（material_ui / flutter）codepoint 不同，按 tooltip 定位触发器。
+    final fabFinder = find.byTooltip('扫描本地音乐');
+    final original = tester.getCenter(fabFinder).dy;
     reserved = 76;
     await tester.pumpWidget(page());
     await tester.pumpAndSettle();
-    final raised = tester.getCenter(find.byIcon(Icons.add)).dy;
+    final raised = tester.getCenter(fabFinder).dy;
     expect(original - raised, greaterThanOrEqualTo(76));
-    expect(tester.getRect(find.byIcon(Icons.add)).bottom, lessThan(800 - 76));
-    await tester.tap(find.byIcon(Icons.add));
+    expect(tester.getRect(fabFinder).bottom, lessThan(800 - 76));
+    // 竖屏加号（玻璃关）是 FAB 菜单：点开 → 「更多设置」→ 两个开关弹层。
+    await tester.tap(fabFinder);
     await tester.pumpAndSettle();
-    expect(
-      tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
-      isFalse,
+    await tester.tap(find.text('更多设置'));
+    await tester.pumpAndSettle();
+    // 弹层含两个开关，按文案向上找所在行（Text 是 SwitchListTile 的子级）。
+    final filterTile = find.ancestor(
+      of: find.text('过滤不超过 60 秒的音频'),
+      matching: find.byType(SwitchListTile),
     );
+    expect(tester.widget<SwitchListTile>(filterTile).value, isFalse);
     await tester.tap(find.text('过滤不超过 60 秒的音频'));
     await tester.pumpAndSettle();
     expect(library.filterShortAudio, isTrue);
-    expect(
-      tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
-      isTrue,
-    );
+    expect(tester.widget<SwitchListTile>(filterTile).value, isTrue);
     expect(tester.takeException(), isNull);
   });
 
@@ -218,6 +225,8 @@ void main() {
           ChangeNotifierProvider.value(value: library),
           // 页面标题对齐（page_title_alignment）会 watch TabConfigProvider。
           ChangeNotifierProvider(create: (_) => TabConfigProvider()),
+          // 分类页签角标读取本地收藏集合，缺失即整页构建失败。
+          ChangeNotifierProvider(create: (_) => LocalFavoritesProvider()),
         ],
         child: const MaterialApp(home: LibraryPage()),
       ),

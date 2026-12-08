@@ -1,7 +1,7 @@
 import 'package:dpad/dpad.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/rendering.dart' show RenderProxyBox;
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import 'package:m3e_core/m3e_core.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
 import 'package:provider/provider.dart';

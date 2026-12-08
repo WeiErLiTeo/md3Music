@@ -7,7 +7,7 @@ import '../../core/glass/glass_search_glyphs.dart';
 import '../../core/layout/adaptive_navigator.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:dpad/dpad.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import 'package:prism_ui/prism_ui.dart' as prism;
 import '../../widgets/app_empty_state.dart';
 import 'package:provider/provider.dart';
@@ -385,10 +385,15 @@ class _SearchPageState extends State<SearchPage>
           },
           body: Column(
             children: [
-              // 类型切换的加载反馈:TabBar 下的细进度条(仅切换且无缓存时),
-              // 首搜仍由各 tab 自己的整屏 loading 负责。
+              // 类型切换的加载反馈:TabBar 指示器下方的 M3E 波浪线进度条
+              // (仅切换且无缓存时),首搜仍由各 tab 自己的整屏 loading 负责。
+              // 高度/线宽按页签细条场景调小,保持轻量不抢眼。
               if (typeSwitchLoading)
-                const LinearProgressIndicator(minHeight: 2),
+                const M3ELinearWavyProgressIndicator(
+                  height: 6,
+                  strokeWidth: 2,
+                  trackStrokeWidth: 2,
+                ),
               Expanded(
                 child: inResultState
                     ? _buildSearchResults()

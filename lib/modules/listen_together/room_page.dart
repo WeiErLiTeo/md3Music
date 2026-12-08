@@ -1,4 +1,4 @@
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import 'package:flutter/services.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:provider/provider.dart';
@@ -162,60 +162,69 @@ class _RoomPageState extends State<RoomPage> {
       child: Scaffold(
         // 玻璃态：内容滚到浮顶栏下，GlassTopMask 才有内容可透出。
         extendBodyBehindAppBar: _glassOn,
-        appBar: AppBar(
-          // 独立房间页（非一级 tab）：标题按屏幕中心对齐
-          centerTitle: true,
-          // 玻璃态栏体透明 + 顶部 alpha 渐变遮罩（与其它页面同款）；
-          // 非玻璃态保持原有 AppBar 外观逐像素不变。
-          backgroundColor: _glassOn ? Colors.transparent : null,
-          elevation: _glassOn ? 0 : null,
-          scrolledUnderElevation: _glassOn ? 0 : null,
-          surfaceTintColor: _glassOn ? Colors.transparent : null,
-          foregroundColor: _glassOn ? cs.onSurface : null,
-          flexibleSpace: _glassOn ? const GlassTopMask() : null,
-          leading: AppIconButton(
-            icon: const Icon(Icons.keyboard_arrow_down),
-            tooltip: '暂离房间',
-            onPressed: _minimize,
-          ),
-          title: Column(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Text(
-                session.roomName,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 16),
-              ),
-              Text(
-                '${session.isOwner ? "房主" : "成员"} · ${_memberCountText(session)}',
-                style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+        // 手写五件套外套一层 [GlassChromeAppBar]。本页用 `always`（恒显示）：
+        // 竖屏是 `SingleChildScrollView + ConstrainedBox(minHeight: 可用高)` 的
+        // 贴边布局，内容常不满一屏、几乎滚不动，auto 会让遮罩永远不出现。
+        appBar: GlassChromeAppBar(
+          enabled: _glassOn,
+          chrome: GlassAppBarChrome.always,
+          appBar: AppBar(
+            // 独立房间页（非一级 tab）：标题按屏幕中心对齐
+            centerTitle: true,
+            // 玻璃态栏体透明 + 顶部 alpha 渐变遮罩（与其它页面同款）；
+            // 非玻璃态保持原有 AppBar 外观逐像素不变。
+            backgroundColor: _glassOn ? Colors.transparent : null,
+            elevation: _glassOn ? 0 : null,
+            scrolledUnderElevation: _glassOn ? 0 : null,
+            surfaceTintColor: _glassOn ? Colors.transparent : null,
+            foregroundColor: _glassOn ? cs.onSurface : null,
+            flexibleSpace: _glassOn
+                ? const GlassChromeFade(child: GlassTopMask())
+                : null,
+            leading: AppIconButton(
+              icon: const Icon(Icons.keyboard_arrow_down),
+              tooltip: '暂离房间',
+              onPressed: _minimize,
+            ),
+            title: Column(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Text(
+                  session.roomName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 16),
+                ),
+                Text(
+                  '${session.isOwner ? "房主" : "成员"} · ${_memberCountText(session)}',
+                  style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+                ),
+              ],
+            ),
+            actions: [
+              AppIconButton(
+                tooltip: '成员',
+                icon: Badge(
+                  // 主题色徽标：计数可读性与 AppBar 协调（默认 error 红与主题冲突）
+                  backgroundColor: cs.primary,
+                  label: Text(
+                    '${session.members.length}',
+                    style: TextStyle(
+                      color: cs.onPrimary,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  child: const Icon(Icons.people_outline),
+                ),
+                onPressed: () => showGlassModalSheet(
+                  context: context,
+                  isScrollControlled: true,
+                  builder: (_) => const MembersSheet(),
+                ),
               ),
             ],
           ),
-          actions: [
-            AppIconButton(
-              tooltip: '成员',
-              icon: Badge(
-                // 主题色徽标：计数可读性与 AppBar 协调（默认 error 红与主题冲突）
-                backgroundColor: cs.primary,
-                label: Text(
-                  '${session.members.length}',
-                  style: TextStyle(
-                    color: cs.onPrimary,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                child: const Icon(Icons.people_outline),
-              ),
-              onPressed: () => showGlassModalSheet(
-                context: context,
-                isScrollControlled: true,
-                builder: (_) => const MembersSheet(),
-              ),
-            ),
-          ],
         ),
         // 玻璃态顶栏浮在内容之上：SafeArea 不再另吃一份状态栏高度，
         // 改由显式内衬把内容压到顶栏之下（含 8dp 呼吸），首行不被遮罩压暗。

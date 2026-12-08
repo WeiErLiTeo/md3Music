@@ -1,4 +1,4 @@
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 // 隐藏官方版本，改用本地 fork：fork 修复了「Overscroll 通知 dragDetails
 // 为 null 导致拖拽提前结束」的问题，与下方 minDisplay 闪回修复叠加生效。
 import 'package:m3e_core/m3e_core.dart' hide M3EPullToRefreshIndicator;

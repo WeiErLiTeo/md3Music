@@ -133,6 +133,8 @@ class WindowsSettingsRuntime {
     DepthCoverService.enabledSignal.value = await repo.getDepthCoverEnabled();
     miniPlayerSwipeSwitchEnabled.value = await repo
         .getMiniPlayerSwipeSwitchEnabled();
+    SettingsRepository.coverSwipeSwitchEnabled.value = await repo
+        .getCoverSwipeSwitchEnabled();
     kSeekBarWaveEnabled.value = await repo.getSeekBarWaveEnabled();
     kCoverShadowIntensity.value = await repo.getCoverShadowStrength();
     kLandscapeDetachedControlsEnabled.value = await repo

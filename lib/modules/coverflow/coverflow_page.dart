@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import 'package:provider/provider.dart';
 import 'package:m3e_core/m3e_core.dart';
 
@@ -223,10 +223,16 @@ class _CoverFlowPageState extends State<CoverFlowPage> {
       // 没有顶栏，此开关无副作用。
       // 关闭玻璃时为 false，body 从栏底开始，逐像素与改动前一致。
       extendBodyBehindAppBar: glass,
-      // 横屏沉浸模式：隐藏顶栏
+      // 横屏沉浸模式：隐藏顶栏。
+      // chrome 必须显式 always：本页只有横向 PageView，纵向滚动通知恒缺席，
+      // auto 会让遮罩永远不出现；而封面本来就铺到栏下，遮罩是有用的衬底。
       appBar: isLandscape
           ? null
-          : ScrollAwareAppBar(title: '封面流', opaque: true),
+          : ScrollAwareAppBar(
+              title: '封面流',
+              opaque: true,
+              chrome: GlassAppBarChrome.always,
+            ),
       body: Stack(
         children: [
           Positioned.fill(

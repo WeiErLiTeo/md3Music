@@ -992,13 +992,11 @@ class DraggablePlayerRoute<T> extends PageRoute<T> {
     return AnimatedBuilder(
       animation: animation,
       builder: (context, _) {
-        // 顶栏向下拖拽激活中（含 tap 模式点击进入的播放页）时，与拖拽模式一样
-        // 直接用 controller.value：路由 push 后首帧 animation（框架 proxy）尚未
-        // 与 controller 同步（会短暂为 1.0），用 controller 可避免首帧误显示全屏
-        final topBarDrag = topBarDragTotal != null;
-        final raw =
-            (isDragMode || topBarDrag ? controller.value : animation.value)
-                .clamp(0.0, 1.0);
+        // 统一用 controller.value：框架 proxy 在路由 push 首帧尚未与 controller
+        // 同步（会短暂为 1.0），点击路径若读 animation.value 会首帧 pos 瞬跳到
+        // 1 —— playerExpansion 被写成 1，背景缩放跟着跳到端点再弹回，观感
+        // 「背景闪一下」（dragMode / topBarDrag 早已如此规避，唯独点击漏了）。
+        final raw = controller.value.clamp(0.0, 1.0);
         final animating = controller.isAnimating;
         // 减弱动画时本次动画的目标端点：settleToFull → 1，dismiss / didPop → 0
         final snappedTarget = _animDirection > 0 ? 1.0 : 0.0;

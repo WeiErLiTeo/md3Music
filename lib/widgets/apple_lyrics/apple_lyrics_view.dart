@@ -755,9 +755,9 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   /// 模糊级别缓存：只在当前行变化时重算
   int _cachedBlurLineIndex = -1;
 
-  /// 模糊级别缓存键：上次重算时「头部间奏占位是否占据焦点槽位」。
+  /// 模糊级别缓存键：上次重算时「头部槽位（间奏占位 / 尚未开唱）是否占据焦点」。
   ///
-  /// 头部间奏激活前后 `_currentLineIndex` 不变（都是首行），但首行会从"当前行
+  /// 头部槽位激活前后 `_currentLineIndex` 不变（都是首行），但首行会从"当前行
   /// 豁免模糊"变成"距离 1 的模糊行"，必须单独作为缓存失效条件。
   bool _cachedBlurHeadSlot = false;
   Map<int, int> _cachedBlurLevels = const {};
@@ -1266,6 +1266,13 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   /// 首行之前的头部间奏没有"前一行"，用 [_interludeIntroIndex] 标记。
   List<int> _interludeAfterIndices = const <int>[];
 
+  /// 「首行之前」的头部槽位是否已登记（由 [_recomputeLineHeightsIfNeeded] 写入）。
+  ///
+  /// 与间奏点动画解耦的纯事实：槽位登记与否只取决于首行起点是否超过阈值，
+  /// 不取决于 [widget.enableInterludeDots]。「尚未开唱」的无行激活口径据此
+  /// 判定（见 [_preFirstLineOwnsSlot]），间奏点开关不再决定首句是否常亮。
+  bool _introSlotRegistered = false;
+
   /// 头部间奏槽位标记：间奏窗口为 `[0, 首行起点 - 提前量)`，占位落在**首行之前**。
   ///
   /// 为什么需要："隐藏歌词作者信息"会把开头的制作名单行整块移除（见
@@ -1343,6 +1350,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   // 逐字 alpha / 文字 renderer 的变化不进这里。
   int _lastBlurRepaintLine = -1;
   bool _lastBlurRepaintVisualHold = false;
+  /// 上次模糊重绘时的头部槽位占据状态（焦点 / 视觉冻结 / 头部槽位 / 行集几何）。
   bool _lastBlurRepaintHeadSlot = false;
   double _lastBlurRepaintPosY = double.nan;
   double _lastBlurRepaintBlurFade = double.nan;
@@ -1496,13 +1504,31 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       _activeInterludeIdx < _interludeAfterIndices.length &&
       _interludeAfterIndices[_activeInterludeIdx] == _interludeIntroIndex;
 
-  /// 渲染口径的焦点行索引：-1 = 焦点由头部间奏占位占据（没有行激活）。
+  /// 「尚未开唱」（权威时间早于首行起点）且头部槽位未登记时，是否占据「焦点槽位」。
+  ///
+  /// 槽位已登记的歌由 [_introInterludeOwnsSlot] 接管（含窗口结束后 250ms 提前
+  /// 激活等既有口径）；槽位未登记的歌（间奏点关闭的逐行 LRC / 首行起点未超阈值）
+  /// 在开唱前同样没有任何行处于激活态——否则首句自歌曲开头就常亮（放大 + 清晰 +
+  /// 豁免模糊 + 副行展开），直到唱到才熄灭。
+  bool get _preFirstLineOwnsSlot =>
+      !_introSlotRegistered &&
+      _cleanedLines.isNotEmpty &&
+      _authorityTimeMs < _cleanedLines.first.startTime;
+
+  /// 头部槽位（间奏圆点 / 尚未开唱）是否占据「焦点槽位」。
+  ///
+  /// 渲染口径的焦点判定统一入口：[_focusLineIndex]、模糊等级豁免与模糊重绘
+  /// 门控全部以它为准，避免「尚未开唱」口径只接了焦点一处、模糊豁免漏改。
+  bool get _headSlotOwnsFocus =>
+      _introInterludeOwnsSlot || _preFirstLineOwnsSlot;
+
+  /// 渲染口径的焦点行索引：-1 = 焦点由头部占位占据（没有行激活）。
   ///
   /// 只在「谁是当前行」的渲染判定（激活态 / 缩放 / 模糊等级 / 副行目标）里替换
   /// `_currentLineIndex`；滚动目标仍用 `_currentLineIndex`（首行居中、圆点在上方），
   /// 避免引入"无当前行"导致滚动停摆。
   int get _focusLineIndex =>
-      _introInterludeOwnsSlot ? _interludeIntroIndex : _currentLineIndex;
+      _headSlotOwnsFocus ? _interludeIntroIndex : _currentLineIndex;
 
   /// 间奏占位行是否仍在屏幕上（展开中 / 完全展开 / 收缩中）。
   ///
@@ -1884,6 +1910,10 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
         _cleanedLines.first.startTime >= LyricLayout.interludeThresholdMs) {
       interludeIndices.add(_interludeIntroIndex);
     }
+    // 槽位登记与否是纯事实（只取决于上面的阈值判定，与 dots 开关解耦）：
+    // 「尚未开唱」的无行激活口径据此判定——间奏点关闭的逐行歌词同样不该
+    // 让首句常亮（见 [_preFirstLineOwnsSlot]）。
+    _introSlotRegistered = interludeIndices.contains(_interludeIntroIndex);
     final List<LyricWrapPlan> plans = <LyricWrapPlan>[];
     final TextStyle mainStyle = LyricLayout.mainStyle(fontSize);
     double acc = 0;
@@ -2963,7 +2993,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
         LyricPreferences.instance.useGaussianBlur &&
         (_currentLineIndex != _cachedBlurLineIndex ||
             _visualHold != _lastBlurVisualHold ||
-            _introInterludeOwnsSlot != _cachedBlurHeadSlot)) {
+            _headSlotOwnsFocus != _cachedBlurHeadSlot)) {
       _syncBlurLevels(
         _painter?.viewportHeight ?? 0,
         _cachedFontSize * LyricLayout.lineHeight,
@@ -3986,7 +4016,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     final bool blurVisualChange =
         _currentLineIndex != _lastBlurRepaintLine ||
         _visualHold != _lastBlurRepaintVisualHold ||
-        _introInterludeOwnsSlot != _lastBlurRepaintHeadSlot ||
+        _headSlotOwnsFocus != _lastBlurRepaintHeadSlot ||
         (currentPosY - _lastBlurRepaintPosY).abs() > 0.5 ||
         anyScaleChanged ||
         anySpringOffsetChanged ||
@@ -4000,7 +4030,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     if (blurVisualChange) {
       _lastBlurRepaintLine = _currentLineIndex;
       _lastBlurRepaintVisualHold = _visualHold;
-      _lastBlurRepaintHeadSlot = _introInterludeOwnsSlot;
+      _lastBlurRepaintHeadSlot = _headSlotOwnsFocus;
       _lastBlurRepaintPosY = currentPosY;
       _lastBlurRepaintBlurFade = _blurFade;
       _lastBlurRepaintEntryBlur = _entryBlurProgress;
@@ -5011,8 +5041,9 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   /// 计算指定行的原始模糊级别（不含 fade，用于缓存）。
   int _computeLineBlurRaw(int lineIndex) {
     if (_cleanedLines.isEmpty) return 0;
-    // 头部间奏期间焦点行是占位本身（-1），所有歌词行都按距离参与模糊：
-    // 首行距离 1 → 等级 2，与未过滤时首行位于名单行下方时的口径一致。
+    // 头部槽位占据焦点期间（间奏圆点 / 尚未开唱）焦点行是占位本身（-1），
+    // 所有歌词行都按距离参与模糊：首行距离 1 → 等级 2，
+    // 与未过滤时首行位于名单行下方时的口径一致。
     if (_currentLineIndex < 0 && !_introInterludeOwnsSlot) return 0;
     final int focus = _focusLineIndex;
     // 等待期不豁免「布局当前行」：下一行到位但仍要画模糊图。
@@ -5043,12 +5074,12 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     // 激活帧 _currentLineIndex 不变，只有 _visualHold 翻转；漏掉这个
     // 条件会让当前行继续留在 levels 里，与刚亮起的字内渐变叠成重影。
     if ((_currentLineIndex != _cachedBlurLineIndex ||
-            _introInterludeOwnsSlot != _cachedBlurHeadSlot ||
+            _headSlotOwnsFocus != _cachedBlurHeadSlot ||
             _visualHold != _lastBlurVisualHold ||
             geomSig != _lastBlurGeometrySig) &&
         !isScrolling) {
       _cachedBlurLineIndex = _currentLineIndex;
-      _cachedBlurHeadSlot = _introInterludeOwnsSlot;
+      _cachedBlurHeadSlot = _headSlotOwnsFocus;
       _lastBlurVisualHold = _visualHold;
       _lastBlurGeometrySig = geomSig;
 
@@ -6801,11 +6832,11 @@ class _LyricsPainter extends CustomPainter {
   List<LyricLine> lines;
   List<DuetAlignment> duetAlignments;
 
-  /// 渲染口径的焦点行索引（-1 = 焦点由头部间奏占位占据，没有行激活）。
+  /// 渲染口径的焦点行索引（-1 = 焦点由头部占位占据，没有行激活）。
   ///
   /// 与 State 的 `_focusLineIndex` 同值：普通播放时等于当前行；头部间奏
-  /// （首行之前的间奏点）显示期间为 -1，首行因此按"尚未唱到的下行"绘制
-  /// （暗态 + 由模糊层接管）。
+  /// （首行之前的间奏点）与「尚未开唱」（首行起点之前）期间为 -1，首行因此
+  /// 按"尚未唱到的下行"绘制（暗态 + 由模糊层接管）。
   int focusLineIndex;
   /// 等待期内冻结视觉激活：所有行按非当前行处理（不画清晰层、不放大）。
   bool activationHeld;

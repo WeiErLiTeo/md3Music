@@ -1,5 +1,5 @@
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import 'package:m3e_core/m3e_core.dart';
 import '../../widgets/md3_pull_to_refresh.dart';
 import 'package:provider/provider.dart';
@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../../core/remote/tv_card_focus.dart';
 import '../../core/remote/tv_scroll_region.dart';
 import '../../core/theme/app_dimens.dart';
+import '../../core/glass/glass_mode.dart';
 import '../../core/utils/app_toast.dart';
 import '../../providers/player_provider.dart';
 import '../../services/kugou_api/kugou_api_client.dart';
@@ -463,7 +464,21 @@ class _ChannelDetailPageState extends State<ChannelDetailPage> {
 
   @override
   Widget build(BuildContext context) {
+    // 液态玻璃开关翻转（含冷启动从持久化载入）时本页必须自己重建：GlassLayer
+    // 只换宿主 Scope，缓存的页面子树不会重跑 build，否则 extendBodyBehindAppBar /
+    // 顶部内衬会一直停在载入前的值（charts_page 的既有教训）。
+    return ListenableBuilder(
+      listenable: kLiquidGlassEnabled,
+      builder: (context, _) => _buildScaffold(context),
+    );
+  }
+
+  Widget _buildScaffold(BuildContext context) {
+    final bool glass = glassAppBarFloats();
     return Scaffold(
+      // body 延伸到顶栏之下：这是「内容能滚到栏后、遮罩有东西可透」的前提。
+      // 玻璃态下五件套缺这一条，顶栏就浮不起来，遮罩背后永远是空的。
+      extendBodyBehindAppBar: glass,
       appBar: ScrollAwareAppBar(
         title: _name,
         scrollController: _scrollController,
@@ -475,6 +490,7 @@ class _ChannelDetailPageState extends State<ChannelDetailPage> {
           ? ListView(
               controller: _scrollController,
               padding: EdgeInsets.only(
+                top: glassTopContentInsetWithMask(context),
                 bottom: glassBottomContentInset(context, min: AppSpacing.xl),
               ),
               children: [
@@ -490,6 +506,7 @@ class _ChannelDetailPageState extends State<ChannelDetailPage> {
               child: ListView(
                 controller: _scrollController,
                 padding: EdgeInsets.only(
+                  top: glassTopContentInsetWithMask(context),
                   bottom: glassBottomContentInset(context, min: AppSpacing.xl),
                 ),
                 children: [

@@ -53,6 +53,43 @@ void main() {
         reason: '玻璃开启时降频扫光不应有异常');
   });
 
+  testWidgets('减弱动态效果：骨架静态渲染、扫光不推进', (tester) async {
+    // 与 glass_chrome / prism_ui SkeletonPill 同口径：disableAnimations
+    // 为 true 时不挂共享节拍，扫光停在初始静态底色块。
+    await tester.pumpWidget(MaterialApp(
+      home: Builder(
+        builder: (context) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(disableAnimations: true),
+          child: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 200,
+                child: const ShimmerLoading(height: 52),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ));
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(tester.takeException(), isNull);
+
+    CustomPainter? painterOf() => tester.widget<CustomPaint>(
+          find.descendant(
+            of: find.byType(ShimmerLoading),
+            matching: find.byType(CustomPaint),
+          ),
+        ).painter;
+    final first = painterOf();
+    // 跑满两轮（100 拍 × 16ms）：挂节拍的话 painter 每拍重建。
+    for (var i = 0; i < 100; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(painterOf(), same(first),
+        reason: '减弱动效下扫光不推进：painter 实例应保持不变');
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('歌曲行骨架渲染 4 行、无按钮 / 焦点语义', (tester) async {
     await tester.pumpWidget(const MaterialApp(
       home: Scaffold(

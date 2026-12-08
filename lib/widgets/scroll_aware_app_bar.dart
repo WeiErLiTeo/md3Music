@@ -4,8 +4,14 @@ import 'package:provider/provider.dart';
 import '../core/glass/glass_mode.dart';
 import '../core/layout/page_title_alignment.dart';
 import '../providers/theme_provider.dart';
+import 'glass/glass_chrome.dart';
 import 'glass/glass_controls.dart';
 import 'glass/glass_top_mask.dart';
+
+// 手写顶栏的页面（曲谱 / 一起听 / MV / 房间）只需 import 本文件，就能同时拿到
+// 外壳与那两层零件，不必为一个枚举 + 一个包装层多引一行。
+export 'glass/glass_chrome.dart'
+    show GlassAppBarChrome, GlassChromeAppBar, GlassChromeFade;
 
 const double _kTitleTrailingGap = 8.0;
 
@@ -88,7 +94,12 @@ Widget? glassBackLeading(BuildContext context) {
 ///   只盖住上半区；给 null 会把切换条一起糊住，切换条就透不出下方内容
 ///   （真机反馈「页签底下透不过内容」即此）。可直接用
 ///   [glassAppBarMaskHeight] 求值。
-AppBar glassAppBar(
+///
+/// [chrome] 决定「停在列表最顶部时是否隐去遮罩与顶栏按钮的玻璃底」：
+/// 默认 [GlassAppBarChrome.auto]（没有内容可透时让位，开始滚动后淡入）；
+/// 无纵向滚动、或顶部本来就有大图的页面传 [GlassAppBarChrome.always]。
+/// 显隐只作用于绘制，`preferredSize` 与列表内衬全程不变。
+PreferredSizeWidget glassAppBar(
   BuildContext context, {
   required Widget title,
   Widget? leading,
@@ -97,9 +108,10 @@ AppBar glassAppBar(
   double? maskHeight,
   bool? centerTitle,
   double? titleSpacing,
+  GlassAppBarChrome chrome = GlassAppBarChrome.auto,
 }) {
   final bool glass = glassAppBarFloats();
-  return AppBar(
+  final AppBar appBar = AppBar(
     leading: leading,
     title: title,
     actions: actions,
@@ -112,8 +124,13 @@ AppBar glassAppBar(
     scrolledUnderElevation: glass ? 0 : null,
     backgroundColor: glass ? Colors.transparent : null,
     surfaceTintColor: glass ? Colors.transparent : null,
-    flexibleSpace: glass ? GlassTopMask(height: maskHeight) : null,
+    flexibleSpace: glass
+        ? GlassChromeFade(child: GlassTopMask(height: maskHeight))
+        : null,
   );
+  // 非玻璃态 / 恒显示：不挂驱动器，逐像素与改造前一致。
+  if (!glass || chrome == GlassAppBarChrome.always) return appBar;
+  return GlassChromeAppBar(appBar: appBar, chrome: chrome);
 }
 
 /// 带 `bottom`（页签条 / 切换条）的顶栏，遮罩只该覆盖到这里。
@@ -184,6 +201,13 @@ class ScrollAwareAppBar extends StatefulWidget implements PreferredSizeWidget {
   /// 居中（二级页面）时忽略此值、用 [AppBar] 默认。null 表示保持 [AppBar] 默认。
   final double? titleSpacing;
 
+  /// 顶部玻璃 UI 的显隐策略（见 `glass/glass_chrome.dart`）。
+  ///
+  /// 默认 [GlassAppBarChrome.auto]：停在列表顶部时隐去遮罩与顶栏按钮的玻璃底，
+  /// 开始滚动后淡入。无纵向滚动（永远收不到滚动通知）或顶部本来就有大图的
+  /// 页面传 [GlassAppBarChrome.always]，否则遮罩会永远不出现。
+  final GlassAppBarChrome chrome;
+
   const ScrollAwareAppBar({
     super.key,
     required this.title,
@@ -195,6 +219,7 @@ class ScrollAwareAppBar extends StatefulWidget implements PreferredSizeWidget {
     this.opaque = false,
     this.tabId,
     this.titleSpacing,
+    this.chrome = GlassAppBarChrome.auto,
   });
 
   @override
@@ -209,6 +234,18 @@ class _ScrollAwareAppBarState extends State<ScrollAwareAppBar> {
 
   void _onScroll() {
     if (!mounted) return;
+    // **只有 backgroundColor 真的依赖滚动进度时才重建**。
+    //
+    // 原先无条件 setState：滚动每帧都会重建整个 AppBar 子树（标题、
+    // titleTrailing 里的胶囊、actions、玻璃返回键），但 opaque=true 或
+    // 玻璃模式下 backgroundColor 根本不依赖 t —— 每帧重建纯属浪费，
+    // 是「发现页上下滑动卡」的主要来源。
+    //
+    // 只有在「非 opaque 且非玻璃」这条分支里，
+    // backgroundColor = surface.withValues(alpha: t) 才随滚动变化，
+    // 此时才需要 setState。发现页是 opaque=true，滚动时完全跳过 setState。
+    final needsScrollTint = !widget.opaque && !glassAppBarFloats();
+    if (!needsScrollTint) return;
     final offset = widget.scrollController?.offset ?? 0;
     if ((offset - _scrollOffset).abs() > 0.5) {
       setState(() => _scrollOffset = offset);
@@ -263,13 +300,16 @@ class _ScrollAwareAppBarState extends State<ScrollAwareAppBar> {
             : colorScheme.surface)
         : colorScheme.surface.withValues(alpha: t);
 
-    return AppBar(
+    final AppBar appBar = AppBar(
       backgroundColor: backgroundColor,
       elevation: 0,
       scrolledUnderElevation: 0, // 关闭 Material 3 自带突变变色
       surfaceTintColor: Colors.transparent, // 关闭 surfaceTint 着色
       foregroundColor: colorScheme.onSurface,
-      flexibleSpace: glass ? const GlassTopMask() : null,
+      // 玻璃态的 alpha 遮罩随「是否离开顶部」淡入淡出（见 GlassChromeHost）。
+      flexibleSpace: glass
+          ? const GlassChromeFade(child: GlassTopMask())
+          : null,
       // 玻璃模式用正圆玻璃返回键替代 Material 自动 leading 的裸图标。
       leading: widget.leading ?? glassBackLeading(context),
       // 标题始终显示（用户反馈：初始就应可见，不依赖滚动）
@@ -279,6 +319,13 @@ class _ScrollAwareAppBarState extends State<ScrollAwareAppBar> {
       centerTitle: centerTitle,
       // 左对齐时标题左内边距对齐页面内容（计划 ⑦）；居中时用 AppBar 默认
       titleSpacing: centerTitle ? null : widget.titleSpacing,
+    );
+    // 非玻璃态 / 恒显示：不挂驱动器，逐像素与改造前一致。
+    if (!glass || widget.chrome == GlassAppBarChrome.always) return appBar;
+    return GlassChromeHost(
+      chrome: widget.chrome,
+      enabled: glass,
+      child: appBar,
     );
   }
 

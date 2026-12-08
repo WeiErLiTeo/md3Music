@@ -1,10 +1,11 @@
 import 'package:m3e_core/m3e_core.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../../core/glass/glass_mode.dart';
 import '../../core/glass/glass_style.dart';
 import '../../core/utils/app_haptics.dart';
+import 'glass_chrome.dart';
 
 /// 主要页面控件适配层：玻璃开走 prism_ui，玻璃关逐像素沿用原 Material 实现。
 ///
@@ -167,6 +168,25 @@ class AppIconButton extends StatelessWidget {
             Theme.of(context).colorScheme.onSurface;
         final double side = kGlassBarIconSide;
         final double glyphSize = iconSize ?? (side * 0.52);
+        // 顶栏按钮的玻璃底随「是否离开列表顶部」淡入淡出（见 glass_chrome）：
+        // 到顶部时只留图标，开始滚动后玻璃圆面才浮出来。图标必须放在**淡入层
+        // 之外**（Stack 的兄弟节点），否则整体淡出会把图标一起淡掉、按钮像消失了。
+        // 普通 Opacity 不能在这里用：它会把玻璃面板判为离屏、采不到背景，故
+        // 交给 prism 专门为此提供的 [prism.LiquidGlassFade]。
+        Widget pane = prism.LiquidGlass(
+          style: glassPillStyleOf(context),
+          // 正圆走 **corners 分支**（半径取 shortestSide/2）：40×40 方块
+          // 四角半径 20 就是内切正圆，且保留 rim 高光、阴影等全部
+          // 玻璃质感。此前的 `_CircleClipper` 让 LiquidGlass 走
+          // outline 分支 —— 该分支 assert 禁用阴影、也不画 rim
+          // 高光，圆形玻璃失去边缘立体感，真机上看着「不是正圆」。
+        );
+        // 不在玻璃顶栏内时（排序弹层 / 播放页 / body 工具栏）没有 Scope，
+        // 玻璃面常显，行为与改造前一致。
+        final Animation<double>? presence = GlassChromeScope.maybeOf(context);
+        if (presence != null) {
+          pane = prism.LiquidGlassFade(opacity: presence, child: pane);
+        }
         Widget button = prismThemed(
           context,
           prism.ElasticPress(
@@ -179,19 +199,15 @@ class AppIconButton extends StatelessWidget {
               onTap: onPressed,
               child: SizedBox.square(
                 dimension: side,
-                child: prism.LiquidGlass(
-                  style: glassPillStyleOf(context),
-                  // 正圆走 **corners 分支**（半径取 shortestSide/2）：40×40 方块
-                  // 四角半径 20 就是内切正圆，且保留 rim 高光、阴影等全部
-                  // 玻璃质感。此前的 `_CircleClipper` 让 LiquidGlass 走
-                  // outline 分支 —— 该分支 assert 禁用阴影、也不画 rim
-                  // 高光，圆形玻璃失去边缘立体感，真机上看着「不是正圆」。
-                  child: Center(
-                    child: IconTheme.merge(
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    Positioned.fill(child: pane),
+                    IconTheme.merge(
                       data: IconThemeData(color: iconColor, size: glyphSize),
                       child: icon,
                     ),
-                  ),
+                  ],
                 ),
               ),
             ),
@@ -361,6 +377,91 @@ class GlassCircleButton extends StatelessWidget {
                 style: glassPillStyleOf(context),
                 // 正圆走 corners 分支（半径=shortestSide/2），保留 rim/阴影
                 // （同 AppIconButton 的说明）。
+                child: Center(
+                  child: IconTheme.merge(
+                    data: IconThemeData(color: resolved, size: iconSize),
+                    child: icon,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    if (tooltip != null) {
+      button = Tooltip(message: tooltip!, child: button);
+    }
+    return button;
+  }
+}
+
+/// 玻璃态的**任意外形**按钮：尺寸与轮廓都由调用方给定。
+///
+/// 与 [GlassCircleButton] 的差别只有两点：尺寸不再是正方（胶囊要横向）、
+/// 轮廓不再只有正圆/胶囊，可以传 [Shapes] 走 `M3EClipper`。玻璃开关切换时
+/// 形状必须与 Material 分支一致，否则整行会闪一下。
+///
+/// prism 要求 clipper 的路径「从中心出发的每条射线只穿过一次」，cookie /
+/// sunny 这类星形轮廓天然满足；用户自定义档的拖动参数照常生效。
+class GlassShapeButton extends StatelessWidget {
+  const GlassShapeButton({
+    super.key,
+    required this.onPressed,
+    required this.icon,
+    required this.size,
+    this.shape,
+    this.iconColor,
+    this.iconSize,
+    this.tooltip,
+  });
+
+  final VoidCallback? onPressed;
+  final Widget icon;
+
+  /// 按钮外框尺寸（dp）。
+  final Size size;
+
+  /// 非空：按该 shapes 轮廓裁玻璃面；null：胶囊（圆角 = 高度/2）。
+  final Shapes? shape;
+
+  /// 图标色；null 取主题 onSurface。
+  final Color? iconColor;
+
+  /// 图标尺寸；null 沿用外层 IconTheme。
+  final double? iconSize;
+
+  final String? tooltip;
+
+  @override
+  Widget build(BuildContext context) {
+    final bool enabled = onPressed != null;
+    // 禁用态只淡图标、不套 Opacity：普通透明度会破坏玻璃面板的背景采样。
+    final Color base = iconColor ?? Theme.of(context).colorScheme.onSurface;
+    final Color resolved = enabled ? base : base.withValues(alpha: 0.38);
+    final Shapes? shape = this.shape;
+    Widget button = ValueListenableBuilder<GlassStyleOverrides>(
+      // 自定义档拖动参数即时生效；标准 / 极致档下该值被 glassPillStyleOf 忽略。
+      valueListenable: kGlassStyleOverrides,
+      builder: (context, _, _) => prismThemed(
+        context,
+        prism.ElasticPress(
+          enabled: enabled,
+          maxGrowth: 8,
+          maxPull: 4,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onPressed,
+            child: SizedBox(
+              width: size.width,
+              height: size.height,
+              child: prism.LiquidGlass(
+                style: glassPillStyleOf(context),
+                // 有轮廓走 clipper（玻璃面按路径折射），没有就走圆角分支。
+                clipper: shape == null ? null : M3EClipper(shape),
+                borderRadius: shape == null
+                    ? BorderRadius.all(Radius.circular(size.height / 2))
+                    : null,
                 child: Center(
                   child: IconTheme.merge(
                     data: IconThemeData(color: resolved, size: iconSize),

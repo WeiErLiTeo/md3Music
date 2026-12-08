@@ -5,7 +5,7 @@
 // 2. 可脱离评论数据加载单独打 widget 测试。
 
 import 'package:dpad/dpad.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import 'package:m3e_core/m3e_core.dart';
 
 import '../../core/build_flags.dart';

@@ -1,7 +1,7 @@
 // 「定时关闭」面板装配测试。
 //
-// 覆盖：旧滑杆已移除、表盘在场、手动输入分钟与表盘双向同步、输入超范围钳到
-// 24 小时、点击中央形状开始计时并关闭面板、「关闭定时」仍在、
+// 覆盖：面板结构（标题 + 设定关闭时长入口 + 两个开关 + 关闭定时）、
+// 旧表盘与手动输入已移除、点击「关闭定时」取消定时、
 // 「结束后减少待机耗电」开关切换并同步 Provider。
 //
 // dispose 必须放在 test body 里（try/finally），不能用 addTearDown：
@@ -10,10 +10,8 @@
 // pending」，即使 provider 已 dispose。
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:m3e_core/m3e_core.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'package:md3music/modules/player/sleep_timer_dial.dart';
 import 'package:md3music/modules/player/sleep_timer_sheet.dart';
 import 'package:md3music/providers/player_provider.dart';
 
@@ -51,71 +49,42 @@ void main() {
     await tester.pump();
   }
 
-  testWidgets('面板里有表盘，且旧的 1–90 分钟滑杆已移除', (tester) async {
+  testWidgets('面板结构：标题 + 指定关闭时间入口 + 两个开关 + 关闭定时', (tester) async {
     final player = await openSheet(tester);
     try {
       expect(find.text('定时关闭'), findsWidgets);
-      expect(find.byType(SleepTimerDial), findsOneWidget);
-      expect(find.byType(M3ESlider), findsNothing);
-      expect(find.text('90 分钟'), findsNothing);
+      expect(find.text('设定关闭时长'), findsOneWidget);
+      // 旧自实现（表盘 / 手动输入）已移除
+      expect(find.byType(TextField), findsNothing);
+      expect(find.text('手动输入'), findsNothing);
+      expect(find.text('已套'), findsNothing);
+      expect(find.widgetWithText(SwitchListTile, '定时结束后播完当前歌曲'),
+          findsOneWidget);
+      expect(find.widgetWithText(SwitchListTile, '结束后减少待机耗电'),
+          findsOneWidget);
+      expect(find.text('关闭定时'), findsOneWidget);
     } finally {
       await disposePlayer(tester, player);
     }
   });
 
-  testWidgets('手动输入分钟数（最大 24h）实时同步到表盘', (tester) async {
+  testWidgets('设定关闭时长：钟面选择器默认 30 分钟并确认启动定时', (tester) async {
     final player = await openSheet(tester);
     try {
-      // 无「应用」按钮：enterText 触发 onChanged 即时生效，不需要收起键盘
-      expect(find.text('应用'), findsNothing);
-      await tester.enterText(find.byType(TextField), '90');
+      await tester.tap(find.text('设定关闭时长'));
       await tester.pumpAndSettle();
 
-      expect(find.text('1 小时'), findsOneWidget);
-      expect(find.text('30 分钟'), findsOneWidget);
-    } finally {
-      await disposePlayer(tester, player);
-    }
-  });
-
-  testWidgets('点击手动输入的应用会启动定时并关闭面板', (tester) async {
-    final player = await openSheet(tester);
-    try {
-      await tester.enterText(find.byType(TextField), '15');
-      await tester.tap(find.text('应用'));
+      // material_ui 原生 TimePickerDialog（24 小时制钟面）在场
+      expect(find.byType(TimePickerDialog), findsOneWidget);
+      // 直接确认默认值 0:30 → 30 分钟
+      await tester.tap(find.text('确定'));
       await tester.pumpAndSettle();
 
       expect(player.sleepTimerMode, SleepTimerMode.countdown);
       expect(player.sleepTimerRemaining, isNotNull);
-      expect(find.byType(SleepTimerDial), findsNothing);
-    } finally {
-      await disposePlayer(tester, player);
-    }
-  });
-
-  testWidgets('手动输入超过 1440 会被钳到 24 小时', (tester) async {
-    final player = await openSheet(tester);
-    try {
-      await tester.enterText(find.byType(TextField), '9999');
-      await tester.pumpAndSettle();
-
-      expect(find.text('24 小时'), findsOneWidget);
-      expect(find.text('0 分钟'), findsOneWidget);
-    } finally {
-      await disposePlayer(tester, player);
-    }
-  });
-
-  testWidgets('点击中央形状开始计时并关闭面板', (tester) async {
-    final player = await openSheet(tester);
-    try {
-      final dialRect = tester.getRect(find.byType(SleepTimerDial));
-      await tester.tapAt(dialRect.center);
-      await tester.pumpAndSettle();
-
-      expect(player.sleepTimerMode, SleepTimerMode.countdown);
-      expect(player.sleepTimerRemaining, isNotNull);
-      expect(find.byType(SleepTimerDial), findsNothing, reason: '开始后面板应关闭');
+      // 默认 0:30 → 30 分钟；剩余随时间流逝略小
+      expect(player.sleepTimerRemaining!.inMinutes, greaterThan(25));
+      expect(find.byType(TimePickerDialog), findsNothing, reason: '确认后弹层应关闭');
     } finally {
       await disposePlayer(tester, player);
     }
@@ -128,8 +97,6 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('关闭定时'), findsOneWidget);
-      // 新增「结束后减少待机耗电」开关后内容超出 600px 测试视口，
-      // 「关闭定时」被推出屏外，先滚到可见再点。
       await tester.ensureVisible(find.text('关闭定时'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('关闭定时'));

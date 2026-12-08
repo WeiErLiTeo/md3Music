@@ -211,7 +211,7 @@ class ResponsiveShellState extends State<ResponsiveShell> {
   /// tv: 路由级 FocusScope 抢走焦点时交还顶栏。
   ///
   /// 实测（SM-T870，2026-10-21）：切到异步加载的「本地音乐」后约 70ms，
-  /// 主页根路由（`_UpFadeMainRoute`）的 `_ModalScopeState` FocusScope 会成为
+  /// 主页根路由的 `_ModalScopeState` FocusScope 会成为
   /// `primaryFocus`——该路由 `requestFocus` 已是 false，说明这条聚焦来自框架的
   /// 回退而非路由的 requestFocus 路径（Flutter 会把焦点落到当前 route scope）。
   /// 后果：焦点停在 scope 上没有任何红框，左右键从 scope 遍历会跑到顶栏第一层，

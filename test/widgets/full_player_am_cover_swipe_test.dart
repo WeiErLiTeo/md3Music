@@ -6,6 +6,7 @@ import 'package:flutter/services.dart' as services;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:md3music/data/models/song.dart';
 import 'package:md3music/data/repositories/history_repository.dart';
+import 'package:md3music/data/repositories/settings_repository.dart';
 import 'package:md3music/modules/player/full_player_am.dart';
 import 'package:md3music/modules/player/full_player_route.dart';
 import 'package:md3music/modules/player/widgets/cover_flip_crossfade.dart';
@@ -278,6 +279,25 @@ void main() {
         }
       }
       expect(blurred, isTrue, reason: '按钮切歌未进入「模糊 + 翻转」过渡');
+    } finally {
+      await tearDownPlayer(tester);
+    }
+  });
+
+  testWidgets('关闭「播放页封面滑动切歌」后：封面横滑不切歌', (tester) async {
+    // 开关走内存镜像（与播放页同一个订阅源），用例结束复位到默认开启。
+    SettingsRepository.coverSwipeSwitchEnabled.value = false;
+    addTearDown(() => SettingsRepository.coverSwipeSwitchEnabled.value = true);
+    await pumpAmPlayer(tester, songs: [_song(0), _song(1), _song(2)]);
+    try {
+      expect(find.byType(CoverFlipCrossfade), findsOneWidget);
+      await tester.drag(find.byType(CoverFlipCrossfade), const Offset(-220, 0));
+      for (var i = 0; i < 12; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      // 手势摘掉：既没切歌，也没留下「等换歌」的手势状态。
+      expect(player.currentSong?.id, 'am-swipe-0');
+      expect(player.currentIndex, 0);
     } finally {
       await tearDownPlayer(tester);
     }

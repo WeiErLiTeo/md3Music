@@ -5,7 +5,7 @@ import '../../core/platform_capabilities.dart';
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -23,6 +23,8 @@ import '../../widgets/md3_pull_to_refresh.dart';
 import '../../widgets/m3e_container_transform.dart';
 
 import '../../providers/kugou_provider.dart';
+import '../../providers/favorites_provider.dart';
+import '../../data/models/song.dart';
 import '../../providers/player_provider.dart';
 import '../../services/kugou_api/kugou_models.dart';
 import '../../widgets/scroll_aware_app_bar.dart';
@@ -38,6 +40,8 @@ import '../album/album_detail_page.dart';
 import '../album/new_album_browse_page.dart';
 import '../../widgets/album_favorite_button.dart';
 import '../../widgets/compact_album_grid.dart';
+import '../../widgets/discover_song_card.dart';
+import '../../widgets/section_split_entry.dart';
 import '../../widgets/playlist_cover_hero.dart';
 import '../../core/utils/app_toast.dart';
 import 'discover_sections.dart';
@@ -106,6 +110,44 @@ class _DiscoverPageState extends State<DiscoverPage>
     WidgetBuilder builder,
   ) {
     AdaptiveNav.openDetail(context, builder, lightweightTransition: true);
+  }
+
+  /// 预取区块首屏封面的解码缓存（发现页 hero 卡片从屏幕外滚入时不再空等）。
+  ///
+  /// `CarouselView` 的懒布局只构建可见项，屏幕外的卡要滚进来才发请求；
+  /// 加上 hero 卡是大图，滚动进场时会有可见的空白窗。这里在数据到达时就
+  /// 按区块把前几张的封面预热进 `ImageCache`：进视野时直接命中缓存，
+  /// 首帧即有图。
+  ///
+  /// 只预热**前 N 张**（首屏可见范围），避免一次性拉起几十张图抢占带宽。
+  static const int _kPrefetchPerSection = 6;
+
+  void _prefetchSectionArtwork(Iterable<String?> urls) {
+    if (!mounted) return;
+    var count = 0;
+    for (final url in urls) {
+      if (count >= _kPrefetchPerSection) break;
+      if (url == null || url.isEmpty) continue;
+      if (!url.startsWith('http://') && !url.startsWith('https://')) continue;
+      count++;
+      // 解码宽度与 SmartArtworkImage 填充模式一致，保证命中同一个
+      // ImageCache key（尺寸参与 key，不一致就白预热）。
+      final dpr = MediaQuery.devicePixelRatioOf(context);
+      final targetWidth =
+          (MediaQuery.sizeOf(context).shortestSide * dpr).round().clamp(64, 480);
+      unawaited(
+        precacheImage(
+          ResizeImage(
+            NetworkImage(url),
+            width: targetWidth,
+            allowUpscaling: false,
+          ),
+          context,
+        ).catchError((_) {
+          // 预热失败不影响页面：真正显示时会再走一次正常加载/兜底
+        }),
+      );
+    }
   }
 
   /// appbar「搜索」入口：保持原 MaterialPageRoute。
@@ -199,6 +241,23 @@ class _DiscoverPageState extends State<DiscoverPage>
 
   /// 顶栏渐变 ScrollController：与 ScrollAwareAppBar 共享，监听滚动 offset
   final ScrollController _scrollController = ScrollController();
+
+  /// 区块构建器提成稳定引用。
+  ///
+  /// 原先在 build 里写内联闭包 `sectionBuilder: (section) => switch ...`，
+  /// 每次 `_DiscoverPageState.build` 都新建一份，导致 `DiscoverSectionsSliver`
+  /// 的 `sectionBuilder` 参数每次都变。虽然子项有 KeyedSubtree key 能复用
+  /// Element，但闭包本身的变化会让 SliverLayoutBuilder 的重建无法被
+  /// 短路。提成字段后闭包只创建一次，减少滚动期间的无效重建。
+  Widget _buildSection(DiscoverSection section) => switch (section) {
+        DiscoverSection.personalFm => _buildPersonalFmSection(),
+        DiscoverSection.daily => _buildDailySection(Theme.of(context).colorScheme),
+        DiscoverSection.homeDiscover =>
+          _buildHomeDiscoverSection(Theme.of(context).colorScheme),
+        DiscoverSection.newSongs =>
+          _buildNewSongSection(Theme.of(context).colorScheme),
+        DiscoverSection.newAlbums => _buildNewAlbumSection(),
+      };
 
   @override
   void dispose() {
@@ -506,13 +565,7 @@ class _DiscoverPageState extends State<DiscoverPage>
               status: _error != null && !_isLoading && !_hasAnySectionData
                   ? _buildError(colorScheme)
                   : null,
-              sectionBuilder: (section) => switch (section) {
-                DiscoverSection.personalFm => _buildPersonalFmSection(),
-                DiscoverSection.daily => _buildDailySection(colorScheme),
-                DiscoverSection.homeDiscover => _buildHomeDiscoverSection(colorScheme),
-                DiscoverSection.newSongs => _buildNewSongSection(colorScheme),
-                DiscoverSection.newAlbums => _buildNewAlbumSection(),
-              },
+              sectionBuilder: _buildSection,
             ),
             // 液态玻璃：底部让出悬浮 Dock 与悬浮播放器的高度，
             // 末项滚到底时不会被它们压住。
@@ -783,27 +836,31 @@ class _DiscoverPageState extends State<DiscoverPage>
     return const SliverToBoxAdapter(child: PersonalFmSection());
   }
 
-  /// 每日推荐：竖排前四首。
+  /// 每日推荐：横滑轮播卡片（前 10 首）。
   ///
-  /// 原来是 76dp 高的横滑条，是全页最矮的区块——语义最重的内容拿到了最轻的
-  /// 视觉权重。而且卡内布局是「封面在左、文字在右」的列表项形态，被硬塞进横滑
-  /// 列表：横滑方向和卡内阅读方向一致，眼睛不知道该往哪走。
-  ///
-  /// 改成竖排后它同时打断了「五连横滑」的单一节奏，并且复用 [SongListItem]，
-  /// 顺带拿到「正在播」高亮、收藏、更多菜单（含 MV）——原来的 _DailySongCard 一个都没有。
-  /// 全部 30 首仍在标题右侧的 `›` 里。
+  /// 轮播化（用户明确要求，覆盖此前「竖排打断五连横滑」的旧决策）：
+  /// 卡片「封面在上、文字在下」，复用 [DiscoverSongCard] 的收藏/正在播语义；
+  /// 全部仍在标题右侧的 `›` 里。
   Widget _buildDailySection(ColorScheme cs) {
     return Selector<KugouProvider, List<KugouSongDetail>>(
       selector: (_, kugou) => kugou.recommendSongs,
       builder: (context, songs, _) {
         final all = songs.map((e) => e.toSong()).toList();
-        final top = all.take(4).toList();
+        final top = all.take(10).toList();
+        // 打开详情页的闭包：标题右侧 › 与末页左拉「松手查看更多」共用同一入口
+        void openDetail() => _openSectionDetail(
+              context,
+              _dailyMoreKey,
+              (_) => const DailyRecommendDetailPage(),
+            );
+        // 数据到达即预热首屏封面：滚入视野时命中缓存、首帧有图
+        _prefetchSectionArtwork([for (final s in top) s.artworkUri]);
         return SliverToBoxAdapter(
           child: DiscoverSectionFadeSwap(
             title: '每日推荐',
             loading: _loadingSections.contains(DiscoverSection.daily) &&
                 songs.isEmpty,
-            skeleton: const DiscoverSongRowsSkeleton(),
+            skeleton: const DiscoverSongCardsSkeleton(),
             content: songs.isEmpty
                 // 加载结束仍一首都没有：保持原隐身行为（淡出后塌成 0 高）。
                 ? const SizedBox.shrink()
@@ -811,33 +868,25 @@ class _DiscoverPageState extends State<DiscoverPage>
                     title: '每日推荐',
                     trailing: KeyedSubtree(
                       key: _dailyMoreKey,
-                      child: AppIconButton(
-                        onPressed: () => _openSectionDetail(
-                          context,
-                          _dailyMoreKey,
-                          (_) => const DailyRecommendDetailPage(),
-                        ),
-                        icon: const Icon(Icons.chevron_right),
+                      child: SectionSplitEntry(
+                        // 播放全部：从第一首起播整个每日推荐列表
+                        onPlayAll: () => context
+                            .read<PlayerProvider>()
+                            .playOnlinePlaylist(all, 0),
+                        // 进入全部：原 `›` 的详情页入口
+                        onOpenAll: openDetail,
                       ),
                     ),
-                    child: Padding(
-                      // SongListItem 自带 horizontal 10 的内边距，补 6 凑成
-                      // 与其他区块一致的 16dp 页边距。
-                      padding: const EdgeInsets.symmetric(horizontal: 6),
-                      child: Column(
-                        children: [
-                          for (var i = 0; i < top.length; i++)
-                            SongListItem(
-                              song: top[i],
-                              showDuration: false,
-                              // 每日推荐：右侧仅收藏按钮（见改版计划二）。
-                              trailingActions: SongTrailingActions.favoriteOnly,
-                              onTap: () => context
-                                  .read<PlayerProvider>()
-                                  .playOnlinePlaylist(all, i),
-                            ),
-                        ],
-                      ),
+                    child: DiscoverSongCarousel(
+                      songs: top,
+                      regionKey: 'discover-daily-carousel',
+                      // 起播只由卡片内「播放」按钮触发
+                      onPlay: (i) => context
+                          .read<PlayerProvider>()
+                          .playOnlinePlaylist(all, i),
+                      onFavoriteToggle: (i) => _toggleOnlineFavorite(top[i]),
+                      // 末页左拉达到阈值松手：进同一详情页
+                      onSeeMore: openDetail,
                     ),
                   ),
           ),
@@ -846,26 +895,31 @@ class _DiscoverPageState extends State<DiscoverPage>
     );
   }
 
-  /// 刷歌推荐：竖排前四首，形态与 [_buildDailySection] 完全一致。
+  /// 刷歌推荐：横滑轮播卡片（前 10 首），形态与 [_buildDailySection] 一致。
   ///
-  /// 刻意复用 [SongListItem] 而不是再造一张卡：这一块和每日推荐在视觉上是同一类
-  /// 内容（"挑几首听"），用户不该在同一个页面看到两种行样式；而复用顺带拿到
-  /// 「正在播」高亮与收藏按钮，别的都得重写一遍。
+  /// 刻意复用 [DiscoverSongCard] 而不是再造一张卡：这一块和每日推荐在视觉上是
+  /// 同一类内容（"挑几首听"），用户不该在同一个页面看到两种卡样式。
   ///
-  /// 只渲染前 4 首：这是"刷"的第一屏，越少越像一屏；更多的一批在右侧 `›` 的
+  /// 渲染前 10 首：第一屏多给一些挑选余地；更多的一批在右侧 `›` 的
   /// 详情页里靠上滑继续（[KugouProvider.fetchMoreHomeDiscover]）。
   Widget _buildHomeDiscoverSection(ColorScheme cs) {
     return Selector<KugouProvider, List<KugouSongDetail>>(
       selector: (_, kugou) => kugou.homeDiscoverSongs,
       builder: (context, details, _) {
         final all = details.map((e) => e.toSong()).toList();
-        final top = all.take(4).toList();
+        final top = all.take(10).toList();
+        // 打开详情页的闭包：标题右侧 › 与末页左拉「松手查看更多」共用同一入口
+        void openDetail() => _openSectionDetail(
+              context,
+              _homeDiscoverMoreKey,
+              (_) => const HomeDiscoverDetailPage(),
+            );
         return SliverToBoxAdapter(
           child: DiscoverSectionFadeSwap(
             title: '刷歌推荐',
             loading: _loadingSections.contains(DiscoverSection.homeDiscover) &&
                 details.isEmpty,
-            skeleton: const DiscoverSongRowsSkeleton(),
+            skeleton: const DiscoverSongCardsSkeleton(),
             content: details.isEmpty
                 // 加载结束仍一首都没有：保持原隐身行为（淡出后塌成 0 高）。
                 ? const SizedBox.shrink()
@@ -873,34 +927,20 @@ class _DiscoverPageState extends State<DiscoverPage>
                     title: '刷歌推荐',
                     trailing: KeyedSubtree(
                       key: _homeDiscoverMoreKey,
-                      child: AppIconButton(
-                        onPressed: () => _openSectionDetail(
-                          context,
-                          _homeDiscoverMoreKey,
-                          (_) => const HomeDiscoverDetailPage(),
-                        ),
-                        icon: const Icon(Icons.chevron_right),
+                      child: SectionSplitEntry(
+                        // 播放全部：从第一首起播，并走 _play 装填补货器
+                        onPlayAll: () => _play(0),
+                        onOpenAll: openDetail,
                       ),
                     ),
-                    child: Padding(
-                      // SongListItem 自带 horizontal 10 的内边距，补 6 凑成
-                      // 与其他区块一致的 16dp 页边距。
-                      padding: const EdgeInsets.symmetric(horizontal: 6),
-                      child: Column(
-                        children: [
-                          for (var i = 0; i < top.length; i++)
-                            SongListItem(
-                              song: top[i],
-                              showDuration: false,
-                              // 与每日推荐一致：右侧仅收藏按钮，时长对"刷"没有参考价值。
-                              trailingActions: SongTrailingActions.favoriteOnly,
-                              // 走统一的 _play，卡片上点歌同样要装填补货器
-                              onTap: () => _play(i),
-                              // 刻意不接 onArtistTap / onAlbumTap：刷歌定位是"划走就换"，
-                              // 点歌手/专辑跳出发现页会打断刷的节奏，副标题保持纯文本。
-                            ),
-                        ],
-                      ),
+                    child: DiscoverSongCarousel(
+                      songs: top,
+                      regionKey: 'discover-home-carousel',
+                      // 走统一的 _play，起播同样要装填补货器
+                      onPlay: _play,
+                      onFavoriteToggle: (i) => _toggleOnlineFavorite(top[i]),
+                      // 末页左拉达到阈值松手：进同一详情页
+                      onSeeMore: openDetail,
                     ),
                   ),
           ),
@@ -909,22 +949,28 @@ class _DiscoverPageState extends State<DiscoverPage>
     );
   }
 
-  /// 新歌速递：竖排前四首，形态与 [_buildHomeDiscoverSection] 完全一致。
+  /// 新歌速递：横滑轮播卡片（前 10 首），形态与 [_buildDailySection] 一致。
   ///
-  /// 只渲染前 4 首：榜单的全量在右侧 `›` 的详情页里靠触底翻页继续取
+  /// 渲染前 10 首：榜单的全量在右侧 `›` 的详情页里靠触底翻页继续取
   /// （[KugouProvider.fetchMoreNewSongs]）。
   Widget _buildNewSongSection(ColorScheme cs) {
     return Selector<KugouProvider, List<KugouSongDetail>>(
       selector: (_, kugou) => kugou.newSongs,
       builder: (context, details, _) {
         final all = details.map((e) => e.toSong()).toList();
-        final top = all.take(4).toList();
+        final top = all.take(10).toList();
+        // 打开详情页的闭包：标题右侧 › 与末页左拉「松手查看更多」共用同一入口
+        void openDetail() => _openSectionDetail(
+              context,
+              _newSongMoreKey,
+              (_) => const NewSongDetailPage(),
+            );
         return SliverToBoxAdapter(
           child: DiscoverSectionFadeSwap(
             title: '新歌速递',
             loading: _loadingSections.contains(DiscoverSection.newSongs) &&
                 details.isEmpty,
-            skeleton: const DiscoverSongRowsSkeleton(),
+            skeleton: const DiscoverSongCardsSkeleton(),
             content: details.isEmpty
                 // 榜单挂了：保持原隐身行为（淡出后塌成 0 高）。
                 ? const SizedBox.shrink()
@@ -932,35 +978,25 @@ class _DiscoverPageState extends State<DiscoverPage>
                     title: '新歌速递',
                     trailing: KeyedSubtree(
                       key: _newSongMoreKey,
-                      child: AppIconButton(
-                        onPressed: () => _openSectionDetail(
-                          context,
-                          _newSongMoreKey,
-                          (_) => const NewSongDetailPage(),
-                        ),
-                        icon: const Icon(Icons.chevron_right),
+                      child: SectionSplitEntry(
+                        // 播放全部：从第一首起播整份新歌榜
+                        onPlayAll: () => context
+                            .read<PlayerProvider>()
+                            .playOnlinePlaylist(all, 0),
+                        onOpenAll: openDetail,
                       ),
                     ),
-                    child: Padding(
-                      // SongListItem 自带 horizontal 10 的内边距，补 6 凑成
-                      // 与其他区块一致的 16dp 页边距。
-                      padding: const EdgeInsets.symmetric(horizontal: 6),
-                      child: Column(
-                        children: [
-                          for (var i = 0; i < top.length; i++)
-                            SongListItem(
-                              song: top[i],
-                              showDuration: false,
-                              // 与每日推荐/刷歌一致：右侧仅收藏按钮。
-                              trailingActions: SongTrailingActions.favoriteOnly,
-                              // 不接 HomeDiscoverRefill / _play：这是固定榜单，点第 4 首
-                              // 之后接的是榜单第 5 首，不是「再刷一批」，续播器对它没有意义。
-                              onTap: () => context
-                                  .read<PlayerProvider>()
-                                  .playOnlinePlaylist(all, i),
-                            ),
-                        ],
-                      ),
+                    child: DiscoverSongCarousel(
+                      songs: top,
+                      regionKey: 'discover-newcarousel',
+                      // 不接 HomeDiscoverRefill / _play：这是固定榜单，点第 10 首
+                      // 之后接的是榜单第 11 首，不是「再刷一批」，续播器对它没有意义。
+                      onPlay: (i) => context
+                          .read<PlayerProvider>()
+                          .playOnlinePlaylist(all, i),
+                      onFavoriteToggle: (i) => _toggleOnlineFavorite(top[i]),
+                      // 末页左拉达到阈值松手：进同一详情页
+                      onSeeMore: openDetail,
                     ),
                   ),
           ),
@@ -992,6 +1028,15 @@ class _DiscoverPageState extends State<DiscoverPage>
     if (refill == null) return;
     // 立即补一批
     await refill.append();
+  }
+
+  /// 轮播卡右下角收藏钮：切在线曲目的「我喜欢」。
+  ///
+  /// 收藏态由 FavoritesProvider 持有并广播，卡片自己 select 该曲的收藏态，
+  /// 这里只负责发起切换（不维护本地副本）。
+  void _toggleOnlineFavorite(Song song) {
+    if (!mounted) return;
+    context.read<FavoritesProvider>().toggleFavorite(song);
   }
 }
 

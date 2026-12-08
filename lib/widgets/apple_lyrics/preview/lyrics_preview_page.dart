@@ -9,7 +9,7 @@
 library;
 
 import 'package:m3e_core/m3e_core.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import 'package:md3music/core/build_flags.dart';
 import 'package:md3music/core/remote/remote_slider.dart';
 import 'package:md3music/core/utils/app_text_context_menu.dart';

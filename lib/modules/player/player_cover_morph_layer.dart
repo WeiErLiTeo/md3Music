@@ -82,8 +82,8 @@ class PlayerCoverMorphLayer extends StatelessWidget {
     // 形变起点偏左」：真机日志实锤起点被钉死在 L=-78.5，之后再无修正）。
     //
     // 判据取**上一帧**进度而不是本帧：`prevExpansion <= 0` 说明这次是从「条还在
-    // 原位」起飞 —— 此刻壳层没有被 [_UpFadeMainRoute] 平移（它只在
-    // `playerExpansion > 0.5` 时上移 15% + 淡出），布局也已落定，量到的就是结算
+    // 原位」起飞 —— 此刻内容区的缩放还没起步（展开进度从 0 起飞），布局也已
+    // 落定，量到的就是结算
     // 位置。点按与上拉拖拽两条路径都从 0 起飞，所以**都**重测（真机日志里
     // `drag=true` 的那程同样带着偏左的旧值，拖拽路径并不新鲜：胶囊封面一交接
     // 就被 `Opacity(0)` 让位，`RenderOpacity` 在 alpha=0 时整棵子树不 paint，
@@ -147,9 +147,11 @@ class PlayerCoverMorphLayer extends StatelessWidget {
   /// **不做整体缩放**：迷你条与播放页的「文字/封面尺寸比」根本不同
   /// （14px/44px ≈ 0.32 vs 24px/300px ≈ 0.08），同一个缩放系数不可能同时对上
   /// 两端，硬缩放还会把放大那一侧糊掉。改为：
-  /// - **矩形**用 [coverMorphTargetRect] 插值（线性 + 弓高）；封面一侧走平抛轨迹
-  ///   （[coverMorphFlightRect]，见其说明），两者**刻意不同拍**：封面的尺寸与纵向
-  ///   都按 `t²` 加速，而文字块要保持可读的稳定移动，不做缩放也不加速；
+  /// - **矩形**用 [coverMorphTargetRect] 插值（文字先横向居中、纵向 t² + 弓高）；
+  ///   封面一侧走 [coverMorphFlightRect]（先垂直行程、后居中放大），两者**刻意
+  ///   不同拍**：封面三轴统一线性（垂直行程/居中/放大同拍全程——横向滞后于
+  ///   宽度会左缘溢出、纵向快于线性会冲出面板顶端），而文字块要先向块心居中、
+  ///   保持可读的稳定移动；
   /// - **样式**用 [coverMorphLerpTextStyle] 插值字号/字重/字距/行高（进度按
   ///   [kCoverMorphTextSteps] 档走，见其说明），文字始终按真实字号绘制；
   /// - **内容**只在中段做交叉淡入（迷你条是 `歌名/歌手`，播放页是
@@ -438,14 +440,14 @@ class _MorphCoverFlightState extends State<_MorphCoverFlight> {
     // 起点圆角取 mini 侧上报的**真实**圆角（常驻条 6 / 胶囊 29 / 圆盘 28）：
     // 一律用 6 的话，胶囊/圆盘点开那一帧封面会从正圆突变成近方角。
     //
-    // 进度传**平抛的加速项**而不是 t：圆角是盒子自身的属性，必须与边长同拍
-    // （边长也按 t² 走，见 coverMorphFlightRect），否则前半程那个还没怎么放大的
-    // 小方块会显得过圆。
+    // 进度传 **t** 而不是加速项：圆角是盒子自身的属性，必须与边长同拍
+    // （边长按线性全程放大，见 coverMorphFlightRect），否则前半程那个还没怎么
+    // 放大的小方块会显得过圆。
     //
     // **终点圆角随目标形状**：方图 16（`kCoverMorphFullRadius`）；圆盘取终点矩形
     // 边长的一半 —— t=1 恰好是正圆，与真身 `ClipOval` 的可见圆逐像素重合。
     final double radius = coverMorphLocalRadius(
-      coverMorphAcceleratedProgress(t),
+      t,
       scale,
       startRadius: bus.miniCoverCornerRadius,
       endRadius: bus.settledInsetRatio > 0

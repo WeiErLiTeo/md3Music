@@ -1,6 +1,6 @@
 import '../../core/layout/page_layout.dart';
 import '../../core/theme/app_dimens.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import 'package:m3e_core/m3e_core.dart';
 import '../../widgets/md3_pull_to_refresh.dart';
 import 'package:provider/provider.dart';
@@ -17,6 +17,7 @@ import '../../widgets/app_empty_state.dart';
 import '../../widgets/glass/glass_controls.dart';
 import '../../widgets/glass/glass_dialog.dart';
 import '../../widgets/glass/glass_segment_bar.dart';
+import '../../widgets/m3e_split_sheet.dart';
 import '../../widgets/scroll_aware_app_bar.dart';
 import '../../widgets/song_list_item.dart';
 import '../player/secondary_mini_player.dart';
@@ -243,29 +244,32 @@ class _PlayHistoryPageState extends State<PlayHistoryPage> {
                   ]
                 : _source == 1
                 ? [
-                    // 播放全部上提到右上角（与发现页二级页同款）：原先它住在列表
-                    // 上方那一行里，玻璃态下那行正好落在浮顶栏矩形内，内容永远滚
-                    // 不到栏后。TV 构建下仍留在列表行内（遥控焦点语义不变）。
+                    // 播放全部 + 批量删除：原先两颗并排的正圆图标钮，收敛成
+                    // 一颗分体钮 —— 主段单击仍是播放全部（零额外点击），
+                    // 「批量删除」收进尾段菜单。
+                    //
+                    // 玻璃态与 TV 由 [SplitPlayAllEntry] 内部退回原图标钮形态
+                    // （玻璃顶栏是 prism 正圆玻璃，TV 的库菜单不画焦点框）。
                     if (!kTvBuild && displaySongs.isNotEmpty)
-                      AppIconButton(
-                        icon: const Icon(Icons.play_arrow),
-                        tooltip: '播放全部',
-                        onPressed: () {
+                      SplitPlayAllEntry(
+                        onPlayAll: () {
                           context.read<PlayerProvider>().playOnlinePlaylist(
                             displaySongs,
                             0,
                           );
                         },
+                        actions: [
+                          if (_localSongs.isNotEmpty)
+                            SplitEntryAction(
+                              value: 'batchDelete',
+                              icon: Icons.edit_outlined,
+                              label: '批量删除',
+                              onTap: () => _enterEditMode(),
+                            ),
+                        ],
                       ),
                     // 可选扩展：宿主注入的额外操作按钮（仅本地 Tab，默认无）
                     ...?PlayHistoryPage.extraAppBarActionsBuilder?.call(context),
-                    // 批量删除入口：进入多选编辑模式（保留「全选→删除」即清空全部）
-                    if (_localSongs.isNotEmpty)
-                      AppIconButton(
-                        icon: const Icon(Icons.edit_outlined),
-                        tooltip: '批量删除',
-                        onPressed: () => _enterEditMode(),
-                      ),
                   ]
                 : const <Widget>[],
           ),
@@ -572,11 +576,11 @@ class _PlayHistoryPageState extends State<PlayHistoryPage> {
             ).textTheme.bodyMedium?.copyWith(color: cs.onSurfaceVariant),
           ),
           const Spacer(),
-          // 手机/桌面玻璃态下「播放全部」已上提到顶栏右上角（见 build 的
-          // actions），行内不再重复；非玻璃态与 TV 构建保持行内原样
-          // （TV 的遥控焦点语义不变）。
-          if (displaySongs.isNotEmpty &&
-              (kTvBuild || !glassAppBarFloats()))
+          // 「播放全部」只在 **TV** 构建下留在行内：触屏/桌面顶栏右上角已有
+          // [SplitPlayAllEntry]（见 build 的 actions），这里再放一颗就是同一页
+          // 两个播放入口（本轮修掉的重复）。TV 顶栏那条被 `!kTvBuild` 门控掉，
+          // 行内这颗是遥控下唯一的整表播放入口，故保留 —— 遥控焦点语义不变。
+          if (kTvBuild && displaySongs.isNotEmpty)
             TextButton.icon(
               onPressed: () {
                 context.read<PlayerProvider>().playOnlinePlaylist(

@@ -212,6 +212,7 @@ const List<({String label, String category, String subpage, String aliases})>
   (label: '立即匹配未匹配歌曲', category: '播放', subpage: '列表与交互', aliases: ''),
   (label: '清除全部匹配记录', category: '播放', subpage: '列表与交互', aliases: ''),
   (label: 'MiniPlayer 滑动切歌', category: '播放', subpage: '列表与交互', aliases: 'miniplayer 迷你播放条 滑动切歌 切歌'),
+  (label: '播放页封面滑动切歌', category: '播放', subpage: '列表与交互', aliases: '播放页 全屏播放器 封面 滑动切歌 横滑 切歌 cover swipe'),
   (label: '收藏歌单按最近点击排序', category: '播放', subpage: '列表与交互', aliases: '收藏 歌单 排序 最近点击 顺序'),
   (label: '封面流歌单源', category: '播放', subpage: '列表与交互', aliases: '封面流 数据源 歌单源 每日推荐 私人FM 红心 探索 小众 刷歌推荐 source'),
   (label: '列表与交互', category: '播放', subpage: '列表与交互', aliases: ''),

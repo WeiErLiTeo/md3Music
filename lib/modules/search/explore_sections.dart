@@ -2,11 +2,12 @@ import '../../core/glass/glass_mode.dart';
 import '../../core/layout/adaptive_navigator.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:dpad/dpad.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import 'package:m3e_core/m3e_core.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/models/album.dart';
+import '../../data/models/song.dart';
 import '../player/secondary_mini_player.dart';
 import '../../widgets/song_list_item.dart';
 import '../../providers/player_provider.dart';
@@ -20,6 +21,7 @@ import '../../widgets/album_card.dart';
 import '../../widgets/compact_album_grid.dart';
 import '../../widgets/pinchable_grid_view.dart';
 import '../../widgets/playlist_cover_hero.dart';
+import '../../widgets/m3e_split_sheet.dart';
 import '../../widgets/scroll_aware_app_bar.dart';
 import '../playlist/playlist_page.dart';
 import '../charts/charts_page.dart';
@@ -358,7 +360,39 @@ class _RankDetailPageState extends State<RankDetailPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text(widget.rankName)),
+      // 播放全部 / 随机播放：与 charts_page 的榜单歌曲页同款（本页原先同样
+      // 没有整表播放入口）。两页形态必须一致，否则同一个榜单从不同入口进
+      // 会看到两种顶栏。
+      appBar: AppBar(
+        title: Text(widget.rankName),
+        actions: [
+          Selector<KugouProvider, List<KugouSongDetail>>(
+            selector: (_, kugou) => kugou.rankSongs,
+            builder: (context, songs, _) {
+              if (songs.isEmpty) return const SizedBox.shrink();
+              final list = songs.map((e) => e.toSong()).toList();
+              return SplitPlayAllEntry(
+                onPlayAll: () => context
+                    .read<PlayerProvider>()
+                    .playOnlinePlaylist(list, 0),
+                actions: [
+                  SplitEntryAction(
+                    value: 'shuffle',
+                    icon: Icons.shuffle,
+                    label: '随机播放',
+                    onTap: () {
+                      final shuffled = List<Song>.from(list)..shuffle();
+                      context
+                          .read<PlayerProvider>()
+                          .playOnlinePlaylist(shuffled, 0);
+                    },
+                  ),
+                ],
+              );
+            },
+          ),
+        ],
+      ),
       body: SecondaryMiniPlayerHost(
         child: _isLoading
           ? const Center(child: M3ELoadingIndicator())

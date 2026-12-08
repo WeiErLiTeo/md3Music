@@ -1,7 +1,7 @@
 import '../../widgets/comment_verification.dart';
 import '../../widgets/glass/glass_sheet.dart';
 import 'package:m3e_core/m3e_core.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 
 import '../../core/utils/app_toast.dart';
 import '../../data/models/song.dart';

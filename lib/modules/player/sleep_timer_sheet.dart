@@ -1,19 +1,19 @@
 import 'dart:async';
 
 import 'package:dpad/dpad.dart';
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/build_flags.dart';
-import '../../core/utils/app_text_context_menu.dart';
 import '../../core/utils/app_toast.dart';
 import '../../data/repositories/settings_repository.dart';
 import '../../providers/player_provider.dart';
 import '../../widgets/glass/glass_controls.dart';
 import '../../widgets/glass/glass_sheet.dart';
 import '../../widgets/player_top_bar_actions.dart';
-import 'sleep_timer_dial.dart';
-import 'sleep_timer_polygon.dart';
+
+/// 定时下限（分钟）：钟点制换算出的到点时长不足 1 分钟时按此收口。
+/// （常量随表盘自实现一并移除，从 sleep_timer_dial.dart 迁来。）
+const int kSleepTimerMinMinutes = 1;
 
 /// 顶栏尾部胶囊的配色。
 ///
@@ -67,6 +67,37 @@ String _sleepTimerStartMessage(Duration d) {
   return '将在 $h 小时 $m 分钟后自动暂停';
 }
 
+/// 设定关闭时长（时长制）：material_ui 原生 [showTimePicker] 的钟面 UI，
+/// 24 小时制下表盘一圈 0–23 直接解释为「小时」，分钟位即分钟——选中的
+/// 钟点换算成 Duration 后走既有倒计时链路（provider 零改动）。选完即提交
+/// （与旧表盘点中央一致），弹层随之关闭；取消则不动。文案汉化由应用级
+/// localizationsDelegates + locale(zh) 保证（见 app.dart）。
+Future<void> _pickDurationAndStart(
+  BuildContext sheetCtx,
+  PlayerProvider player,
+) async {
+  final picked = await showTimePicker(
+    context: sheetCtx,
+    initialTime: const TimeOfDay(hour: 0, minute: 30),
+    cancelText: '取消',
+    confirmText: '确定',
+    builder: (context, child) => MediaQuery(
+      // 24 小时制：表盘一圈 0–23，解释为时长的小时位（无 AM/PM 环）
+      data: MediaQuery.of(context).copyWith(alwaysUse24HourFormat: true),
+      child: child!,
+    ),
+  );
+  if (picked == null || !sheetCtx.mounted) return;
+  var duration = Duration(hours: picked.hour, minutes: picked.minute);
+  // 00:00 是钟面空态：收口到 1 分钟下限；23:59 自然封顶 24h 内。
+  if (duration.inMinutes < kSleepTimerMinMinutes) {
+    duration = const Duration(minutes: kSleepTimerMinMinutes);
+  }
+  player.setSleepTimer(duration);
+  showToast(_sleepTimerStartMessage(duration), long: true);
+  if (sheetCtx.mounted) Navigator.pop(sheetCtx);
+}
+
 /// 顶栏尾部的「定时关闭」项。
 ///
 /// 顶栏尾部统一由 [TopBarTrailingCapsule] 渲染（竖屏与一起听、⋯ 合成一颗胶囊，
@@ -102,12 +133,11 @@ TopBarTrailingSegment? sleepTimerTopBarSegment({
   );
 }
 
-/// 弹出「定时关闭」面板：圆形时钟盘（拖动套圈，上限 24 小时）+
-/// 分钟手动输入 + 「定时结束后播完当前歌曲」+「结束后减少待机耗电」+
-/// 「关闭定时」。
+/// 弹出「定时关闭」面板：设定关闭时长（material_ui 原生钟面，24 小时制
+/// 解释为时长）+
+///「定时结束后播完当前歌曲」+「结束后减少待机耗电」+「关闭定时」。
 ///
-/// 与旧版的差别：旧的 1–90 分钟 `M3ESlider` 已移除，改为调完点**中央形状**
-/// 才真正提交（拖动过程不再即时改写定时）。
+/// 旧的表盘拖拽与分钟手动输入已移除（自实现不再维护）。
 void showSleepTimerSheet({
   required BuildContext context,
   required PlayerProvider player,
@@ -126,11 +156,6 @@ void showSleepTimerSheet({
       }
     }),
   );
-  // 初始值：已有定时时显示剩余分钟数（clamp 到合法区间），否则默认 30
-  final initialMinutes = (player.sleepTimerRemaining?.inMinutes ?? 30).clamp(
-    kSleepTimerMinMinutes,
-    kSleepTimerMaxMinutes,
-  );
   showGlassM3EModalSheet(
     context: rootContext,
     isScrollControlled: true,
@@ -139,110 +164,45 @@ void showSleepTimerSheet({
     // 本函数只在播放页顶栏药丸与「更多」菜单里调用，改动不会波及其它页面。
     backgroundColor: Theme.of(rootContext).colorScheme.surfaceContainerLow,
     builder: (sheetCtx) {
-      // 拖动中的临时值必须声明在 StatefulBuilder 之外：
-      // builder 重跑会重建局部变量，声明在内部会导致拖动值被重置
-      int minutes = initialMinutes;
       return SafeArea(
         child: ListenableBuilder(
           listenable: player,
           builder: (context, _) {
             final stopAfterCurrentTrack = player.stopAfterTimerEnds;
             final killBackground = player.killBackgroundOnTimerEnd;
-            return StatefulBuilder(
-              builder: (context, setSheetState) {
-                void setMinutes(int next) => setSheetState(
-                  () => minutes = next.clamp(
-                    kSleepTimerMinMinutes,
-                    kSleepTimerMaxMinutes,
-                  ),
-                );
-                final textTheme = Theme.of(rootContext).textTheme;
-                final onSurfaceVariant =
-                    Theme.of(rootContext).colorScheme.onSurfaceVariant;
-                return Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                  // 表盘最高 300dp，加上输入行与三个 tile 在横屏/小屏会超出
-                  // 屏高。`isScrollControlled: true` 的弹层不限高，必须显式给
-                  // 上界，否则 SingleChildScrollView 拿不到有界高度、直接溢出
-                  // 而不是滚动。
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxHeight: MediaQuery.sizeOf(rootContext).height * 0.9,
+            final textTheme = Theme.of(rootContext).textTheme;
+            return Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              // 内容虽短，小屏/横屏仍可能超高：isScrollControlled 弹层不限高，
+              // 显式给上界让 SingleChildScrollView 滚动而非溢出。
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.sizeOf(rootContext).height * 0.9,
+                ),
+                child: SingleChildScrollView(
+                  child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      '定时关闭',
+                      textAlign: TextAlign.center,
+                      style: textTheme.titleMedium,
                     ),
-                    child: SingleChildScrollView(
-                      child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Text(
-                          '定时关闭',
-                          textAlign: TextAlign.center,
-                          style: textTheme.titleMedium,
-                        ),
-                        const SizedBox(height: 12),
-                        Center(
-                          // tv: TV 构建下圆形表盘不可拖拽，改经 DpadFocusable
-                          // 提供按键等价：左右 ±5 分钟、上下 ±1 小时（消费按键，
-                          // 防方向键把焦点移出表盘）、OK = 点击中央开始计时。
-                          // 表盘本体不拆改，触屏拖动路径原样保留。
-                          child: kTvBuild
-                              ? DpadFocusable(
-                                  autofocus: kTvBuild,
-                                  onSelect: () {
-                                    final d = Duration(minutes: minutes);
-                                    player.setSleepTimer(d);
-                                    showToast(
-                                        _sleepTimerStartMessage(d), long: true);
-                                    Navigator.pop(sheetCtx);
-                                  },
-                                  onDirection: (direction) {
-                                    switch (direction) {
-                                      case TraversalDirection.right:
-                                        setMinutes(minutes + 5);
-                                      case TraversalDirection.left:
-                                        setMinutes(minutes - 5);
-                                      case TraversalDirection.up:
-                                        setMinutes(minutes + 60);
-                                      case TraversalDirection.down:
-                                        setMinutes(minutes - 60);
-                                    }
-                                    return true;
-                                  },
-                                  child: SleepTimerDial(
-                                    minutes: minutes,
-                                    onChanged: setMinutes,
-                                    onStart: () {
-                                      final d = Duration(minutes: minutes);
-                                      player.setSleepTimer(d);
-                                      showToast(
-                                          _sleepTimerStartMessage(d), long: true);
-                                      Navigator.pop(sheetCtx);
-                                    },
-                                  ),
-                                )
-                              : SleepTimerDial(
-                                  minutes: minutes,
-                                  onChanged: setMinutes,
-                                  onStart: () {
-                                    final d = Duration(minutes: minutes);
-                                    player.setSleepTimer(d);
-                                    showToast(_sleepTimerStartMessage(d), long: true);
-                                    Navigator.pop(sheetCtx);
-                                  },
-                                ),
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          '已套 ${minutes ~/ 60} 圈 · 上限 $kSleepTimerMaxHours 小时 · '
-                          '点击中间开始计时',
-                          textAlign: TextAlign.center,
-                          style: textTheme.labelMedium?.copyWith(
-                            color: onSurfaceVariant,
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        _ManualMinuteField(minutes: minutes, onChanged: setMinutes),
-                        const SizedBox(height: 4),
+                    const SizedBox(height: 12),
+                        // 设定关闭时长：material_ui 原生钟面时间选择器（24 小时制
+                        // 解释为时长），换算成 Duration 后走既有倒计时链路。
+                        // tv: 遥控器经 DpadFocusable.onSelect 触发。
+                        kTvBuild
+                            ? DpadFocusable(
+                                onSelect: () =>
+                                    _pickDurationAndStart(sheetCtx, player),
+                                child: const _DurationEntryTile(),
+                              )
+                            : _DurationEntryTile(
+                                onTap: () =>
+                                    _pickDurationAndStart(sheetCtx, player),
+                              ),
                         // 「定时结束后播完当前歌曲」开关：开启后定时到点不打断
                         // 播放，等当前正在播的这首自然播完再暂停；偏好到点后保留。
                         AppSwitchTile(
@@ -294,82 +254,29 @@ void showSleepTimerSheet({
                   ),
                 );
               },
-            );
-          },
         ),
       );
     },
   );
 }
 
-/// 分钟手动输入（1–1440），输入实时生效（无「应用」按钮）。
+/// 「设定关闭时长」入口行：material_ui 原生钟面时间选择器的入口
+///（24 小时制解释为时长）。
 ///
-/// 独立成 StatefulWidget 是为了自己持有并 dispose [TextEditingController]：
-/// 控制器不能声明在 `StatefulBuilder` 的 builder 里（每次重建都会丢内容），
-/// 声明在外面则没人 dispose。
-class _ManualMinuteField extends StatefulWidget {
-  const _ManualMinuteField({required this.minutes, required this.onChanged});
+/// 独立成 widget 是为了让 TV 分支用 [DpadFocusable] 包住（onSelect 触发，
+/// 见 dpad 约定「动作经 onSelect 接线」），触屏分支直接给 [ListTile.onTap]。
+class _DurationEntryTile extends StatelessWidget {
+  const _DurationEntryTile({this.onTap});
 
-  final int minutes;
-  final ValueChanged<int> onChanged;
-
-  @override
-  State<_ManualMinuteField> createState() => _ManualMinuteFieldState();
-}
-
-class _ManualMinuteFieldState extends State<_ManualMinuteField> {
-  late final TextEditingController _controller;
-  late final FocusNode _focusNode;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = TextEditingController(text: '${widget.minutes}');
-    _focusNode = FocusNode();
-    // 失焦时回填当前合法值：清空/非法的中间态不写回状态，离开时收口
-    _focusNode.addListener(() {
-      if (!_focusNode.hasFocus) _controller.text = '${widget.minutes}';
-    });
-  }
-
-  @override
-  void didUpdateWidget(_ManualMinuteField oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    // 表盘改动回写输入框；但用户正在敲字时不抢内容
-    if (oldWidget.minutes != widget.minutes && !_focusNode.hasFocus) {
-      _controller.text = '${widget.minutes}';
-    }
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    _focusNode.dispose();
-    super.dispose();
-  }
-
-  /// 实时应用：每个 keystroke 都解析并上报；空/非数字是输入中间态，跳过不写。
-  void _apply() {
-    final parsed = int.tryParse(_controller.text);
-    if (parsed == null) return;
-    widget.onChanged(parsed);
-  }
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
-    return TextField(
-      controller: _controller,
-      focusNode: _focusNode,
-      contextMenuBuilder: buildAppTextContextMenu,
-      keyboardType: TextInputType.number,
-      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-      decoration: const InputDecoration(
-        labelText: '手动输入',
-        suffixText: '分钟',
-        isDense: true,
-      ),
-      onChanged: (_) => _apply(),
-      onSubmitted: (_) => _focusNode.unfocus(),
+    return ListTile(
+      leading: const Icon(Icons.hourglass_empty),
+      title: const Text('设定关闭时长'),
+      subtitle: const Text('选择播放时长，到点自动暂停'),
+      onTap: onTap,
     );
   }
 }

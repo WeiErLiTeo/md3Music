@@ -6,7 +6,7 @@ import 'dart:ui';
 import 'dart:ui' as ui;
 
 import 'package:dpad/dpad.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import 'package:flutter/gestures.dart' show kPrimaryButton;
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart';
@@ -2012,38 +2012,46 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
       backgroundColor: Colors.white12,
       iconColor: Colors.white54,
     );
-    return CoverFlipCrossfade(
-      // 身份键 = 封面图 URI：图没变不演过渡（与视频一致），
-      // 封面迟到补齐（同歌换图）也演。
-      version: artworkUrl,
-      fallbackFilePath: fallbackFilePath,
-      iconSize: iconSize,
-      // 每层各自先裁圆角再旋转：旋转中封面探出静止边界时不被裁掉边缘。
-      radius: kCoverMorphFullRadius,
-      // 翻转方向：下一曲 / 上一曲镜像（_onPlayerSongChanged 按下标变化判定）。
-      direction: _coverFlipDirection,
-      // 新封面没就绪不翻：等待期继续显示旧封面（与视频「封面到位才翻」一致），
-      // 超时/失败则放弃动画直接换图。与渲染层同键（ResizeImage 档位）探测。
-      readinessProbe: (uri, width, dpr) => isPlayerArtworkReady(
-        artworkUri: uri,
-        settledLogicalWidth: width,
-        devicePixelRatio: dpr,
+    // 「播放页封面滑动切歌」开关（设置 → 播放 → 列表与交互，默认开启）：
+    // 与 TV / 车机门控串联，任一为 false 都不挂手势。订阅镜像而非读盘，设置页
+    // 改完已打开的播放页即时生效；CoverFlipCrossfade.didUpdateWidget 已有
+    // 「手势被关掉 → 撤掉在飞的手势路径」分支，无需在这里手动收尾。
+    // 只摘手势：按钮切歌的模糊翻面过渡（_flip）不受影响。
+    return ValueListenableBuilder<bool>(
+      valueListenable: SettingsRepository.coverSwipeSwitchEnabled,
+      builder: (context, swipeOn, _) => CoverFlipCrossfade(
+        // 身份键 = 封面图 URI：图没变不演过渡（与视频一致），
+        // 封面迟到补齐（同歌换图）也演。
+        version: artworkUrl,
+        fallbackFilePath: fallbackFilePath,
+        iconSize: iconSize,
+        // 每层各自先裁圆角再旋转：旋转中封面探出静止边界时不被裁掉边缘。
+        radius: kCoverMorphFullRadius,
+        // 翻转方向：下一曲 / 上一曲镜像（_onPlayerSongChanged 按下标变化判定）。
+        direction: _coverFlipDirection,
+        // 新封面没就绪不翻：等待期继续显示旧封面（与视频「封面到位才翻」一致），
+        // 超时/失败则放弃动画直接换图。与渲染层同键（ResizeImage 档位）探测。
+        readinessProbe: (uri, width, dpr) => isPlayerArtworkReady(
+          artworkUri: uri,
+          settledLogicalWidth: width,
+          devicePixelRatio: dpr,
+        ),
+        // 跟手拖拽翻转：三个封面渲染点共用本入口，行为自动一致。
+        swipeEnabled: swipeOn && !kTvBuild && !widget.dockMode,
+        canGoPrevious: canGoPrevious,
+        canGoNext: canGoNext,
+        onSwipeCommit: _onCoverSwipeCommit,
+        // 卡背：目标邻居的静态封面（翻过 90° 直接看到下一首）。
+        swipeTargetBuilder: _buildSwipeTargetArtwork,
+        // 翻转中把「静止方盒投影」淡出，避免侧立时仍是一整块方形阴影。
+        flipActive: _coverFlipActive,
+        child: dynamicCover == null
+            ? artwork
+            : Stack(
+                fit: StackFit.expand,
+                children: [artwork, dynamicCover],
+              ),
       ),
-      // 跟手拖拽翻转：三个封面渲染点共用本入口，行为自动一致。
-      swipeEnabled: !kTvBuild && !widget.dockMode,
-      canGoPrevious: canGoPrevious,
-      canGoNext: canGoNext,
-      onSwipeCommit: _onCoverSwipeCommit,
-      // 卡背：目标邻居的静态封面（翻过 90° 直接看到下一首）。
-      swipeTargetBuilder: _buildSwipeTargetArtwork,
-      // 翻转中把「静止方盒投影」淡出，避免侧立时仍是一整块方形阴影。
-      flipActive: _coverFlipActive,
-      child: dynamicCover == null
-          ? artwork
-          : Stack(
-              fit: StackFit.expand,
-              children: [artwork, dynamicCover],
-            ),
     );
   }
 

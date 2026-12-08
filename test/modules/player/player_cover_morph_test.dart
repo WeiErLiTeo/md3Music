@@ -116,11 +116,13 @@ void main() {
       expect(coverMorphTargetRect(mini: mini, settled: settled, t: 1), settled);
     });
 
-    test('中点：横向线性，纵向带向上弓高', () {
+    test('中点：横向线性、纵向落后于直线（先居中、后上移）带向上弓高', () {
       final mid = coverMorphTargetRect(mini: mini, settled: settled, t: 0.5);
       final linearY = mini.center.dy + (settled.center.dy - mini.center.dy) * 0.5;
       expect(mid.center.dx, closeTo((mini.center.dx + settled.center.dx) / 2, 0.001));
-      expect(mid.center.dy, lessThan(linearY));
+      // 纵向走 t²=0.25：中点比直线**更靠下**（上移后置），叠加弓高仍严格位于两端之间
+      expect(mid.center.dy, greaterThan(linearY));
+      expect(mid.center.dy, lessThan(mini.center.dy));
       expect(mid.width, closeTo(44 + (720 - 44) * 0.5, 0.001));
     });
 
@@ -130,11 +132,11 @@ void main() {
     });
   });
 
-  group('coverMorphFlightRect（封面飞行的平抛轨迹）', () {
+  group('coverMorphFlightRect（封面飞行的三轴线性轨迹）', () {
     // 与 coverMorphTargetRect 那组同一套端点：迷你条贴左下的小方块、播放页居中方块。
     const mini = Rect.fromLTWH(20, 1800, 44, 44);
     const settled = Rect.fromLTWH(180, 400, 720, 720);
-    // 端点圆心与边长的跨度，下面按平抛公式手算期望值时要用。
+    // 端点圆心与边长的跨度，下面按线性公式手算期望值时要用。
     const dxSpan = 540 - 42; // 横向：mini 圆心 42 → settled 圆心 540
     const dySpan = 760 - 1822; // 纵向：向上，所以是负值
     const sizeSpan = 720 - 44;
@@ -152,10 +154,10 @@ void main() {
       expect(flight(2), settled);
     });
 
-    test('横向圆心匀速（线性），纵向圆心按 t² 加速', () {
-      // 平抛的两条分量：x ∝ t，y ∝ t²。
+    test('横向/纵向圆心均线性（与宽度同拍，全程匀速）', () {
+      // 几何约束：横向滞后于宽度 → 左缘溢出；纵向快于线性 → 冲出面板顶端。
+      // 三轴统一线性后，两端之间的行程是匀速直线，任何边缘都不越界。
       for (final t in [0.25, 0.5, 0.75]) {
-        final q = t * t;
         final c = flight(t).center;
         expect(
           c.dx,
@@ -164,43 +166,50 @@ void main() {
         );
         expect(
           c.dy,
-          closeTo(1822 + dySpan * q, 0.001),
-          reason: 't=$t 的纵向应等于 t² 插值',
+          closeTo(1822 + dySpan * t, 0.001),
+          reason: 't=$t 的纵向应等于线性插值',
         );
       }
     });
 
-    test('中点纵向落后于直线（先横移、后上冲），但仍严格位于两端之间', () {
+    test('中点恰好落在两端直线行程一半（三轴线性无先后感）', () {
       final mid = flight(0.5);
-      final linearY = 1822 + dySpan * 0.5;
+      expect(
+        mid.center.dx,
+        closeTo(42 + dxSpan * 0.5, 0.001),
+        reason: '横向线性',
+      );
       expect(
         mid.center.dy,
-        greaterThan(linearY),
-        reason: '起段向上少：中点必须比直线更靠下（更贴近迷你条）',
+        closeTo(1822 + dySpan * 0.5, 0.001),
+        reason: '纵向线性',
       );
-      expect(mid.center.dy, lessThan(mini.center.dy));
-      expect(mid.center.dy, greaterThan(settled.center.dy));
     });
 
-    test('边长同样按 t² 先慢后快（中点 213，不是线性的 382）', () {
-      expect(flight(0.25).width, closeTo(44 + sizeSpan * 0.0625, 0.001));
-      expect(flight(0.5).width, closeTo(44 + sizeSpan * 0.25, 0.001));
-      expect(flight(0.75).width, closeTo(44 + sizeSpan * 0.5625, 0.001));
+    test('全程左缘/顶缘都在端点之间（不溢出屏幕、不冲面板顶端）', () {
+      for (var i = 1; i < 10; i++) {
+        final t = i / 10;
+        final r = flight(t);
+        expect(r.left, greaterThanOrEqualTo(mini.left - 0.001));
+        expect(r.left, lessThanOrEqualTo(settled.left + 0.001));
+        expect(r.top, greaterThanOrEqualTo(settled.top - 0.001));
+        expect(r.top, lessThanOrEqualTo(mini.top + 0.001));
+      }
     });
 
-    test('早段位移以横向为主、末段以纵向为主（这就是平抛的观感）', () {
+    test('边长按线性全程放大（中点 382，t² 口径是 213）', () {
+      expect(flight(0.25).width, closeTo(44 + sizeSpan * 0.25, 0.001));
+      expect(flight(0.5).width, closeTo(44 + sizeSpan * 0.5, 0.001));
+      expect(flight(0.75).width, closeTo(44 + sizeSpan * 0.75, 0.001));
+    });
+
+    test('早段与末段位移同比例（三轴线性：匀速直线行程）', () {
       final early = flight(0.2).center - flight(0.1).center;
       final late = flight(1.0).center - flight(0.9).center;
-      expect(
-        early.dy.abs(),
-        lessThan(early.dx.abs()),
-        reason: '起段：横移多、上移少',
-      );
-      expect(
-        late.dy.abs(),
-        greaterThan(late.dx.abs()),
-        reason: '末段：上移多、横移少',
-      );
+      // 线性行程下两个采样窗的 dy:dx 比例一致（约 -14:1，由端点跨度决定）
+      final earlyRatio = early.dy.abs() / early.dx.abs();
+      final lateRatio = late.dy.abs() / late.dx.abs();
+      expect(earlyRatio, closeTo(lateRatio, 0.01));
     });
 
     test('收起原路返回：同一个 t 在升序与降序两条采样序列上矩形逐位相等', () {
@@ -220,18 +229,18 @@ void main() {
       }
     });
 
-    test('非方形端点不崩（宽高各自插值）', () {
+    test('非方形端点不崩（宽高各自线性插值）', () {
       final r = coverMorphFlightRect(
         mini: const Rect.fromLTWH(0, 1000, 40, 20),
         settled: const Rect.fromLTWH(100, 100, 200, 400),
         t: 0.5,
       );
-      expect(r.width, closeTo(40 + 160 * 0.25, 0.001));
-      expect(r.height, closeTo(20 + 380 * 0.25, 0.001));
+      expect(r.width, closeTo(40 + 160 * 0.5, 0.001));
+      expect(r.height, closeTo(20 + 380 * 0.5, 0.001));
     });
   });
 
-  group('coverMorphAcceleratedProgress（平抛的竖直项）', () {
+  group('coverMorphAcceleratedProgress（先慢后快的加速项）', () {
     test('端点精确、中途是 t²', () {
       expect(coverMorphAcceleratedProgress(0), 0.0);
       expect(coverMorphAcceleratedProgress(0.25), closeTo(0.0625, 1e-12));
@@ -1111,20 +1120,20 @@ void main() {
                 as BorderRadius)
             .topLeft
             .x;
-        // 圆角与边长同拍，两者都走平抛的加速项 q = p²
-        final targetWidth = 44 + (720 - 44) * p * p;
+        // 圆角与边长同拍，两者都走线性的全程放大
+        final targetWidth = 44 + (720 - 44) * p;
         return local * (targetWidth / 720);
       }
 
       playerExpansion.value = 0.25;
       await tester.pump();
-      // q = 0.0625 → 6 + (16-6) * 0.0625
-      expect(screenRadiusAt(0.25), closeTo(6.625, 1e-6));
+      // q = 0.25 → 6 + (16-6) * 0.25
+      expect(screenRadiusAt(0.25), closeTo(8.5, 1e-6));
 
       playerExpansion.value = 0.75;
       await tester.pump();
-      // q = 0.5625 → 6 + (16-6) * 0.5625
-      expect(screenRadiusAt(0.75), closeTo(11.625, 1e-6));
+      // q = 0.75 → 6 + (16-6) * 0.75
+      expect(screenRadiusAt(0.75), closeTo(13.5, 1e-6));
     });
 
     testWidgets('playerExpansion 为 0（迷你态）不画任何东西', (tester) async {
@@ -1139,17 +1148,17 @@ void main() {
       expect(layerClip(), findsNothing);
     });
 
-    testWidgets('中途的屏幕圆角是 8.5（局部半径已按 scale 放大）', (tester) async {
+    testWidgets('中途的屏幕圆角是 11（局部半径已按 scale 放大）', (tester) async {
       playerExpansion.value = 0.5;
       await pumpLayer(tester);
       final local = (tester.widget<ClipRRect>(layerClip()).borderRadius
               as BorderRadius)
           .topLeft
           .x;
-      // p=0.5：平抛的加速项 q=0.25 → 目标边长 = 44 + 676×0.25 = 213，scale = 213/720
-      final scale = (44 + (720 - 44) * 0.25) / 720;
-      // 圆角同样按 q：6 + (16-6)×0.25 = 8.5
-      expect(local * scale, closeTo(8.5, 1e-6));
+      // p=0.5：边长线性 → 44 + 676×0.5 = 380，scale = 380/720
+      final scale = (44 + (720 - 44) * 0.5) / 720;
+      // 圆角同样按线性：6 + (16-6)×0.5 = 11
+      expect(local * scale, closeTo(11, 1e-6));
     });
 
     testWidgets('中途的盒子尺寸仍是 settled 尺寸（不被外层约束挤压）', (tester) async {
@@ -1162,7 +1171,7 @@ void main() {
       expect(box.size, const Size(720, 720));
     });
 
-    testWidgets('中途的方块中心：横向匀速、纵向落后于直线（平抛）', (tester) async {
+    testWidgets('中途的方块中心：三轴线性，恰好落在直线行程一半', (tester) async {
       playerExpansion.value = 0.5;
       await pumpLayer(tester);
       final box = tester.renderObject<RenderBox>(layerClip());
@@ -1170,12 +1179,8 @@ void main() {
       // （不能用 getRect：它的 size 是经逆变换推导的量，旋转下不是视觉包围盒）。
       final center = box.localToGlobal(box.size.center(Offset.zero));
       final linearCenter = Offset.lerp(mini.center, settled.center, 0.5)!;
-      // 横向仍逐点等于线性插值（平抛的水平分量匀速）
       expect(center.dx, closeTo(linearCenter.dx, 0.5));
-      // 纵向走 q=t²=0.25：中点比直线**更靠下**（起段向上少），但仍严格位于两端之间
-      expect(center.dy, greaterThan(linearCenter.dy));
-      expect(center.dy, lessThan(mini.center.dy));
-      expect(center.dy, greaterThan(settled.center.dy));
+      expect(center.dy, closeTo(linearCenter.dy, 0.5));
     });
 
     testWidgets('中途的方块整体仍在两端的纵向之间（自下而上飞）', (tester) async {
@@ -1183,22 +1188,22 @@ void main() {
       await pumpLayer(tester);
       final box = tester.renderObject<RenderBox>(layerClip());
       final tl = box.localToGlobal(Offset.zero);
-      // 平抛下盒宽已缩到 213，左上角**横向**可以略越过 settled 的左缘（盒子比
+      // 线性放大下盒宽已放到 380，左上角**横向**可以略越过 settled 的左缘（盒子比
       // 终点小、中心在途中），所以只锁纵向：仍在两端之间、没飞出屏幕。
       expect(tl.dy, greaterThan(0));
       expect(tl.dy, greaterThan(settled.top));
       expect(tl.dy, lessThan(mini.top));
     });
 
-    testWidgets('中途的边长按平抛加速项插值 44 → 720（先慢后快）', (tester) async {
+    testWidgets('中途的边长按线性全程放大 44 → 720（中点 382）', (tester) async {
       playerExpansion.value = 0.5;
       await pumpLayer(tester);
       final box = tester.renderObject<RenderBox>(layerClip());
       final tl = box.localToGlobal(Offset.zero);
       final tr = box.localToGlobal(Offset(box.size.width, 0));
       // 旋转不改变向量长度，故边长与倾角无关，可直接断言
-      // q = 0.5² = 0.25 → 44 + 676×0.25 = 213（线性口径是 382）
-      expect((tr - tl).distance, closeTo(44 + (720 - 44) * 0.25, 0.5));
+      // 线性口径：44 + 676×0.5 = 382
+      expect((tr - tl).distance, closeTo(44 + (720 - 44) * 0.5, 0.5));
     });
 
     testWidgets('eligible=false（频谱圆盘 / 3D / 动态封面 / 车机）时完全不介入', (tester) async {

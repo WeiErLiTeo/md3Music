@@ -2108,6 +2108,36 @@ class SettingsRepository {
     await prefs.setString(_keyMusicHapticsScope, value);
   }
 
+  // ===== 播放页封面滑动切歌 =====
+  /// 全屏播放页（MD3 / AM 两套）是否支持「左右滑动封面切歌」，默认开启。
+  ///
+  /// 关闭只摘掉封面上的水平拖动识别器，切歌过渡动画（MD3 封面滑入 / AM 模糊
+  /// 翻面）照旧——按钮路径与自动切歌一个字都不变。手势摘掉后封面区的横滑
+  /// 自然交还外层内容区 PageView（即「在封面上滑」与「在封面外滑」等价，
+  /// 都是翻页签）；横屏左栏封面不在 PageView 里，此时拖动无反应。
+  ///
+  /// 用 ValueNotifier：两个播放页各自订阅它，设置页改完已打开的播放页即时
+  /// 生效，不必重进路由。
+  static final ValueNotifier<bool> coverSwipeSwitchEnabled = ValueNotifier<bool>(
+    true,
+  );
+
+  static const String _keyCoverSwipeSwitch = 'settings_cover_swipe_switch';
+
+  /// 是否启用播放页封面滑动切歌。未设置时默认开启。
+  Future<bool> getCoverSwipeSwitchEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    final v = prefs.getBool(_keyCoverSwipeSwitch) ?? true;
+    coverSwipeSwitchEnabled.value = v;
+    return v;
+  }
+
+  Future<void> setCoverSwipeSwitchEnabled(bool value) async {
+    coverSwipeSwitchEnabled.value = value;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyCoverSwipeSwitch, value);
+  }
+
   // ===== MiniPlayer 滑动切歌 =====
   static const String _keyMiniPlayerSwipeSwitch =
       'settings_mini_player_swipe_switch';

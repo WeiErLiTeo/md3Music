@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:dpad/dpad.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import 'package:m3e_core/m3e_core.dart';
 import 'package:provider/provider.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
@@ -251,36 +251,47 @@ class _ListenTogetherPageState extends State<ListenTogetherPage> {
       // 玻璃态：内容滚到浮顶栏之下，GlassTopMask 才有内容可透出。
       extendBodyBehindAppBar: _glassOn,
       appBar: _glassOn
-          ? AppBar(
-              backgroundColor: Colors.transparent,
-              elevation: 0,
-              scrolledUnderElevation: 0,
-              surfaceTintColor: Colors.transparent,
-              foregroundColor: Theme.of(context).colorScheme.onSurface,
-              leading: glassBackLeading(context),
-              centerTitle: centerPageTitle(context, tabId: 'listen_together'),
-              title: Text(
-                '一起听',
-                style: Theme.of(context)
-                    .textTheme
-                    .titleLarge
-                    ?.copyWith(fontWeight: FontWeight.w600),
-              ),
-              // 遮罩只覆盖「状态栏 + 工具栏」，否则下面的页签 Dock 会被糊住
-              // （同 favorites_page.dart 的做法）。
-              flexibleSpace: GlassTopMask(
-                height: MediaQuery.viewPaddingOf(context).top + kToolbarHeight,
-              ),
-              // 玻璃态切换行换成与底部 Dock 同款的玻璃页签；非玻璃态由
-              // materialBuilder 逐像素回落原 M3E 二选一（此处不会走到，
-              // 因为非玻璃态整个 AppBar 都走 ScrollAwareAppBar 分支）。
-              bottom: GlassTabBar(
-                labels: const ['广场', '我的房间'],
-                selectedIndex: _scopeIndex,
-                onSelect: (index) => unawaited(_switchScope(index)),
-                materialBuilder: () => SizedBox(
-                  height: kTextTabBarHeight,
-                  child: Center(child: _scopeToggle()),
+          // 手写五件套外套一层 [GlassChromeAppBar]：停在列表顶部时隐去遮罩与
+          // 顶栏按钮的玻璃底，开始滚动后淡入（见 glass_chrome.dart）。
+          // 非玻璃态走下面的 ScrollAwareAppBar 分支，不经过本外壳。
+          ? GlassChromeAppBar(
+              appBar: AppBar(
+                backgroundColor: Colors.transparent,
+                elevation: 0,
+                scrolledUnderElevation: 0,
+                surfaceTintColor: Colors.transparent,
+                foregroundColor: Theme.of(context).colorScheme.onSurface,
+                leading: glassBackLeading(context),
+                centerTitle: centerPageTitle(
+                  context,
+                  tabId: 'listen_together',
+                ),
+                title: Text(
+                  '一起听',
+                  style: Theme.of(context)
+                      .textTheme
+                      .titleLarge
+                      ?.copyWith(fontWeight: FontWeight.w600),
+                ),
+                // 遮罩只覆盖「状态栏 + 工具栏」，否则下面的页签 Dock 会被糊住
+                // （同 favorites_page.dart 的做法）。
+                flexibleSpace: GlassChromeFade(
+                  child: GlassTopMask(
+                    height:
+                        MediaQuery.viewPaddingOf(context).top + kToolbarHeight,
+                  ),
+                ),
+                // 玻璃态切换行换成与底部 Dock 同款的玻璃页签；非玻璃态由
+                // materialBuilder 逐像素回落原 M3E 二选一（此处不会走到，
+                // 因为非玻璃态整个 AppBar 都走 ScrollAwareAppBar 分支）。
+                bottom: GlassTabBar(
+                  labels: const ['广场', '我的房间'],
+                  selectedIndex: _scopeIndex,
+                  onSelect: (index) => unawaited(_switchScope(index)),
+                  materialBuilder: () => SizedBox(
+                    height: kTextTabBarHeight,
+                    child: Center(child: _scopeToggle()),
+                  ),
                 ),
               ),
             )

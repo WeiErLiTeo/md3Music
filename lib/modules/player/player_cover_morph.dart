@@ -29,9 +29,9 @@ const double kCoverMorphTilt = 0.026;
 /// 飞行轨迹的弓高系数：沿直线中点额外上提 `|位移| × 该系数` 的距离。
 /// 两端为 0，只让中段略微"抬"一下，避免死板的匀速直线感。
 ///
-/// **现在只作用于文字侧**（[coverMorphTargetRect]）。封面飞行改用平抛轨迹
-/// （[coverMorphFlightRect]）：`t²` 本身就带弧度，再叠弓高会把起段抬起来、
-/// 观感发飘，所以封面侧不再叠加这一项。
+/// **现在只作用于文字侧**（[coverMorphTargetRect]）。封面飞行走
+/// [coverMorphFlightRect]（先垂直行程、后居中，放大全程线性）：`t²` 弧度叠在
+/// 封面侧会把起段抬起来、观感发飘，所以封面侧不再叠加这一项。
 const double kCoverMorphBow = 0.04;
 
 /// 形变插值参数。
@@ -40,11 +40,11 @@ const double kCoverMorphBow = 0.04;
 /// 点击 expressiveEasing，再叠第二条曲线等于把缓动做两遍，起飞会明显发飘。
 double coverMorphT(double expansion) => expansion.clamp(0.0, 1.0);
 
-/// 平抛的**竖直项**：`t²`（先慢后快）。
+/// 「先慢后快」的加速项：`t²`。
 ///
-/// 平抛运动的两个分量天生就是「匀速 + 匀加速」：水平 `x ∝ t`、竖直 `y ∝ t²`。
-/// 封面飞行借这个形状：横向（朝屏幕中央）走匀速，纵向与尺寸走本函数的加速项
-/// —— 起段几乎只往中间挤、不怎么向上，越过中央后猛地上冲并放大。
+/// 文字纵向借它走（用户口径「先中心再上下」：上移后置，起段先向块心居中）。
+/// 封面三轴全走线性（见 [coverMorphFlightRect] 的几何约束说明）——横向若借
+/// 本函数滞后于线性放大的宽度，封面左缘会溢出屏幕。
 ///
 /// 判据与非有限值的处置照抄 [coverMorphTextSteppedProgress]：`clamp` 对 NaN
 /// 比较不出大小（会原样返回 NaN），所以先挡掉。
@@ -186,42 +186,58 @@ Rect coverSettledVisualRect({
   );
 }
 
-/// 本帧的**文字块**目标矩形：两端与端点严格相等，中间带一点向上弓高。
+/// 本帧的**文字块**目标矩形：先横向居中（线性）、后纵向上移（`t²`），中间带一点向上弓高。
 ///
 /// 两端必须是**严格的端点矩形**（`t` 取 0/1 时不叠弓高），否则形变层在
 /// `playerExpansion` 跨过 0 / 1 那一刻与真实封面之间会出现亚像素错位。
 ///
-/// 封面一侧已改走平抛轨迹（见 [coverMorphFlightRect]）；本函数现在只服务文字块
-/// —— 文字与封面的「文字/封面尺寸比」在两端差异极大，本来就不做整体缩放，
-/// 位置保持线性 + 弓高最稳（用户要求：只改封面，文字不动）。
+/// 封面一侧走 [coverMorphFlightRect]（先上下后居中）；文字与封面的「文字/封面
+/// 尺寸比」在两端差异极大，本来就不做整体缩放，位置按「先中心再上下」走，
+/// 尺寸保持线性（用户要求：文字观感与封面分工——封面先垂直行程、文字先居中）。
 Rect coverMorphTargetRect({
   required Rect mini,
   required Rect settled,
   required double t,
 }) {
   final e = t.clamp(0.0, 1.0);
-  final base = Rect.lerp(mini, settled, e)!;
-  if (e <= 0.0 || e >= 1.0) return base;
+  if (e <= 0.0 || e >= 1.0) return Rect.lerp(mini, settled, e)!;
+  // 文字「先中心再上下」：横向线性（早段先向块心靠），纵向 t²（晚段才上移）。
+  final q = coverMorphAcceleratedProgress(e);
+  final base = Rect.fromCenter(
+    center: Offset(
+      mini.center.dx + (settled.center.dx - mini.center.dx) * e,
+      mini.center.dy + (settled.center.dy - mini.center.dy) * q,
+    ),
+    width: mini.width + (settled.width - mini.width) * e,
+    height: mini.height + (settled.height - mini.height) * e,
+  );
   final travel = (settled.center.dy - mini.center.dy).abs();
   final lift = -travel * kCoverMorphBow * math.sin(math.pi * e);
   return base.shift(Offset(0, lift));
 }
 
-/// 本帧的**封面**目标矩形：类平抛轨迹（横向匀速 + 纵向/尺寸 `t²` 加速）。
+/// 本帧的**封面**目标矩形：三轴全线性（垂直行程 / 居中 / 放大同拍全程）。
 ///
-/// **观感要的是什么**：起段封面先往屏幕中央挤（横向多、向上少），越过中央之后
-/// 才猛地上冲并放大（向上多、横向少）—— 和平抛运动的两个分量同形状：
-/// 水平 `x ∝ t`、竖直 `y ∝ t²`。故三条轴各自选一条：
-/// - 圆心 `dx`：线性（匀速）；
-/// - 圆心 `dy`：[coverMorphAcceleratedProgress]（先慢后快）；
-/// - 边长（宽高）：同 `dy`，与向上那一冲同拍 —— 圆角与缩放都由边长派生，
-///   所以圆角天然跟着 `t²` 走（见 `player_cover_morph_layer.dart` 的调用点）。
+/// **为什么三轴都被绑死在线性**（真机两轮反馈后的几何结论）：
+/// - 横向必须与宽度同拍：宽度全程线性放大后，横向若走 `t²` 滞后，圆心还没右移
+///   盒子就已长大，**左缘溢出屏幕**（用户反馈）；
+/// - 纵向不能快于线性：拖拽时面板顶端 = `迷你条顶端 × (1-p)`，是比封面顶端
+///   线性插值更陡的一条线——纵向走任何「先快后慢」的减速项（早段冲掉大部分
+///   行程），封面都会**先于面板开口冲出上界**（用户反馈「超出拖拽时的 fullplayer
+///   上界」）。减速项在 p<0.73 全段越界几何上无解；
+/// - 宽度保持全程线性（用户要求放大全程）。
+///
+/// 于是整段飞行是 44 → 全屏的**均匀线性形变**：放大贯穿、垂直行程与居中同步，
+/// 任何边缘都不会越界。圆角由边长派生，跟着线性走（见 `player_cover_morph_layer.dart`
+/// 的调用点）。「先上下后中心」的先后感在几何上与面板开口不兼容，若要保留需改为
+/// 「封面顶端钳住面板顶端」的贴边方案（见 git 历史讨论）。
 ///
 /// **收起为什么自动原路返回**：本函数是 `t` 的**纯函数**，不含任何方向、时序、
 /// 上一帧状态。下拉收起只是同一个 `t` 从 1 走回 0，于是每个 `t` 落在同一个矩形上，
 /// 轨迹精确重合 —— 不需要（也不能）为返回写第二条曲线。
 ///
-/// **不叠弓高**：`t²` 本身就给了弧度，再抬一次会把起段抬起来、观感发飘。
+/// **不叠弓高**：三轴已统一线性（受面板几何约束，见上），再叠一层弓高会把
+/// 起段抬起来、观感发飘。
 /// 两端仍返回**严格的端点矩形**（`Rect.lerp` 在 0 / 1 处），保证
 /// `playerExpansion` 跨过端点那一刻与真实封面像素对齐。
 Rect coverMorphFlightRect({
@@ -232,15 +248,14 @@ Rect coverMorphFlightRect({
   if (!t.isFinite) return mini;
   final e = t.clamp(0.0, 1.0);
   if (e <= 0.0 || e >= 1.0) return Rect.lerp(mini, settled, e)!;
-  final q = coverMorphAcceleratedProgress(e);
   final c = Offset(
     mini.center.dx + (settled.center.dx - mini.center.dx) * e,
-    mini.center.dy + (settled.center.dy - mini.center.dy) * q,
+    mini.center.dy + (settled.center.dy - mini.center.dy) * e,
   );
   return Rect.fromCenter(
     center: c,
-    width: mini.width + (settled.width - mini.width) * q,
-    height: mini.height + (settled.height - mini.height) * q,
+    width: mini.width + (settled.width - mini.width) * e,
+    height: mini.height + (settled.height - mini.height) * e,
   );
 }
 
@@ -357,7 +372,7 @@ class PlayerCoverMorphBus {
   //
   // **要治的是什么**（真机日志实锤：起点被写成 L=-78.5 之后再无修正）：
   // [miniRect] / [miniTextRect] 只在探针 **paint** 时写。而页面会被路由转场
-  // 整块平移（tab 切换的左右滑、`_UpFadeMainRoute` 的上移淡出），那一帧量到的
+  // 整块平移（tab 切换的左右滑等），那一帧量到的
   // 就是**平移中**的矩形，写进登记簿后：
   // 1. 转场落定并不再有新的 paint（静止的胶囊没有逐帧脏区，进度环只重绘
   //    `CustomPaint` 那一层，不带探针）；
@@ -411,9 +426,8 @@ class PlayerCoverMorphBus {
   ///
   /// 用途只有一个：判断本段飞行是**从哪一端起飞**的。重测只允许在「从 0 起」
   /// 这一程做（见 [remeasureMiniSources] 的调用方说明）：
-  /// - 收起那一程（从 1 落回 0）时，常驻条被壳层的 `_UpFadeMainRoute` 平移
-  ///   带着飞（t>0.5 上移 15%），探针此刻量到的是**飞行中**的位置，重测等于
-  ///   把新的一次偏移写进登记簿；
+  /// - 收起那一程（从 1 落回 0）时，页面正处于展开转场，探针此刻量到的位置
+  ///   与起飞瞬间不一定一致，重测等于把转场中的值写进登记簿；
   /// - 拖拽跟手程（`playerDragActive`）里胶囊本身就在动，探针逐帧 paint，
   ///   值永远是新鲜的，不需要也不该重测。
   double lastExpansion = 0.0;

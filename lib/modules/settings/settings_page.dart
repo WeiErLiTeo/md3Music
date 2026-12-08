@@ -3,7 +3,7 @@ import 'dart:io';
 import 'dart:ui';
 
 import 'package:dpad/dpad.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import 'package:flutter/services.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
@@ -57,7 +57,6 @@ import '../../core/glass/glass_style.dart';
 import '../../widgets/glass/glass_controls.dart';
 import '../../widgets/glass/glass_dialog.dart';
 import '../../widgets/glass/glass_sheet.dart';
-import '../../widgets/glass/glass_top_mask.dart';
 import '../../widgets/glass_floating_header.dart';
 import '../../widgets/scroll_aware_app_bar.dart';
 // prism 只用于玻璃质量档枚举（与 material_ui 大量重名，必须前缀导入）。
@@ -436,6 +435,8 @@ class _SettingsPageState extends State<SettingsPage>
       AudioFocusInterruptionMode.keepPlaying;
   // MiniPlayer 滑动切歌开关（默认开启）
   bool _miniPlayerSwipeSwitch = true;
+  // 播放页封面滑动切歌开关（默认开启）：全屏播放器左右滑动封面切上一首/下一首
+  bool _coverSwipeSwitch = true;
   // 收藏歌单按「最近点击」排序（默认关闭）
   bool _sortCollectedByLatestClick = false;
   // 「关闭本地音乐评论区」开关（默认开启）：开启后本地歌曲不显示评论 tab，
@@ -952,6 +953,8 @@ class _SettingsPageState extends State<SettingsPage>
     final musicHapticsScope = await _settingsRepository.getMusicHapticsScope();
     final miniPlayerSwipeSwitch = await _settingsRepository
         .getMiniPlayerSwipeSwitchEnabled();
+    final coverSwipeSwitch = await _settingsRepository
+        .getCoverSwipeSwitchEnabled();
     final sortCollectedByLatestClick = await _settingsRepository
         .getSortCollectedByLatestClick();
     final uploadListeningDuration = await _settingsRepository
@@ -1169,6 +1172,7 @@ class _SettingsPageState extends State<SettingsPage>
       _musicHapticsOffset = musicHapticsOffset;
       _musicHapticsScope = musicHapticsScope;
       _miniPlayerSwipeSwitch = miniPlayerSwipeSwitch;
+      _coverSwipeSwitch = coverSwipeSwitch;
       _sortCollectedByLatestClick = sortCollectedByLatestClick;
     });
     // 同步到全局开关，让已挂载的 MiniPlayer 实例实时响应
@@ -1432,7 +1436,8 @@ class _SettingsPageState extends State<SettingsPage>
         // 液态玻璃：顶栏浮在内容之上，alpha 渐变遮罩平滑渐隐；
         // body 从 y=0 起，顶部内衬见 _buildSinglePaneBody / _buildTwoPaneBody。
         extendBodyBehindAppBar: glassAppBarFloats(),
-        appBar: AppBar(
+        appBar: glassAppBar(
+          context,
           // 玻璃模式：总览页的返回键也走正圆玻璃（此前交给 Material 自动
           // leading，是一枚裸图标，既不是圆形也不在玻璃体系内）。
           leading: level == SettingsLevel.overview
@@ -1450,8 +1455,10 @@ class _SettingsPageState extends State<SettingsPage>
           actions: [
             // 二级/三级页没有搜索框：给一个搜索入口，一键回总览并聚焦输入框。
             // 桌面外壳仍隐藏（左栏分类树已足够）；TV 无文本输入也隐藏。
+            // 玻璃态与返回键/预览按钮同一套正圆玻璃（AppIconButton），非玻璃态
+            // 回落普通 IconButton，逐像素不变。
             if (!kDesktopModeEnabled.value && !kTvBuild && level != SettingsLevel.overview)
-              IconButton(
+              AppIconButton(
                 icon: const Icon(Icons.search),
                 tooltip: '搜索设置',
                 onPressed: _jumpToSearch,
@@ -1459,12 +1466,6 @@ class _SettingsPageState extends State<SettingsPage>
             if (_activeSection == '播放页样式')
               ..._buildPlayerPreviewActions(),
           ],
-          // 玻璃态栏体透明 + alpha 遮罩（与听书页同款，关掉 elevation 边界）；
-          // 非玻璃态保持原 AppBar 默认栏体，逐像素不变。
-          backgroundColor: glassAppBarFloats() ? Colors.transparent : null,
-          scrolledUnderElevation: 0,
-          surfaceTintColor: Colors.transparent,
-          flexibleSpace: glassAppBarFloats() ? const GlassTopMask() : null,
           // 统一对齐规则：设置页内部的一/二/三级页面一律居中；
           // 总览页则按「是否为底部导航栏可直达的一级页面」判定
           centerTitle:
@@ -7140,6 +7141,19 @@ class _SettingsPageState extends State<SettingsPage>
             // 同步到全局开关，让已挂载的 MiniPlayer 实例实时生效
             miniPlayerSwipeSwitchEnabled.value = value;
             _settingsRepository.setMiniPlayerSwipeSwitchEnabled(value);
+          },
+        ),
+        // 全屏播放页封面左右滑动切歌：与上一项「MiniPlayer 滑动切歌」同语义，
+        // 但作用于两个 FullPlayer 的封面手势。仓库 setter 会同步内存镜像，
+        // 已挂载的播放页经 ValueListenableBuilder 即时生效，无需重进路由。
+        // search: 播放页 全屏播放器 封面 滑动切歌 横滑 切歌 cover swipe
+        AppSwitchTile(
+          title: const Text('播放页封面滑动切歌'),
+          subtitle: const Text('全屏播放器左右滑动封面切换上一首 / 下一首'),
+          value: _coverSwipeSwitch,
+          onChanged: (value) {
+            setState(() => _coverSwipeSwitch = value);
+            _settingsRepository.setCoverSwipeSwitchEnabled(value);
           },
         ),
         // search: 收藏 歌单 排序 最近点击 顺序

@@ -3,7 +3,7 @@
 // TextField 生效。若此处导入 flutter/material.dart，TextField 会因
 // 「No Material widget found」抛异常并被兜底成「此处内容加载出错」。
 import 'package:m3e_core/m3e_core.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import 'package:provider/provider.dart';
 
 import '../../core/services/remote/remote_storage_config.dart';

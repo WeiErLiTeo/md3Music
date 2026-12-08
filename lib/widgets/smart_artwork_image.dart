@@ -103,11 +103,18 @@ class _SmartArtworkImageState extends State<SmartArtworkImage> {
     // 会让 ImageCache 在长歌单下频繁淘汰（滚动回访重新解码）。cacheWidth
     // 参与 ImageCache key：同尺寸同 URL 共享同一份解码结果。
     final isFill = widget.size == double.infinity;
+    // 填充模式（size: infinity，如发现页 hero 大卡）此前 decodeWidth=null，
+    // 意味着**全尺寸解码**且 ImageCache key 不含尺寸 → 每张封面按原始尺寸
+    // （在线封面 400×400）联网下载 + 解码，从屏幕外滚入时尤其慢，且大位图
+    // 容易把 ImageCache 挤爆、回滚时重新解码。
+    // 这里按「实际渲染宽度」给解码宽度：用 MediaQuery 的屏幕短边做上界估算，
+    // 再 clamp 到 480（与列表项封面同档，超过即无肉眼收益）。
+    final dpr = MediaQuery.devicePixelRatioOf(context);
     final decodeWidth = isFill
-        ? null
-        : (widget.size * MediaQuery.devicePixelRatioOf(context))
+        ? (MediaQuery.sizeOf(context).shortestSide * dpr)
             .round()
-            .clamp(32, 480);
+            .clamp(64, 480)
+        : (widget.size * dpr).round().clamp(32, 480);
 
     Widget child;
     if (uri == null) {

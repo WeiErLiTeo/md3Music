@@ -27,6 +27,7 @@ class CoverSwitchPager extends StatefulWidget {
     required this.canGoNext,
     required this.onCommit,
     this.onDragStarted,
+    this.swipeEnabled = true,
   });
 
   /// 单张封面的边长（正方形）。pager 的可视窗口也就是这个尺寸。
@@ -47,6 +48,14 @@ class CoverSwitchPager extends StatefulWidget {
 
   /// 拖动开始：调用方用来停掉可能的封面淡入淡出，避免两个动画叠成残影。
   final VoidCallback? onDragStarted;
+
+  /// 是否接管水平拖动切歌（设置项「播放页封面滑动切歌」，默认开启）。
+  ///
+  /// false 时不注册水平拖动识别器：封面区的横滑重新落回外层内容区 `PageView`
+  /// （即「在封面上滑」与「在封面外滑」等价，都是翻页签）；横屏左栏封面不在
+  /// `PageView` 里，此时拖动无任何反应。**只摘手势**——`playChange` / `rebase`
+  /// 那套切歌过渡照旧跑，按钮与自动切歌观感不变。
+  final bool swipeEnabled;
 
   @override
   State<CoverSwitchPager> createState() => CoverSwitchPagerState();
@@ -113,7 +122,24 @@ class CoverSwitchPagerState extends State<CoverSwitchPager>
         oldWidget.canGoPrevious != widget.canGoPrevious ||
         oldWidget.canGoNext != widget.canGoNext) {
       resetToIdle();
+      return;
     }
+    // 手势被关掉（设置页开关）：识别器整棵摘掉了，不会再有 drag end / cancel，
+    // 正在拖动的那半页位移必须在这里主动收尾，否则进度卡在半页、封面停在两张
+    // 之间。正在等 provider 换歌的提交（hasPendingCommit）不动：守卫与随后的
+    // playChange/rebase 会照常把它收口。
+    if (oldWidget.swipeEnabled && !widget.swipeEnabled && _dragging) {
+      _abandonDrag();
+    }
+  }
+
+  /// 放弃这次拖动：不作为一次翻页结果，直接把已推进的位移收回当前页。
+  ///
+  /// 落点必须是 **0**，不是「夹到边界内」——夹边界只对越界橡皮筋有意义，
+  /// 半页位移夹完还是半页，封面就停在两张之间了。
+  void _abandonDrag() {
+    _dragging = false;
+    _settleTo(0);
   }
 
   @override
@@ -229,6 +255,9 @@ class CoverSwitchPagerState extends State<CoverSwitchPager>
   }
 
   void _onDragUpdate(DragUpdateDetails details) {
+    // 手势已被关掉（设置页在拖动途中改开关）：识别器摘除前可能还有排队的
+    // 回调，一律丢弃，否则会把 didUpdateWidget 刚收回的位移又写回去。
+    if (!widget.swipeEnabled) return;
     _dragDx += details.delta.dx;
     _motion.value = coverDragProgress(
       progress: _motion.value,
@@ -240,6 +269,11 @@ class CoverSwitchPagerState extends State<CoverSwitchPager>
   }
 
   void _onDragEnd(DragEndDetails details) {
+    // 同上：识别器已被摘除，迟到的 end 不应再提交切歌。
+    if (!widget.swipeEnabled) {
+      _abandonDrag();
+      return;
+    }
     _dragging = false;
     // primaryVelocity 是「手指速度」（右移为正），进度方向与之相反，
     // 所以取负后就是「沿进度方向的 px/s」——与压实现在同一量纲，
@@ -278,73 +312,83 @@ class CoverSwitchPagerState extends State<CoverSwitchPager>
   }
 
   void _onDragCancel() {
+    // 手势已被关掉时识别器刚被摘除，可能补发一次 cancel：此时不应再把位移
+    // 夹回边界（夹完仍是半页），统一走 [_abandonDrag] 收回当前页。
+    if (!widget.swipeEnabled) {
+      _abandonDrag();
+      return;
+    }
     _dragging = false;
     _settleTo(_motion.value.clamp(_minProgress, _maxProgress));
   }
 
   @override
   Widget build(BuildContext context) {
+    final body = ClipRRect(
+      // 窗口裁剪 = 封面方盒：静止态相邻页完全在窗口外（与视频一致），
+      // 拖动时相邻页从窗口边缘滑进来，中间露出一段页面背景。
+      borderRadius: BorderRadius.circular(widget.radius),
+      child: SizedBox.square(
+        dimension: widget.side,
+        child: ValueListenableBuilder<double>(
+          valueListenable: _progress,
+          builder: (context, progress, _) => Stack(
+            clipBehavior: Clip.hardEdge,
+            alignment: Alignment.center,
+            children: [
+              for (int offset = -1; offset <= 1; offset++)
+                Transform.translate(
+                  offset: Offset(
+                    coverSlideOffset(
+                      offset: offset,
+                      progress: progress,
+                      pitch: _pitch,
+                    ),
+                    0,
+                  ),
+                  child: SizedBox.square(
+                    // 帧键供测试量取「卡片框」的真实位置：视差让卡内图像与卡片框
+                    // 不再重合，两者必须能分别量。
+                    // **键必须在 Transform 的子级上**：`RenderTransform` 自身的 box
+                    // 报的是变换前位置（位移只在它到子级的那一段生效），把键挂在
+                    // Transform 上量出来永远是视口中央。
+                    key: ValueKey<String>('cover-frame-$offset'),
+                    dimension: widget.side,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(widget.radius),
+                      child: Transform.translate(
+                        // 视差：卡片框照滑，卡内图像按 kCoverParallaxLag 滞后 ——
+                        // 图像只以 (1 - lag) 的速度跟着框走，就有纵深。
+                        // 纯绘制阶段变换，不触发布局；且方向朝视口中央，让出来的
+                        // 空白只落在卡片背对视口那半边（整块在视口外），不必放大封面。
+                        offset: Offset(
+                          coverParallaxOffset(
+                            offset: offset,
+                            progress: progress,
+                            pitch: _pitch,
+                          ),
+                          0,
+                        ),
+                        child: widget.pages[offset + 1],
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    // 关闭手势时连 GestureDetector 都不建：留在树上会让外层 PageView 的横滑
+    // 继续被本组件（内层先注册）抢走，等于开关无效。
+    if (!widget.swipeEnabled) return body;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onHorizontalDragStart: _onDragStart,
       onHorizontalDragUpdate: _onDragUpdate,
       onHorizontalDragEnd: _onDragEnd,
       onHorizontalDragCancel: _onDragCancel,
-      child: ClipRRect(
-        // 窗口裁剪 = 封面方盒：静止态相邻页完全在窗口外（与视频一致），
-        // 拖动时相邻页从窗口边缘滑进来，中间露出一段页面背景。
-        borderRadius: BorderRadius.circular(widget.radius),
-        child: SizedBox.square(
-          dimension: widget.side,
-          child: ValueListenableBuilder<double>(
-            valueListenable: _progress,
-            builder: (context, progress, _) => Stack(
-              clipBehavior: Clip.hardEdge,
-              alignment: Alignment.center,
-              children: [
-                for (int offset = -1; offset <= 1; offset++)
-                  Transform.translate(
-                    offset: Offset(
-                      coverSlideOffset(
-                        offset: offset,
-                        progress: progress,
-                        pitch: _pitch,
-                      ),
-                      0,
-                    ),
-                    child: SizedBox.square(
-                      // 帧键供测试量取「卡片框」的真实位置：视差让卡内图像与卡片框
-                      // 不再重合，两者必须能分别量。
-                      // **键必须在 Transform 的子级上**：`RenderTransform` 自身的 box
-                      // 报的是变换前位置（位移只在它到子级的那一段生效），把键挂在
-                      // Transform 上量出来永远是视口中央。
-                      key: ValueKey<String>('cover-frame-$offset'),
-                      dimension: widget.side,
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(widget.radius),
-                        child: Transform.translate(
-                          // 视差：卡片框照滑，卡内图像按 kCoverParallaxLag 滞后 ——
-                          // 图像只以 (1 - lag) 的速度跟着框走，就有纵深。
-                          // 纯绘制阶段变换，不触发布局；且方向朝视口中央，让出来的
-                          // 空白只落在卡片背对视口那半边（整块在视口外），不必放大封面。
-                          offset: Offset(
-                            coverParallaxOffset(
-                              offset: offset,
-                              progress: progress,
-                              pitch: _pitch,
-                            ),
-                            0,
-                          ),
-                          child: widget.pages[offset + 1],
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ),
-      ),
+      child: body,
     );
   }
 }

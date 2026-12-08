@@ -1,6 +1,6 @@
 import 'package:dpad/dpad.dart';
 import 'package:flutter/services.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import 'package:m3e_core/m3e_core.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
 import 'package:provider/provider.dart';
@@ -32,6 +32,7 @@ import 'folders_toolbar.dart';
 import 'songs_page.dart';
 import 'songs_toolbar.dart';
 import '../../widgets/glass/glass_controls.dart';
+import '../../widgets/glass/glass_fab_menu.dart';
 import '../../widgets/glass/glass_sheet.dart';
 import '../../widgets/glass/glass_tab_bar.dart';
 import '../../widgets/glass_floating_header.dart';
@@ -89,6 +90,13 @@ class _LibraryPageState extends State<LibraryPage>
 
   /// tv: 排除文件夹管理面板「添加排除文件夹」按钮的焦点节点（同上）。
   final FocusNode _tvExcludedAddNode = FocusNode(debugLabel: 'excluded_add');
+
+  /// tv: 「更多设置」弹层首行开关的焦点节点（首停点）。
+  final FocusNode _tvScanSettingsFirstNode =
+      FocusNode(debugLabel: 'scan_settings_first');
+
+  /// [_tvEnsureSheetFocus] 的自锁标记，保证「更多设置」弹层只请求一次焦点。
+  bool _tvScanSettingsFocusRequested = false;
 
   @override
   void initState() {
@@ -176,6 +184,7 @@ class _LibraryPageState extends State<LibraryPage>
     _tvScanMenuFirstNode.dispose();
     _tvScanFolderAddNode.dispose();
     _tvExcludedAddNode.dispose();
+    _tvScanSettingsFirstNode.dispose();
     super.dispose();
   }
 
@@ -847,10 +856,6 @@ class _LibraryPageState extends State<LibraryPage>
   );
 
   Widget _buildScanFAB(BuildContext context, ColorScheme colorScheme) {
-    // 替换为 M3E 规范的 FAB：M3EFab 默认中等尺寸的容器 56 / 图标 24 /
-    // 圆角 16，配色沿用 primaryContainer + onPrimaryContainer，
-    // 与本项目 floatingActionButtonTheme 原有定义一致，故无需显式传色。
-    // 本页仅此一个 FAB，M3EFab 不支持 heroTag，不存在 Hero 标签冲突。
     // 宿主将浮动播放栏占位注入 MediaQuery；FAB 默认位置只参考系统 viewPadding。
     // 将这部分占位补到 FAB 上，保持在播放栏上方并保留间距。
     final mediaQuery = MediaQuery.of(context);
@@ -866,27 +871,77 @@ class _LibraryPageState extends State<LibraryPage>
       chromeCollapse: BottomChromeScope.chromeCollapseOf(context),
       dockSlotHeight: glassDockSlotHeight,
     );
-    return Padding(
-      padding: EdgeInsets.only(bottom: playerInset + 12 + glassRaise),
-      // tv: M3EFab 不带焦点节点，TV 下包成 DpadFocusable 才能被遥控选中
-      // （点击仍走 FAB 自身的 onPressed —— 内层手势优先）。
-      child: _tvSheetRow(
-        () => _showScanMenu(context),
-        debugLabel: 'library_scan_fab',
-        focusNode: _tvFabNode,
-        // 非 TV：M3EButton 内核会自建 FocusNode 并用 FocusRing 画 primary 色
-        // 焦点描边（外观与 TV 焦点环一致），键盘方向键/Tab 遍历到就会显示，
-        // 触屏点击不持焦；玻璃分支是自绘手势、没有焦点环，同样整树禁聚焦。
-        // 非 TV 没有遥控导航语义，整树禁聚焦消除该视觉；
-        // 与 TV 下 DpadFocusable.excludeChildFocus 同语义，重复包裹无害。
-        ExcludeFocus(
-          child: GlassFab(
+    // tv: TV 分支仍用单 FAB + 扫描弹层：弹层行有完整的 DpadFocusable 焦点
+    // 接线，而 FAB 菜单项挂在 Overlay 里无法按 TV 焦点约定接线（菜单非路由，
+    // 遥控语义残缺）。非 TV 才换成 FAB 菜单。
+    if (kTvBuild) {
+      return Padding(
+        padding: EdgeInsets.only(bottom: playerInset + 12 + glassRaise),
+        child: _tvSheetRow(
+          () => _showScanMenu(context),
+          debugLabel: 'library_scan_fab',
+          focusNode: _tvFabNode,
+          // tv: M3EFab 不带焦点节点，包成 DpadFocusable 才能被遥控选中
+          // （点击仍走 FAB 自身的 onPressed —— 内层手势优先）。
+          ExcludeFocus(
+            child: GlassFab(
+              onPressed: () => _showScanMenu(context),
+              icon: const Icon(Icons.add),
+              tooltip: '扫描本地音乐',
+            ),
+          ),
+        ),
+      );
+    }
+    // 竖屏加号按玻璃开关分流（用户口径）：玻璃开沿用原来的玻璃圆钮 + 玻璃
+    // 底部弹层（弹层与玻璃面一套语汇）；玻璃关换成 M3E 风格 FAB 菜单
+    // （m3e_core 的 M3EFabMenu，经 GlassFabMenu 适配层传 tooltip / 项模型）。
+    // 非 TV：M3EButton 内核会自建 FocusNode 并用 FocusRing 画 primary 色
+    // 焦点描边（外观与 TV 焦点环一致），键盘方向键/Tab 遍历到就会显示，
+    // 触屏点击不持焦；玻璃分支是自绘手势、没有焦点环，同样整树禁聚焦。
+    // 非 TV 没有遥控导航语义，整树禁聚焦消除该视觉；
+    // 与 TV 下 DpadFocusable.excludeChildFocus 同语义，重复包裹无害。
+    final Widget scanEntry = (kLiquidGlassSupported && kLiquidGlassEnabled.value)
+        ? GlassFab(
             onPressed: () => _showScanMenu(context),
             icon: const Icon(Icons.add),
             tooltip: '扫描本地音乐',
-          ),
-        ),
-      ),
+          )
+        : GlassFabMenu(
+            tooltip: '扫描本地音乐',
+            icon: const Icon(Icons.add),
+            closeIcon: const Icon(Icons.close),
+            onOpenChanged: (open) {
+              if (open) _dismissSearchFocus();
+            },
+            items: [
+              GlassFabMenuItem(
+                icon: const Icon(Icons.refresh),
+                label: '扫描音乐',
+                onPressed: () =>
+                    context.read<LibraryProvider>().loadLocalMusic(),
+              ),
+              GlassFabMenuItem(
+                icon: const Icon(Icons.create_new_folder_outlined),
+                label: '添加扫描文件夹',
+                // 菜单不是路由：回调直接开管理面板，不能 Navigator.pop。
+                onPressed: () => _showScanFolderManagement(context),
+              ),
+              GlassFabMenuItem(
+                icon: const Icon(Icons.folder_off_outlined),
+                label: '排除文件夹',
+                onPressed: () => _showExcludedFolderManagement(context),
+              ),
+              GlassFabMenuItem(
+                icon: const Icon(Icons.tune),
+                label: '更多设置',
+                onPressed: () => _showScanSettingsSheet(context),
+              ),
+            ],
+          );
+    return Padding(
+      padding: EdgeInsets.only(bottom: playerInset + 12 + glassRaise),
+      child: ExcludeFocus(child: scanEntry),
     );
   }
 
@@ -1042,17 +1097,6 @@ class _LibraryPageState extends State<LibraryPage>
                     ),
                     focusNode: _tvScanMenuFirstNode,
                   ),
-                  _tvSheetRow(
-                    () => library.setScanOnlySelectedFolders(
-                        !library.scanOnlySelectedFolders),
-                    debugLabel: 'scan_menu_only_selected',
-                    AppSwitchTile(
-                      title: const Text('只扫描指定文件夹'),
-                      subtitle: const Text('跳过系统媒体库和默认目录，仅扫描已添加的文件夹'),
-                      value: library.scanOnlySelectedFolders,
-                      onChanged: library.setScanOnlySelectedFolders,
-                    ),
-                  ),
                   // 打开扫描文件夹管理面板（列出已添加项 + 移除）。
                   // 此前直接调文件夹选择器，加完就看不到有哪些、也没法移除，
                   // 用户以为没持久化（实际已存盘，见 LocalMusicRepository.saveFolders）。
@@ -1080,18 +1124,7 @@ class _LibraryPageState extends State<LibraryPage>
                     ),
                   ),
                   // tv: 开关行同样要单停点；OK 键翻转取值
-                  _tvSheetRow(
-                    () => library
-                        .setFilterShortAudio(!library.filterShortAudio),
-                    debugLabel: 'scan_menu_filter_short',
-                    AppSwitchTile(
-                      title: const Text('过滤不超过 60 秒的音频'),
-                      subtitle: const Text(
-                          '默认关闭，开启后本地音乐列表只显示时长大于 60 秒的音频'),
-                      value: library.filterShortAudio,
-                      onChanged: library.setFilterShortAudio,
-                    ),
-                  ),
+                  ..._buildScanSwitchRows(library),
                   const Gap(AppSpacing.sm),
                     ],
                     ),
@@ -1104,6 +1137,81 @@ class _LibraryPageState extends State<LibraryPage>
       },
     );
   }
+
+  /// 「更多设置」弹层：FAB 菜单拆出的两个开关（只扫描指定文件夹 /
+  /// 过滤短音频）。竖屏菜单点击进入；横屏全量弹层已含这两行，不重复入口。
+  void _showScanSettingsSheet(BuildContext context) {
+    _dismissSearchFocus();
+    _tvScanSettingsFocusRequested = false;
+    showGlassM3EModalSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) {
+        return Consumer<LibraryProvider>(
+          builder: (ctx, library, _) {
+            return SafeArea(
+              child: Builder(
+                builder: (sheetCtx) {
+                  // tv: 首项焦点在弹层挂载后再显式请求（autofocus 不可靠，
+                  // 见 [_tvEnsureSheetFocus] 说明）。
+                  _tvEnsureSheetFocus(
+                    _tvScanSettingsFirstNode,
+                    sheetCtx,
+                    hasRun: () => _tvScanSettingsFocusRequested,
+                    markRun: () => _tvScanSettingsFocusRequested = true,
+                  );
+                  return SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.all(AppSpacing.lg),
+                          child: Text(
+                            '扫描设置',
+                            style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        ..._buildScanSwitchRows(library),
+                        const Gap(AppSpacing.sm),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  /// 两个扫描开关行：横屏全量弹层与「更多设置」弹层共用，避免两份逻辑漂移。
+  List<Widget> _buildScanSwitchRows(LibraryProvider library) => [
+        _tvSheetRow(
+          () => library.setScanOnlySelectedFolders(
+              !library.scanOnlySelectedFolders),
+          debugLabel: 'scan_switch_only_selected',
+          AppSwitchTile(
+            title: const Text('只扫描指定文件夹'),
+            subtitle: const Text('跳过系统媒体库和默认目录，仅扫描已添加的文件夹'),
+            value: library.scanOnlySelectedFolders,
+            onChanged: library.setScanOnlySelectedFolders,
+          ),
+        ),
+        _tvSheetRow(
+          () => library.setFilterShortAudio(!library.filterShortAudio),
+          debugLabel: 'scan_switch_filter_short',
+          AppSwitchTile(
+            title: const Text('过滤不超过 60 秒的音频'),
+            subtitle: const Text(
+                '默认关闭，开启后本地音乐列表只显示时长大于 60 秒的音频'),
+            value: library.filterShortAudio,
+            onChanged: library.setFilterShortAudio,
+          ),
+        ),
+      ];
 
   /// 从路径取目录名。
   ///

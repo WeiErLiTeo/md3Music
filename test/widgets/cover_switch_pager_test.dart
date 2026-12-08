@@ -20,6 +20,7 @@ Widget _host({
   required List<CoverSwitchIntent> commits,
   bool canGoPrevious = true,
   bool canGoNext = true,
+  bool swipeEnabled = true,
 }) => MaterialApp(
   home: Scaffold(
     body: Center(
@@ -31,6 +32,7 @@ Widget _host({
         canGoPrevious: canGoPrevious,
         canGoNext: canGoNext,
         onCommit: commits.add,
+        swipeEnabled: swipeEnabled,
       ),
     ),
   ),
@@ -418,5 +420,89 @@ void main() {
     expect(commits, isEmpty);
     expect(key.currentState!.progress, closeTo(0, 0.01));
     expect(key.currentState!.isSettled, isTrue);
+  });
+
+  testWidgets('swipeEnabled=false：不挂手势，横滑不提交、进度不动', (tester) async {
+    final key = GlobalKey<CoverSwitchPagerState>();
+    final commits = <CoverSwitchIntent>[];
+    await tester.pumpWidget(
+      _host(
+        key: key,
+        labels: ['A', 'B', 'C'],
+        commits: commits,
+        swipeEnabled: false,
+      ),
+    );
+
+    // 即便甩到远超一页的距离也不该有任何反应：识别器整棵没建。
+    await tester.fling(find.byType(CoverSwitchPager), const Offset(-320, 0), 3000);
+    await tester.pumpAndSettle();
+
+    expect(commits, isEmpty);
+    expect(key.currentState!.progress, 0);
+    expect(key.currentState!.isSettled, isTrue);
+    // 静止画面本身不受影响：当前页照常居中。
+    final centerOfPager = tester.getCenter(find.byType(CoverSwitchPager));
+    final current = tester.getCenter(find.byKey(const ValueKey<String>('B')));
+    expect(current.dx, closeTo(centerOfPager.dx, 0.01));
+  });
+
+  testWidgets('拖动中把 swipeEnabled 关掉：识别器摘除后自动收尾回弹', (tester) async {
+    final key = GlobalKey<CoverSwitchPagerState>();
+    final commits = <CoverSwitchIntent>[];
+    await tester.pumpWidget(
+      _host(key: key, labels: ['A', 'B', 'C'], commits: commits),
+    );
+
+    // 拖到半页但**不松手**：识别器此刻握着手势，没有 drag end 会到来。
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.byType(CoverSwitchPager)),
+    );
+    await gesture.moveBy(const Offset(-157, 0));
+    await tester.pump();
+    expect(key.currentState!.progress, greaterThan(0.4));
+
+    // 设置页关掉开关 → didUpdateWidget 必须主动把挂起的位移收回去。
+    await tester.pumpWidget(
+      _host(
+        key: key,
+        labels: ['A', 'B', 'C'],
+        commits: commits,
+        swipeEnabled: false,
+      ),
+    );
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    expect(commits, isEmpty);
+    expect(key.currentState!.progress, closeTo(0, 0.01));
+    expect(key.currentState!.isSettled, isTrue);
+  });
+
+  testWidgets('重新开启后手势照旧可用', (tester) async {
+    final key = GlobalKey<CoverSwitchPagerState>();
+    final commits = <CoverSwitchIntent>[];
+    await tester.pumpWidget(
+      _host(
+        key: key,
+        labels: ['A', 'B', 'C'],
+        commits: commits,
+        swipeEnabled: false,
+      ),
+    );
+
+    await tester.pumpWidget(
+      _host(key: key, labels: ['A', 'B', 'C'], commits: commits),
+    );
+    await tester.fling(
+      find.byType(CoverSwitchPager),
+      const Offset(-60, 0),
+      3000,
+    );
+    await tester.pump();
+
+    expect(commits, [CoverSwitchIntent.next]);
+    await tester.pumpAndSettle();
+    expect(key.currentState!.progress, closeTo(1, 0.01));
   });
 }

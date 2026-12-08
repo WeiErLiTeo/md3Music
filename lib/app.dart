@@ -6,7 +6,10 @@ import 'package:dpad/dpad.dart';
 import 'package:flutter/foundation.dart'
     show kDebugMode, kProfileMode, ValueListenable;
 import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+// material_ui 自带一份 GlobalMaterialLocalizations（与 flutter_localizations
+// 同名不同库），hide 掉统一用 flutter_localizations 的官方那份。
+import 'package:material_ui/material_ui.dart' hide GlobalMaterialLocalizations;
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:provider/single_child_widget.dart';
@@ -55,6 +58,7 @@ import 'core/utils/app_toast.dart';
 import 'core/widgets/app_background.dart';
 import 'core/widgets/desktop_input_layer.dart';
 import 'core/widgets/desktop_playback_keys.dart';
+import 'core/widgets/page_reveal_backdrop.dart';
 import 'core/widgets/safe_insets_guard.dart';
 import 'core/widgets/windows_window_frame.dart';
 import 'data/models/playlist.dart';
@@ -158,63 +162,6 @@ const bool _barFormLogEnabled = kDebugMode || kProfileMode;
 /// 任务控制通道（MainActivity）：`moveToBack` 挂后台、`exitApp` 停服务后
 /// 结束任务回桌面。两处调用共用同一个通道名，避免字符串漂移。
 const MethodChannel _taskChannel = MethodChannel('com.md3music.md3music/task');
-
-/// 主页（`/`）专用的 [MaterialPageRoute] 子类。
-///
-/// 重写 [buildTransitions]：当 FullPlayer 在栈顶（[playerExpansion] > 0.5）
-/// 且 [secondaryAnimation] 驱动时，让 _MainLayout 向上偏移 15% + 淡出
-/// （Apple Music 经典效果）；其他路由 push 时走默认 transitions。
-///
-/// 通过全局 [playerExpansion] 限制只对 FullPlayer 生效，
-/// 避免 /search /settings /playlist 等也触发 up-fade。
-class _UpFadeMainRoute<T> extends MaterialPageRoute<T> {
-  _UpFadeMainRoute({required super.builder});
-
-  @override
-  Widget buildTransitions(
-    BuildContext context,
-    Animation<double> animation,
-    Animation<double> secondaryAnimation,
-    Widget child,
-  ) {
-    // 入场动画走默认（_MainLayout 是 initialRoute，入场无动画）
-    // 离场动画（被覆盖）：监听 playerExpansion，> 0.5 时 up-fade，否则默认
-    return AnimatedBuilder(
-      animation: Listenable.merge([secondaryAnimation, playerExpansion]),
-      builder: (context, _) {
-        if (playerExpansion.value <= 0.5) {
-          return super.buildTransitions(
-            context,
-            animation,
-            secondaryAnimation,
-            child,
-          );
-        }
-        // FullPlayer 在栈顶：_MainLayout 向上偏移 15% + 淡出
-        final offset =
-            Tween<Offset>(
-              begin: Offset.zero,
-              end: const Offset(0, -0.15),
-            ).animate(
-              CurvedAnimation(
-                parent: secondaryAnimation,
-                curve: Curves.easeOutCubic,
-              ),
-            );
-        final fade = Tween<double>(begin: 1.0, end: 0.0).animate(
-          CurvedAnimation(
-            parent: secondaryAnimation,
-            curve: Curves.easeOutCubic,
-          ),
-        );
-        return FadeTransition(
-          opacity: fade,
-          child: SlideTransition(position: offset, child: child),
-        );
-      },
-    );
-  }
-}
 
 class MyApp extends StatelessWidget {
   final bool showOnboarding;
@@ -904,9 +851,16 @@ class _AppViewState extends State<_AppView> {
       title: 'MD3Music',
       debugShowCheckedModeBanner: false,
       // prism（液态玻璃）组件自带文案（搜索框 / 上下文菜单等）必须能取到
-      // UiLocalizations，否则会 assert。Material / Widgets 默认本地化由
-      // MaterialApp 自动补全，这里只补 prism 这一份。
-      localizationsDelegates: const [GlassUiLocalizations.delegate],
+      // UiLocalizations，否则会 assert。Material / Widgets 本地化显式补全：
+      // 自定义 delegates 列表会**替换** MaterialApp 的默认委托（不是合并），
+      // 缺了它们 framework 弹层（时间/日期选择器等）文案回退英文且可能 assert。
+      // locale 钉 zh：应用为纯中文，framework 文案不随系统语言变英文。
+      localizationsDelegates: const [
+        GlassUiLocalizations.delegate,
+        GlobalMaterialLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+      ],
+      locale: const Locale('zh'),
       // 同时传 theme 和 darkTheme，并根据 ThemeProvider.effectiveSeedColor
       // 动态生成（支持「莫奈色」开关切换系统主色）。
       // darkTheme 额外接收 useOledBlack 开关，开启时 surface 系列覆盖为纯黑。
@@ -1087,8 +1041,8 @@ class _AppViewState extends State<_AppView> {
           ? '/user_agreement'
           : (widget.showOnboarding ? '/onboarding' : '/'),
       routes: {
-        // '/' 不在 routes 注册，改在 onGenerateRoute 用 _UpFadeMainRoute 创建，
-        // 以便 push FullPlayer 时主页面向上淡出（仅 FullPlayer 生效）
+        // '/' 不在 routes 注册，改在 onGenerateRoute 创建（默认转场）。
+        // launcher 式背景缩放由 _MainLayout 内部的内容区包装承担（见 _buildBody）。
         '/search': (_) => const SearchPage(),
         '/library': (_) => const LibraryPage(),
         '/settings': (_) => const SettingsPage(),
@@ -1127,7 +1081,7 @@ class _AppViewState extends State<_AppView> {
           );
         }
         if (settings.name == '/') {
-          return _UpFadeMainRoute<void>(builder: (_) => const _MainLayout());
+          return MaterialPageRoute<void>(builder: (_) => const _MainLayout());
         }
         if (settings.name == '/playlist') {
           final playlist = settings.arguments as Playlist;
@@ -3739,19 +3693,24 @@ class _MainLayoutState extends State<_MainLayout>
       child: Column(
         children: [
           // 本地 API 异常只记后台日志，由服务层自动重试。
+          // launcher 式背景：FullPlayer 展开期间内容区整体缩小（跟随拖动
+          // 距离），底栏与常驻 MiniPlayer 不参与——它们有各自的下沉/淡出动画。
           Expanded(
-            child: ResponsiveShell(
-              key: _responsiveShellKey,
-              visibleTabs: visibleTabs,
-              selectedIndex: _selectedIndex,
-              pageBuilder: _buildPageForTab,
-              persistentBarBuilder: (tabId) =>
-                  PrimaryPagePersistentBar(tabId: tabId),
-              onSecondaryRouteChanged: _onSecondaryRouteChanged,
-              // 导航时刻的形态信号（见 _onPageRouteEvent 与
-              // ResponsiveShell.onPageRouteEvent 的说明）：底栏收起/常驻条隐藏
-              // 继续走上面那条推迟上报，两者解耦。
-              onPageRouteEvent: _onPageRouteEvent,
+            child: PageRevealBackdrop(
+              expansion: playerExpansion,
+              child: ResponsiveShell(
+                key: _responsiveShellKey,
+                visibleTabs: visibleTabs,
+                selectedIndex: _selectedIndex,
+                pageBuilder: _buildPageForTab,
+                persistentBarBuilder: (tabId) =>
+                    PrimaryPagePersistentBar(tabId: tabId),
+                onSecondaryRouteChanged: _onSecondaryRouteChanged,
+                // 导航时刻的形态信号（见 _onPageRouteEvent 与
+                // ResponsiveShell.onPageRouteEvent 的说明）：底栏收起/常驻条隐藏
+                // 继续走上面那条推迟上报，两者解耦。
+                onPageRouteEvent: _onPageRouteEvent,
+              ),
             ),
           ),
           // 封面流页横屏沉浸：隐藏 MiniPlayer，实现全屏浏览。

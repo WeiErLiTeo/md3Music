@@ -8,7 +8,7 @@ import 'package:chewie/chewie.dart';
 // ignore: implementation_imports
 import 'package:chewie/src/notifiers/player_notifier.dart';
 import 'package:dpad/dpad.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import 'package:flutter/services.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:provider/provider.dart';
@@ -856,18 +856,29 @@ class _MvPlayerPageState extends State<MvPlayerPage> {
         // 玻璃态:内容滚到浮顶栏下,GlassTopMask 才有内容可透出(room_page
         // 同款);非玻璃保持原布局逐像素不变。
         extendBodyBehindAppBar: glassOn && !isLandscape,
-        appBar: AppBar(
-          title: Text(
-            widget.song.displayName,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
+        // 手写五件套外套一层 [GlassChromeAppBar]。**横屏必须 always**：横屏没有
+        // `extendBodyBehindAppBar`，视频区铺满左栏不滚，纵向滚动通知恒缺席，
+        // auto 会让遮罩永远不出现；竖屏才是「视频在列表首项、滚动后内容到栏下」。
+        appBar: GlassChromeAppBar(
+          enabled: glassOn,
+          chrome: isLandscape
+              ? GlassAppBarChrome.always
+              : GlassAppBarChrome.auto,
+          appBar: AppBar(
+            title: Text(
+              widget.song.displayName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            backgroundColor: glassOn ? Colors.transparent : null,
+            elevation: glassOn ? 0 : null,
+            scrolledUnderElevation: glassOn ? 0 : null,
+            surfaceTintColor: glassOn ? Colors.transparent : null,
+            flexibleSpace: glassOn
+                ? const GlassChromeFade(child: GlassTopMask())
+                : null,
+            leading: glassBackLeading(context),
           ),
-          backgroundColor: glassOn ? Colors.transparent : null,
-          elevation: glassOn ? 0 : null,
-          scrolledUnderElevation: glassOn ? 0 : null,
-          surfaceTintColor: glassOn ? Colors.transparent : null,
-          flexibleSpace: glassOn ? const GlassTopMask() : null,
-          leading: glassBackLeading(context),
         ),
         body: switch (_loadState) {
           _MvLoadState.loading => _buildLoading(colorScheme),

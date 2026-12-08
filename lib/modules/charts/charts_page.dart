@@ -4,7 +4,7 @@ import '../../core/remote/tv_card_focus.dart';
 import '../../core/remote/tv_scroll_region.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:dpad/dpad.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import '../../widgets/app_empty_state.dart';
 import 'package:provider/provider.dart';
 
@@ -13,10 +13,12 @@ import 'package:m3e_core/m3e_core.dart';
 import '../../widgets/md3_pull_to_refresh.dart';
 
 import '../../core/theme/app_dimens.dart';
+import '../../data/models/song.dart';
 import '../../providers/kugou_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../services/kugou_api/kugou_models.dart';
 import '../../widgets/pinchable_grid_view.dart';
+import '../../widgets/m3e_split_sheet.dart';
 import '../../widgets/scroll_aware_app_bar.dart';
 import '../../widgets/song_list_item.dart';
 import '../player/secondary_mini_player.dart';
@@ -455,6 +457,35 @@ class _RankSongPageState extends State<_RankSongPage> {
         // 标题居中：二级页判定（centerPageTitle 对非 tab 页恒居中），
         // 与原裸 AppBar 的默认居中一致。
         scrollController: _scrollController,
+        // 播放全部 / 随机播放：本页原先**没有任何整表播放入口**，只能逐行点。
+        // 主段单击即播放全部（零额外点击），随机播放收在尾段菜单。
+        actions: [
+          Selector<KugouProvider, List<KugouSongDetail>>(
+            selector: (_, kugou) => kugou.rankSongs,
+            builder: (context, songs, _) {
+              if (songs.isEmpty) return const SizedBox.shrink();
+              final list = songs.map((e) => e.toSong()).toList();
+              return SplitPlayAllEntry(
+                onPlayAll: () => context
+                    .read<PlayerProvider>()
+                    .playOnlinePlaylist(list, 0),
+                actions: [
+                  SplitEntryAction(
+                    value: 'shuffle',
+                    icon: Icons.shuffle,
+                    label: '随机播放',
+                    onTap: () {
+                      final shuffled = List<Song>.from(list)..shuffle();
+                      context
+                          .read<PlayerProvider>()
+                          .playOnlinePlaylist(shuffled, 0);
+                    },
+                  ),
+                ],
+              );
+            },
+          ),
+        ],
       ),
       body: SecondaryMiniPlayerHost(
         child: _isLoading

@@ -129,7 +129,7 @@ void main() {
     );
     await tester.pumpAndSettle(const Duration(seconds: 5));
 
-    final fab = tester.getRect(find.byIcon(Icons.add));
+    final fab = tester.getRect(find.byTooltip('扫描本地音乐'));
     expect(find.byType(SecondaryMiniPlayer), findsWidgets);
     // ignore: avoid_print
     print('GEOMETRY fab=$fab');

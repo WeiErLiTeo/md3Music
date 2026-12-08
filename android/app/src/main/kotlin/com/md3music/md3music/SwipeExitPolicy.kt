@@ -44,16 +44,57 @@ object SwipeExitPolicy {
     }
 
     /**
-     * 划掉任务时是否执行"停播 + 退进程"：开关开启 && 非 TV && 非系统触发的隐藏任务清理。
+     * 划掉任务时是否执行"停播 + 退进程"：开关开启 && 非 TV &&
+     * 非系统触发的隐藏任务清理 && 当前没有选择器在途。
      *
      * 系统会在 App 全部任务不可见（如锁屏歌词层收走后主任务被移除）时**自行清理
      * hidden 任务**，该移除不是用户划掉后台。若误判为划掉，会把正在播放的进程当场
      * 杀掉——三星平板实测（2026-11-23）：息屏拉起锁屏歌词 → 指纹解锁 → 锁屏层销毁
      * 后 80ms 内主任务被 `remove-hidden-task` 移除 → [TaskRemovalService] 被停
      * → executeExit 自杀式退出，用户看到"App 闪退"。
+     *
+     * 同理，系统选择器（SAF 目录/字体/背景图）把本 Activity 推到后台时，部分 ROM
+     * 会把主任务判为 hidden 并移除，同样不是「用户划掉」。issue #277 车机上
+     * 播放中闪退即可能命中这条路径（其崩溃包只有 `stopWithTask service started`
+     * 与 Java FATAL 两条线索，无更细证据，故两处都加固）。
      */
     fun shouldSwipeExit(context: Context): Boolean =
-        isSwitchEnabled(context) && !isTv(context) && !systemTaskRemovalFromLockLayer()
+        isSwitchEnabled(context) && !isTv(context) &&
+            !systemTaskRemovalFromLockLayer() && !isPickerInFlight()
+
+    /// 是否有系统选择器（SAF 目录 / 字体 / 背景图）在途（未回到本 Activity）。
+    @Volatile
+    private var pickerInFlight = false
+
+    /// picker 在途的兜底过期时间：正常 SAF 往返为秒级，留足余量。
+    ///
+    /// 若 onActivityResult 永远不回来（ROM 丢弃结果、进程被系统回收后重建），
+    /// 没有这条兜底就会**永久**屏蔽「划掉后台自动退出」。取 5 分钟：
+    /// 远超正常选择器停留时间，又短于用户「划掉一个卡住的选择器所在 App」的耐心。
+    private const val PICKER_IN_FLIGHT_TIMEOUT_MS = 5 * 60 * 1000L
+
+    @Volatile
+    private var pickerStartedElapsedMs = 0L
+
+    /** 选择器已启动（startActivityForResult 之前调用）。 */
+    fun markPickerStarted(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
+        pickerStartedElapsedMs = nowElapsedMs
+        pickerInFlight = true
+    }
+
+    /** 选择器已结算（onActivityResult / 启动失败时调用，幂等）。 */
+    fun markPickerFinished() {
+        pickerInFlight = false
+        pickerStartedElapsedMs = 0L
+    }
+
+    internal fun isPickerInFlight(
+        nowElapsedMs: Long = SystemClock.elapsedRealtime(),
+    ): Boolean {
+        if (!pickerInFlight) return false
+        val startedAt = pickerStartedElapsedMs
+        return startedAt != 0L && nowElapsedMs - startedAt < PICKER_IN_FLIGHT_TIMEOUT_MS
+    }
 
     /// 锁屏歌词层结束后的判定窗口（ms）：窗口内到达的**所有**任务移除事件一律视为系统清理。
     ///
