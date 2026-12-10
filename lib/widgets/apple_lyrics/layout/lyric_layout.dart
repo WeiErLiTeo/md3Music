@@ -231,12 +231,17 @@ class LyricLayout {
 
   // ============== 副行（翻译） ==============
 
-  /// 副行（翻译）字号：`max(0.7em, 可读下限)`
+  /// 副行（翻译）字号：`max(0.7em, 可读下限) × 整体字号缩放比`
   ///
   /// 0.7em 为主行字号的 70%，再由 [clampReadableFontSize] 兜住下限
   /// （12px，字重低于 w400 时 13px），缩放观感不变但不再出现不可读的小字。
+  ///
+  /// P2-8：再乘「整体字号偏移」的缩放比 [LyricPreferences.textSizeScale]，
+  /// 让用户能在**不改主行字号**的前提下放大/缩小副行字号。
+  /// 间奏点等独立元素不在此链路内（它们的尺寸仍只看主行字号与自身系数）。
   static double translationFontSize(double fontSize) {
-    return clampReadableFontSize(fontSize * 0.7);
+    final double scale = LyricPreferences.instance.textSizeScale;
+    return clampReadableFontSize(fontSize * 0.7 * scale);
   }
 
   /// 副行行高：1.5em
@@ -311,6 +316,7 @@ class LyricLayout {
       auxStyle(fontSize),
       maxWidth,
       balanced: LyricPreferences.instance.lineBalance,
+      autoSpace: LyricPreferences.instance.autoSpace,
     );
     return plan.rowCount < 1 ? 1 : plan.rowCount;
   }
@@ -678,6 +684,15 @@ class LyricLayout {
 
   /// posY seeking/间奏模式：damping
   static const double posYSeekingDamping = 15;
+
+  /// posY 曲终模式 stiffness（P2-4，对齐 LyricKt 的 `medium` 参数）。
+  ///
+  /// 曲终后歌词停在末行，不需要跟随节奏快速响应；用更稳的参数让末行
+  /// 一次性收敛停住，避免在收尾处反复微动。
+  static const double posYEndOfSongStiffness = 140;
+
+  /// posY 曲终模式 damping。
+  static const double posYEndOfSongDamping = 22;
 
   // ============== 弹簧参数：posY 普通播放动态范围 ==============
 

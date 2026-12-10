@@ -34,6 +34,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.FlutterEngineCache
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import androidx.core.app.NotificationCompat
 import com.md3music.md3music.AudioPlaybackService
 import com.md3music.md3music.FloatingLyricService
 import java.io.File
@@ -72,6 +73,9 @@ class MainActivity : FlutterActivity() {
     private val RECOGNITION_CHANNEL = "com.md3music.md3music/floating_recognition"
     private val PIP_CHANNEL = "com.md3music.md3music/pip"
     private val TASK_CHANNEL = "com.md3music.md3music/task"
+    // MCP 调用结果系统通知：areEnabled / requestPermission / post 三方法。
+    private val MCP_NOTIFY_CHANNEL = "md3music/mcp_notify"
+    private var pendingNotifyPermissionResult: MethodChannel.Result? = null
     private var pendingDesktopLyricAction: String? = null
     private var folderPickerResult: SafeReplyOnceResult? = null
     private var fontPickerResult: SafeReplyOnceResult? = null
@@ -127,6 +131,10 @@ class MainActivity : FlutterActivity() {
         private const val FONT_PICKER_REQUEST_CODE = 10000
         private const val RECOGNITION_PROJECTION_REQUEST = 10001
         private const val BACKGROUND_PICKER_REQUEST_CODE = 10002
+        private const val MCP_NOTIFY_PERMISSION_REQUEST = 10003
+        // MCP 调用结果通知渠道 id 与自增通知 id（多条并存可分辨）。
+        private const val MCP_NOTIFY_CHANNEL_ID = "mcp_calls"
+        private var mcpNotifyId = 0
 
         /**
          * 桌面图标包：Dart 侧 `app_icon` 通道传的模式 → MainActivity 同包下的 launcher alias 类名。
@@ -1636,6 +1644,37 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+
+        // MCP 调用结果系统通知（Android 通知栏渠道 mcp_calls）：
+        // areEnabled 查运行时授权；requestPermission 拉系统弹窗（结果经
+        // onRequestPermissionsResult 回填）；post 建渠道 + 投递。全部 runCatching
+        // 包裹：通知能力失败绝不能影响启动或其它通道。
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, MCP_NOTIFY_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "areEnabled" -> result.success(checkMcpNotifyEnabled())
+                    "requestPermission" -> {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            pendingNotifyPermissionResult = result
+                            requestPermissions(
+                                arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
+                                MCP_NOTIFY_PERMISSION_REQUEST,
+                            )
+                        } else {
+                            result.success(true)
+                        }
+                    }
+                    "post" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val title = args?.get("title") as? String ?: ""
+                        val body = args?.get("body") as? String ?: ""
+                        runCatching { postMcpNotify(title, body) }
+                            .onSuccess { result.success(null) }
+                            .onFailure { result.success(null) }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
     }
 
     /// 原生震动分发：把 Dart/m3e_core 传入的语义 type 映射到系统预定义
@@ -1878,6 +1917,61 @@ class MainActivity : FlutterActivity() {
             val granted = resultCode == RESULT_OK && data != null
             recognitionChannel?.invokeMethod("onProjectionResult", granted)
             FloatingRecognitionService.onProjectionResult(resultCode, data)
+        }
+    }
+
+    /// MCP 调用结果系统通知：运行时授权查询（Android 13+；低版本恒 true）。
+    private fun checkMcpNotifyEnabled(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+        return runCatching {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm?.areNotificationsEnabled() ?: true
+        }.getOrDefault(true)
+    }
+
+    /// MCP 调用结果系统通知：投递到独立渠道 `mcp_calls`。
+    ///
+    /// 渠道刻意 IMPORTANCE_DEFAULT + setSilent(true)：AI 轮询类调用可能有数秒
+    /// 间隔的通知流，静音投递避免每次响铃/震动静默打扰，但仍保留角标与横幅可见性。
+    /// 渠道一旦创建重要性不可更改，故固定此档；通知 id 自增保证多条并存可分辨。
+    @Synchronized
+    private fun postMcpNotify(title: String, body: String) {
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = manager.getNotificationChannel(MCP_NOTIFY_CHANNEL_ID)
+            if (channel == null) {
+                manager.createNotificationChannel(
+                    NotificationChannel(
+                        MCP_NOTIFY_CHANNEL_ID,
+                        "MCP 调用结果",
+                        NotificationManager.IMPORTANCE_DEFAULT,
+                    ).apply { description = "外部 AI 客户端调用 MD3Music MCP 工具的结果通知" }
+                )
+            }
+        }
+        mcpNotifyId++
+        val builder = NotificationCompat.Builder(this, MCP_NOTIFY_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setAutoCancel(true)
+            .setSilent(true)
+        runCatching { manager.notify(mcpNotifyId, builder.build()) }
+    }
+
+    /// POST_NOTIFICATIONS 申请结果回填（requestPermission 时挂起的 Result）。
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == MCP_NOTIFY_PERMISSION_REQUEST) {
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            runCatching { pendingNotifyPermissionResult?.success(granted) }
+            pendingNotifyPermissionResult = null
         }
     }
 

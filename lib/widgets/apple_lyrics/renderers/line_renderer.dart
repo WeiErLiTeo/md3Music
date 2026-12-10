@@ -793,6 +793,8 @@ class LineRenderer {
             LyricLayout.auxStyle(fontSize),
             maxWidth,
             balanced: balanced,
+            // 与 LyricLayout.measureAuxRows 同源（否则预留槽位与绘制行数不一致）
+            autoSpace: LyricPreferences.instance.autoSpace,
           );
       final bool auxRelayout =
           _auxLayoutStale ||

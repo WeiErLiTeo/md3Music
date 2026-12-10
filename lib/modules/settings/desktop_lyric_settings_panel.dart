@@ -1,4 +1,5 @@
 import 'dart:io' show Platform;
+import '../../core/a11y/a11y_slider.dart';
 
 import 'package:dpad/dpad.dart';
 import 'package:flutter/material.dart';
@@ -140,7 +141,8 @@ class _DesktopLyricSettingsPanelState
                     );
                   },
                 )
-              : M3ESlider(
+              : A11ySlider(
+                semanticLabel: '状态栏歌词宽度',
                   decoration: _panelSliderDecoration,
                   value: value.clamp(15.0, 90.0).toDouble(),
                   min: 15,
@@ -207,7 +209,8 @@ class _DesktopLyricSettingsPanelState
                       await _svc.setStatusBarFontSize(sizes[v.round()]);
                     },
                   )
-                : M3ESlider(
+                : A11ySlider(
+                  semanticLabel: '状态栏歌词字号',
                     decoration: _panelSliderDecoration,
                     value: index.toDouble(),
                     min: 0,
@@ -891,7 +894,8 @@ class _DesktopLyricSettingsPanelState
                           await _svc.setFontSize(v);
                         },
                       )
-                    : M3ESlider(
+                    : A11ySlider(
+                      semanticLabel: '桌面歌词字号',
                         decoration: _panelSliderDecoration,
                         value: fontSize,
                         min: DesktopLyricService.fontSizeMin,

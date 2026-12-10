@@ -121,6 +121,16 @@ Future<(bool, bool, bool, ThemeMode?)> runBootstrap() async {
         await finishWindowsAppExit();
       }
     });
+    // 「窗口关闭行为」冷启动同步到原生（默认缩到托盘，与原生成员初值一致）：
+    // 用户在设置页切换后由设置页即时下发，这里只保证重启后持久化值生效。
+    unawaited(() async {
+      try {
+        final toTray = await SettingsRepository().getWindowsCloseToTrayEnabled();
+        await WindowsWindowControls.setCloseToTray(toTray);
+      } catch (_) {
+        // 原生通道不可用（测试环境等）时静默降级，保持默认行为。
+      }
+    }());
   }
   final startupClock = Stopwatch()..start();
   void markStartup(String phase) {

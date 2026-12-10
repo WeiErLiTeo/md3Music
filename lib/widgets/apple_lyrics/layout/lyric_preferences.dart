@@ -124,6 +124,22 @@ class LyricPreferences extends ChangeNotifier {
   /// 保持 15px 不变。改动此值会影响所有用户计算出的实际行高。
   static const double defaultFontSize = 15;
 
+  /// 「整体字号偏移」范围与默认值（P2-8）。
+  ///
+  /// 该值**不改主行字号**，只按比例缩放**歌词副行**（翻译 / 罗马音）字号，
+  /// 即「副行整体大一点但主行不变」。缩放比 = `(fontSize + offset) / fontSize`，
+  /// 下限 0.6（低于此副行会跌破可读下限，失去意义）。
+  ///
+  /// 注意：**间奏点不跟随本偏移**——它是独立元素，尺寸只由主行字号与
+  /// 它自己的三个系数（半径 / 间距 / 起始位置）决定。
+  static const double minTextSizeOffset = -10;
+  static const double maxTextSizeOffset = 20;
+  static const double defaultTextSizeOffset = 0;
+
+  /// 整体字号缩放的比率下限（对应 LyricKt 的 `.coerceAtLeast(.5f)`，
+  /// 本仓收紧到 0.6 以免副行跌破 12px 可读下限）。
+  static const double minTextSizeScale = 0.6;
+
   /// 用户首选项的字号默认值（px）
   ///
   /// 新用户首次进入时歌词显示的字号。保持 22px 让初始实际行高为
@@ -659,6 +675,7 @@ class LyricPreferences extends ChangeNotifier {
   // ============== SharedPreferences keys ==============
 
   static const String _keyFontSize = 'lyric_font_size';
+  static const String _keyTextSizeOffset = 'lyric_text_size_offset';
   static const String _keyLineSpacing = 'lyric_line_spacing';
   static const String _keyFontWeight = 'lyric_font_weight';
   static const String _keyUseGaussianBlur = 'lyric_use_gaussian_blur';
@@ -681,6 +698,15 @@ class LyricPreferences extends ChangeNotifier {
   static const String _keyUseDuetLayout = 'lyric_use_duet_layout';
   static const String _keyLyricPosition = 'lyric_position';
   static const String _keyLineBalance = 'lyric_line_balance';
+
+  /// 中英文自动间距开关（P2-3）：CJK 与拉丁/数字之间插入全角空格。
+  static const String _keyAutoSpace = 'lyric_auto_space';
+
+  /// 中英文自动间距默认值：**开启**。
+  ///
+  /// 与 `lineBalance`（默认关）不同：自动间距是纯排版修正，不改变行数与
+  /// 断行策略，只在已有文字之间插入视觉间隙，对既有用户无破坏性影响。
+  static const bool defaultAutoSpace = true;
   static const String _keyEcoMode = 'lyric_eco_mode';
   static const String _keyUseDynamicLyricColor = 'lyric_dynamic_color';
   static const String _keyDynamicColorMixRatio =
@@ -715,6 +741,8 @@ class LyricPreferences extends ChangeNotifier {
 
   double _fontSize = defaultFontSizeForCurrentPlatform;
   double _lineSpacing = defaultLineSpacingForCurrentPlatform;
+  // 整体字号偏移（P2-8）：只缩放派生字号，不改主行字号
+  double _textSizeOffset = defaultTextSizeOffset;
   int _fontWeight = defaultFontWeightForCurrentPlatform;
   bool _useGaussianBlur = false;
   // 歌词模糊强度倍数（默认 1.0 = 历史行为）
@@ -740,6 +768,8 @@ class LyricPreferences extends ChangeNotifier {
   LyricPosition _lyricPosition = LyricPosition.left;
   // 平衡行换行默认关闭：保持歌词布局的原始自动换行行为。
   bool _lineBalance = false;
+  // 中英文自动间距（P2-3，默认开启：纯排版修正，不改断行策略）
+  bool _autoSpace = defaultAutoSpace;
   bool _showTranslation = true;
   LyricDisplayMode _displayMode = LyricDisplayMode.translation;
   LyricFontSource _fontSource = LyricFontSource.system;
@@ -815,6 +845,22 @@ class LyricPreferences extends ChangeNotifier {
   double get fontSize => _fontSize;
   double get lineSpacing => _lineSpacing;
 
+  /// 整体字号偏移（px，范围 [minTextSizeOffset]~[maxTextSizeOffset]，默认 0）。
+  double get textSizeOffset => _textSizeOffset;
+
+  /// 副行字号的整体缩放比（P2-8）。
+  ///
+  /// 对应 LyricKt `scaleTextSize` 的 `(baseMain + offset) / baseMain`：
+  /// offset 为 0 时返回 1.0（调用方可用它做零开销早退），负数缩小、正数放大。
+  /// 下限 [minTextSizeScale]，避免副行跌破可读下限。
+  ///
+  /// 只作用于**歌词副行**；间奏点等独立元素不在此链路内。
+  double get textSizeScale {
+    if (_textSizeOffset == 0 || _fontSize <= 0) return 1.0;
+    final double scale = (_fontSize + _textSizeOffset) / _fontSize;
+    return scale < minTextSizeScale ? minTextSizeScale : scale;
+  }
+
   /// 歌词字重（FontWeight.value 数值，范围 [minFontWeight]~[maxFontWeight]）。
   int get fontWeightValue => _fontWeight;
 
@@ -887,6 +933,13 @@ class LyricPreferences extends ChangeNotifier {
   /// 开启后长歌词行的断点由 `LyricWrapPlanner` 用 DP 求「各行宽度最均匀」的方案；
   /// 关闭则退回旧的「累加宽度超可用宽即换行」贪心（行为与改造前逐字一致）。
   bool get lineBalance => _lineBalance;
+
+  /// 中英文自动间距是否开启（P2-3，默认开启）。
+  ///
+  /// 开启后在 CJK 与拉丁/数字之间插入全角空格（视觉压缩到 0.125em），
+  /// 让「我 love 你」这类混排行有 Apple Music 式的呼吸感。
+  /// 只在行文本生成层生效，测宽与绘制同源，**不改变源歌词文本**。
+  bool get autoSpace => _autoSpace;
   bool get showTranslation => _showTranslation;
   LyricDisplayMode get displayMode => _displayMode;
 
@@ -1072,6 +1125,9 @@ class LyricPreferences extends ChangeNotifier {
                 defaultLineSpacingForCurrentPlatform)
             .clamp(minLineSpacingForCurrentPlatform,
                 maxLineSpacingForCurrentPlatform);
+    _textSizeOffset =
+        (prefs.getDouble(_keyTextSizeOffset) ?? defaultTextSizeOffset)
+            .clamp(minTextSizeOffset, maxTextSizeOffset);
     _fontWeight =
         (prefs.getInt(_keyFontWeight) ?? defaultFontWeightForCurrentPlatform)
             .clamp(minFontWeightForCurrentPlatform,
@@ -1105,6 +1161,7 @@ class LyricPreferences extends ChangeNotifier {
     _lyricPosition =
         lyricPositionFromName(prefs.getString(_keyLyricPosition));
     _lineBalance = prefs.getBool(_keyLineBalance) ?? false;
+    _autoSpace = prefs.getBool(_keyAutoSpace) ?? defaultAutoSpace;
     _showTranslation = prefs.getBool(_keyShowTranslation) ?? true;
     _displayMode = _displayModeFromName(prefs.getString(_keyDisplayMode));
     _auxScope = auxScopeFromName(prefs.getString(_keyAuxScope));
@@ -1239,6 +1296,18 @@ class LyricPreferences extends ChangeNotifier {
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setDouble(_keyFontSize, _fontSize);
+  }
+
+  /// 设置整体字号偏移并持久化（P2-8）。
+  ///
+  /// 只影响派生字号（副行 / 间奏点 / 背景行），主行字号仍由 [setFontSize] 控制。
+  Future<void> setTextSizeOffset(double offset) async {
+    final clamped = offset.clamp(minTextSizeOffset, maxTextSizeOffset);
+    if (clamped == _textSizeOffset) return;
+    _textSizeOffset = clamped;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(_keyTextSizeOffset, _textSizeOffset);
   }
 
   /// 设置行间距系数并持久化。
@@ -1394,6 +1463,15 @@ class LyricPreferences extends ChangeNotifier {
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_keyLineBalance, enabled);
+  }
+
+  /// 设置中英文自动间距开关并持久化（P2-3）。
+  Future<void> setAutoSpace(bool enabled) async {
+    if (_autoSpace == enabled) return;
+    _autoSpace = enabled;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyAutoSpace, enabled);
   }
 
   /// 设置歌词省电模式开关并持久化。
@@ -2014,6 +2092,7 @@ class LyricPreferences extends ChangeNotifier {
   /// 重置为默认值（按设备类型：手机 / Pad 差异化默认）。
   Future<void> reset() async {
     _fontSize = defaultFontSizeForCurrentPlatform;
+    _textSizeOffset = defaultTextSizeOffset;
     _lineSpacing = defaultLineSpacingForCurrentPlatform;
     _fontWeight = defaultFontWeightForCurrentPlatform;
     _useGaussianBlur = false;
@@ -2065,6 +2144,7 @@ class LyricPreferences extends ChangeNotifier {
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setDouble(_keyFontSize, _fontSize);
+    await prefs.setDouble(_keyTextSizeOffset, _textSizeOffset);
     await prefs.setDouble(_keyLineSpacing, _lineSpacing);
     await prefs.setInt(_keyFontWeight, _fontWeight);
     await prefs.setBool(_keyUseGaussianBlur, _useGaussianBlur);

@@ -92,8 +92,6 @@ class FlutterWindow : public Win32Window {
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> lyric_channel_;
-  // fluttertoast 在 Windows 无实现，这里使用非模态原生短暂提示。
-  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> message_channel_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> tray_channel_;
   // 向 Dart 通知原生 runner 已提交首帧，供启动期 GlassLayer 延后挂宿主。
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> startup_channel_;
@@ -108,6 +106,10 @@ class FlutterWindow : public Win32Window {
   SpectrumCapture system_audio_capture_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       system_audio_channel_;
+  // MCP 调用结果系统通知（操作中心 Toast）：与 Android 通道 md3music/mcp_notify
+  // 同名同协议，Dart 侧一份代码双端通用。
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      notify_channel_;
   // WASAPI 环回采集（进程环回优先，设备环回兜底）。
   SpectrumCapture spectrum_capture_;
   // 采集线程 → 平台线程的频谱帧信箱（只保留最新一帧，UI 不需要追帧）。
@@ -122,6 +124,10 @@ class FlutterWindow : public Win32Window {
   TaskbarControls taskbar_controls_;
   bool tray_icon_added_ = false;
   bool exit_requested_ = false;
+  // 「窗口关闭行为」：true = WM_CLOSE 缩到托盘（隐藏窗口），false = 直接退出
+  // （WM_CLOSE 走 requestQuit 握手，与托盘菜单「退出」同一语义）。默认 true；
+  // Dart 冷启动经 setCloseBehavior 同步用户设置。
+  bool close_to_tray_ = true;
   // 当前是否处于无边框全屏。
   bool fullscreen_ = false;
   // 启动时保存的最大化状态：Show() 之后再切最大化（SW_SHOWNORMAL 会还原）。

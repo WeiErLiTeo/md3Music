@@ -223,6 +223,23 @@ class SettingsRepository {
     await prefs.setBool(windowsTwoPaneEnabledPreferenceKey, enabled);
   }
 
+  /// Windows「窗口关闭行为」二选一：true = 缩到状态栏（隐藏窗口到托盘，
+  /// 仍可从托盘菜单退出），false = 直接退出（点关闭按钮即走完整退出序列，
+  /// 与托盘菜单「退出」同一语义）。默认 true：保持升级前行为不变。
+  static const String windowsCloseToTrayPreferenceKey =
+      'settings_windows_close_to_tray';
+
+  /// 是否「缩到状态栏」。未设置时默认 true。
+  Future<bool> getWindowsCloseToTrayEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(windowsCloseToTrayPreferenceKey) ?? true;
+  }
+
+  Future<void> setWindowsCloseToTrayEnabled(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(windowsCloseToTrayPreferenceKey, enabled);
+  }
+
   /// 是否启用桌面外壳。未设置时默认 false（不使用新横屏界面）。
   Future<bool> getDesktopModeEnabled() async {
     final prefs = await SharedPreferences.getInstance();
@@ -2673,6 +2690,7 @@ class SettingsRepository {
   static const String _keyMcpGroupAppFeatures =
       'settings_mcp_group_app_features';
   static const String _keyMcpRequireConfirm = 'settings_mcp_require_confirm';
+  static const String _keyMcpNotifyOnCall = 'settings_mcp_notify_on_call';
   static const String _keyMcpTokenSecure = 'settings_mcp_token_secure';
   static const FlutterSecureStorage _mcpSecureStorage = FlutterSecureStorage();
 
@@ -2796,6 +2814,17 @@ class SettingsRepository {
   Future<void> setMcpRequireConfirm(bool v) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_keyMcpRequireConfirm, v);
+  }
+
+  /// MCP 调用结果是否发系统通知（Android 通知栏 / Windows 操作中心），默认 true。
+  Future<bool> getMcpNotifyOnCall() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_keyMcpNotifyOnCall) ?? true;
+  }
+
+  Future<void> setMcpNotifyOnCall(bool v) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyMcpNotifyOnCall, v);
   }
 
   // ── 设置搜索「最近查看」 ──────────────────────────────────────────────

@@ -120,7 +120,8 @@ class _DiscoverPageState extends State<DiscoverPage>
   /// 首帧即有图。
   ///
   /// 只预热**前 N 张**（首屏可见范围），避免一次性拉起几十张图抢占带宽。
-  static const int _kPrefetchPerSection = 6;
+  /// N = 轮播展示数（10）：滚动揭示的每张卡都命中缓存，主线程零现场解码。
+  static const int _kPrefetchPerSection = 10;
 
   void _prefetchSectionArtwork(Iterable<String?> urls) {
     if (!mounted) return;
@@ -130,17 +131,20 @@ class _DiscoverPageState extends State<DiscoverPage>
       if (url == null || url.isEmpty) continue;
       if (!url.startsWith('http://') && !url.startsWith('https://')) continue;
       count++;
-      // 解码宽度与 SmartArtworkImage 填充模式一致，保证命中同一个
-      // ImageCache key（尺寸参与 key，不一致就白预热）。
+      // 解码宽度与 SmartArtworkImage 填充模式一致（clamp 上界 400 同口径），
+      // 保证命中同一个 ImageCache key（尺寸参与 key，不一致就白预热）。
+      // **allowUpscaling 必须与 Image.network 内部一致（默认 true）**：
+      // ResizeImageKey 相等性含 allowUpscaling，传 false 会让预取 key 恒与
+      // 渲染 key 不同 —— 预取从来没命中过，揭示新卡全在主线程现场解码
+      //（「发现页上下滑动卡」的真凶，左右滑不揭示新图故不卡）。
       final dpr = MediaQuery.devicePixelRatioOf(context);
       final targetWidth =
-          (MediaQuery.sizeOf(context).shortestSide * dpr).round().clamp(64, 480);
+          (MediaQuery.sizeOf(context).shortestSide * dpr).round().clamp(64, 400);
       unawaited(
         precacheImage(
           ResizeImage(
             NetworkImage(url),
             width: targetWidth,
-            allowUpscaling: false,
           ),
           context,
         ).catchError((_) {
@@ -523,6 +527,7 @@ class _DiscoverPageState extends State<DiscoverPage>
         actions: [
           _buildActionIcon(
             icon: Icons.search,
+            tooltip: '搜索',
             // 页面形态（非搜索 tab）也要能出双栏：包 TwoPanePage 让详情入口有
             // 面板作用域可分派；窄屏由 TwoPanePage 内部退化成单栏整屏，手机不变。
             onPressed: () => _openSearch(context),
@@ -536,6 +541,7 @@ class _DiscoverPageState extends State<DiscoverPage>
                 key: _recognitionActionKey,
                 child: _buildActionIcon(
                   icon: Icons.mic_outlined,
+                  tooltip: '听歌识曲',
                   onPressed: () => _openRecognition(context),
                 ),
               ),
@@ -622,6 +628,8 @@ class _DiscoverPageState extends State<DiscoverPage>
                 trailing: KeyedSubtree(
                   key: _newAlbumMoreKey,
                   child: AppIconButton(
+                    // a11y: 区块「查看更多」入口缺名字。
+                    tooltip: '查看全部新歌速递',
                     onPressed: () => _openSectionDetail(
                       context,
                       _newAlbumMoreKey,
@@ -710,6 +718,7 @@ class _DiscoverPageState extends State<DiscoverPage>
   Widget _buildActionIcon({
     required IconData icon,
     required VoidCallback onPressed,
+    required String tooltip,
   }) {
     return AppIconButton(
       visualDensity: const VisualDensity(horizontal: -3, vertical: -2),
@@ -723,6 +732,8 @@ class _DiscoverPageState extends State<DiscoverPage>
       // vertical 8 会被 visualDensity 的 dy 抵消，渲染上等于 0。
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
       icon: Icon(icon),
+      // a11y: 顶栏图标没有 tooltip 时读屏只念「按钮」，盲人分不清搜索与识曲。
+      tooltip: tooltip,
       onPressed: onPressed,
     );
   }

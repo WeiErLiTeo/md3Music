@@ -13,6 +13,7 @@ void main() {
   final repo = SettingsRepository();
   final settings = <(String, Future<bool> Function(), Future<void> Function(bool))>[
     ('WindowsTwoPaneEnabled', repo.getWindowsTwoPaneEnabled, repo.setWindowsTwoPaneEnabled),
+    ('WindowsCloseToTray', repo.getWindowsCloseToTrayEnabled, repo.setWindowsCloseToTrayEnabled),
     ('DesktopModeEnabled', repo.getDesktopModeEnabled, repo.setDesktopModeEnabled),
     ('SecondaryPlayerEnabled', repo.getSecondaryPlayerEnabled, repo.setSecondaryPlayerEnabled),
     ('CloudUploadMatchEnabled', repo.getCloudUploadMatchEnabled, repo.setCloudUploadMatchEnabled),
@@ -92,6 +93,7 @@ void main() {
     ('McpGroupLibraryWrite', repo.getMcpGroupLibraryWrite, repo.setMcpGroupLibraryWrite),
     ('McpGroupAppFeatures', repo.getMcpGroupAppFeatures, repo.setMcpGroupAppFeatures),
     ('McpRequireConfirm', repo.getMcpRequireConfirm, repo.setMcpRequireConfirm),
+    ('McpNotifyOnCall', repo.getMcpNotifyOnCall, repo.setMcpNotifyOnCall),
   ];
   for (final setting in settings) {
     test('Windows 设置读写和重置一致：${setting.$1}', () async {
@@ -106,6 +108,12 @@ void main() {
       expect(prefs.getString('kugou_token'), 'keep-login');
     }, skip: !Platform.isWindows);
   }
+  test('Windows 窗口关闭行为默认「缩到状态栏」', () async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    expect(await repo.getWindowsCloseToTrayEnabled(), isTrue);
+  }, skip: !Platform.isWindows);
+
   test('Windows 数值/选项读写和重置一致：CoverFlowSourceRaw', () async {
     SharedPreferences.setMockInitialValues({'kugou_token': 'keep-login'});
     FlutterSecureStorage.setMockInitialValues({});

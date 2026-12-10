@@ -22,6 +22,7 @@ import '../../../core/build_flags.dart';
 import '../layout/duet_layout.dart';
 import '../layout/lyric_layout.dart';
 import '../layout/lyric_preferences.dart';
+import 'package:md3music/core/utils/lyric_autospace.dart';
 import 'package:md3music/core/utils/lyric_wrap_plan.dart';
 import 'package:md3music/widgets/apple_lyrics/models/aux_text_image.dart';
 import 'package:md3music/widgets/apple_lyrics/models/lyric_line.dart';
@@ -547,6 +548,17 @@ class WordRenderer {
   /// 在 [_ensureBound] 时一次性计算，避免每帧 O(n²) 循环累加。
   List<double> _wordStartXs = const <double>[];
 
+  /// 每个 word **之后**是否插入自动间距（P2-3，KRC 逐字行）。
+  ///
+  /// 与 [_wordStartXs] 同一时机（[_ensureBound]）计算：判定
+  /// `word[i].text` 末尾与 `word[i+1].text` 开头的脚本切换。
+  /// 间距**不绘制任何字形**（全角空格本就不需要画），只参与 [_wordStartXs]
+  /// 的累加 —— 因此扫光 / 辉光 / 字形图 / 命中测试等所有消费方自动一致。
+  List<bool> _wordGapAfter = const <bool>[];
+
+  /// 自动间距的实测像素宽度（[_ensureBound] 时按当前样式测一次）。
+  double _wordGapPx = 0;
+
   // ============== sweep（扫光）模型状态 ==============
 
   /// 每个 word 的行内墨迹区间（行内累计 x 坐标，已排除字间空白）。
@@ -565,6 +577,10 @@ class WordRenderer {
   ///
   /// classic 模式 / 非当前行 / 墨迹为空时保持 0（不参与绘制）。
   double _sweepFront = 0;
+
+  /// 最近一次 [tick] 的演唱时刻（ms）。供 [paintLine] 里的 sweep 时间采样用
+  /// （paintLine 本身不带时间参数）。
+  int _lastTickTimeMs = 0;
 
   // ============== 状态查询 ==============
 
@@ -807,6 +823,12 @@ class WordRenderer {
   /// 设置强调辉光效果计算器。
   set emphasizeEffect(EmphasizeEffect? effect) => _emphasizeEffect = effect;
 
+  /// P3-4：系统「减弱动态效果」。为 true 时跳过强调辉光（装饰性动效）。
+  ///
+  /// 由 `AppleLyricsView` 在 [didChangeDependencies] 读取后统一下发；
+  /// **不影响**逐字扫光与行切换。
+  bool reduceMotion = false;
+
   /// 辉光触发阈值（ms）：500=快歌，1000=慢歌。
   ///
   /// 由歌曲 BPM / KRC 歌词字长推断（见 EmphasizeEffect.resolveThresholdMs），
@@ -852,6 +874,7 @@ class WordRenderer {
   ///   所有 word 统一 target=dark / Y=0 / emphasis=idle
   /// - early-exit 已收敛字：90% 的字已收敛，跳过乘法运算
   void tick(double dt, int currentTimeMs, {bool isPlaying = true}) {
+    _lastTickTimeMs = currentTimeMs;
     if (dt <= 0) return;
     // === 行内滚动推进（240ms smoothstep tween，端点可跟随）===
     // 目标由 paintLine 每帧按当前演唱字位置刷新；用户拖动歌词期间冻结。
@@ -981,9 +1004,11 @@ class WordRenderer {
     // 行级辉光判定（循环外计算一次）：
     // _isMetadataLine 在 _ensureBound 时缓存（行切换时才更新）；
     // _isActive / useGlowEffect / _emphasizeEffect 运行时可变，每帧检查。
+    // P3-4：reduceMotion 下关闭强调辉光（装饰性动效）。
     final bool skipLineEmphasis =
         _emphasizeEffect == null ||
         !LyricPreferences.instance.useGlowEffect ||
+        reduceMotion ||
         _isMetadataLine;
 
     bool anyChanged = false;
@@ -1429,8 +1454,20 @@ class WordRenderer {
     final double sweepLineFeather = sweepMode
         ? _sweepFeatherForWord(_currentWordIdx, fontSize, lineHeight)
         : 0;
+    // P3-1：有词时间时按**真实演唱时间**采样（gap 保持：字间空白期间前端停在
+    // 上一字末尾等，不再瞬移到下一字）；无时间信息时退回原相位域采样。
+    final int lineStartForSweep =
+        _boundLine?.words.isNotEmpty == true
+            ? _boundLine!.words.first.startTime
+            : 0;
     _sweepFront = sweepMode
-        ? _sweepPath!.frontX(_sweepPhase(), feather: sweepLineFeather)
+        ? (_sweepPath!.hasTiming
+            ? _sweepPath!.frontXByTime(
+                _lastTickTimeMs,
+                lineStartMs: lineStartForSweep,
+                feather: sweepLineFeather,
+              )
+            : _sweepPath!.frontX(_sweepPhase(), feather: sweepLineFeather))
         : 0;
 
     // === 「渐变赋色」光前沿与过曝曲线参数 ===
@@ -1808,6 +1845,8 @@ class WordRenderer {
             LyricLayout.auxStyle(fontSize),
             maxWidth,
             balanced: balanced,
+            // 与 LyricLayout.measureAuxRows 同源（否则预留槽位与绘制行数不一致）
+            autoSpace: LyricPreferences.instance.autoSpace,
           );
       // 图像路径不消费段落（宽高/对齐全取自图像），跳过逐帧重排。
       // 文本路径同样只在输入变化时重排：稳态（expand=1、无翻转）下
@@ -1994,7 +2033,9 @@ class WordRenderer {
       if (len > 0) inkBefore += len;
     }
     final double currentInk = _wordInkSpans[idx].end - _wordInkSpans[idx].start;
-    final double total = path.totalInk;
+    // 分母必须与分子同口径（逐段未合并墨迹长）；totalInk 合并重叠区间后
+    // 会偏小，行尾相位可能超过 1 被硬钳，中段比例也略微失真。
+    final double total = path.totalUnmergedInk;
     if (total <= 0) return idx <= 0 ? 0 : 1;
     final double ink =
         inkBefore + (currentInk > 0 ? currentInk * _intraWordProgress : 0);
@@ -3662,6 +3703,35 @@ class WordRenderer {
     _wordEmphasisFlags = List<bool>.filled(line.words.length, false);
     // 预计算 word 起始 X 坐标（避免每帧 O(n²) 循环累加）
     _wordStartXs = List<double>.filled(line.words.length, 0);
+    // P2-3：逐字行的自动间距。只影响 _wordStartXs 的累加，不绘制字形。
+    // 关闭时 _wordGapAfter 全 false、_wordGapPx = 0 → 与改造前逐像素一致。
+    final bool autoSpace = LyricPreferences.instance.autoSpace;
+    _wordGapAfter = List<bool>.filled(line.words.length, false);
+    _wordGapPx = 0;
+    if (autoSpace && line.words.length > 1) {
+      for (int i = 0; i + 1 < line.words.length; i++) {
+        _wordGapAfter[i] = needsAutospaceGap(
+          classifyUnitTail(line.words[i].text),
+          classifyUnitHead(line.words[i + 1].text),
+        );
+      }
+      // 全角空格实测宽 × 缩放比（与整行路径 / LyricLayout 同口径）。
+      // 样式必须与下方 word painter 完全一致，否则间距宽与字宽口径不符。
+      final TextPainter gapPainter = TextPainter(
+        text: TextSpan(
+          text: kAutospaceGapChar,
+          style: TextStyle(
+            fontSize: fontSize,
+            height: LyricLayout.lineHeight,
+            fontFamily: LyricLayout.fontFamily,
+            fontWeight: LyricLayout.fontWeight,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      _wordGapPx = gapPainter.width * kAutospaceGapScaleX;
+      gapPainter.dispose();
+    }
     // 预分配 alpha / Y offset / lastSetAlphas 数组
     _wordAlphas = List<double>.filled(line.words.length, dark);
     _wordYOffsets = List<double>.filled(line.words.length, 0);
@@ -3804,6 +3874,11 @@ class WordRenderer {
       }
       _wordStartXs[i] = accumWidth;
       accumWidth += _wordWidths[i];
+      // P2-3：该字之后若需自动间距，把间距计入后续所有字的落点。
+      // 间距本身不绘制（全角空格无字形），只改变累加距离。
+      if (i < _wordGapAfter.length && _wordGapAfter[i]) {
+        accumWidth += _wordGapPx;
+      }
     }
     // 过渡区半宽固定为行内平均字宽（稳定，不随当前字变化，避免字切换闪烁）
     if (_wordWidths.isEmpty) {
@@ -3859,9 +3934,19 @@ class WordRenderer {
         }
       }
       if (right > left) {
-        spans[i] = LyricInkSpan(startX + left, startX + right);
+        spans[i] = LyricInkSpan(
+          startX + left,
+          startX + right,
+          beginMs: line.words[i].startTime,
+          endMs: line.words[i].startTime + line.words[i].duration,
+        );
       } else {
-        spans[i] = LyricInkSpan(startX, startX + width);
+        spans[i] = LyricInkSpan(
+          startX,
+          startX + width,
+          beginMs: line.words[i].startTime,
+          endMs: line.words[i].startTime + line.words[i].duration,
+        );
       }
     }
     return spans;

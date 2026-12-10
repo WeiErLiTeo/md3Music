@@ -13,6 +13,7 @@
 library;
 
 import 'dart:async';
+import 'dart:developer' as developer;
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -31,6 +32,7 @@ import 'package:flutter/widgets.dart';
 import '../../core/build_flags.dart';
 import '../../core/services/player_frame_driver.dart';
 import '../../core/utils/lyric_wrap_plan.dart';
+import 'controllers/lyric_frame_work_counters.dart';
 import 'controllers/lyric_scroll_controller.dart';
 import 'animation/spring.dart';
 import 'layout/duet_layout.dart';
@@ -45,6 +47,7 @@ import 'renderers/line_renderer.dart';
 import 'renderers/word_renderer.dart';
 import 'utils/lyric_bg_bloom.dart';
 import 'utils/lyric_line_color.dart';
+import 'utils/lyric_semantics.dart';
 import 'selection/lyric_selection_state.dart';
 
 /// 行形变 scale 的可读下限，保证 `fontSize × scale` 不跌破字重对应的字号下限。
@@ -209,6 +212,62 @@ class AppleLyricsView extends StatefulWidget {
     final LyricWord lastWord = line.words.last;
     final int wordEnd = lastWord.startTime + lastWord.duration;
     return math.min(lineEnd, wordEnd);
+  }
+
+  /// 普通间隔的视觉入场提前量（ms）。
+  static const int visualEntryAdvanceMs = 600;
+  /// 重叠行的视觉入场提前量上限（ms）。
+  static const int visualEntryOverlapMaxMs = 400;
+
+  /// 是否启用 Timeline 埋点（P1-6，对应 LyricKt 的 `Trace.isEnabled()`）。
+  ///
+  /// 默认关闭：`TimelineTask.start` 即使在未录制时也有微小开销，且会污染
+  /// DevTools 时间线。需要采样时在调试构建里置 `true`。
+  ///
+  /// 埋点采用**非闭包**写法（`timelineTracing ? TimelineTask()... : null`
+  /// + 结尾 `finish()`），避免在 build / 帧热路径上分配闭包对象。
+  static bool timelineTracing = false;
+
+  /// 计算每行的视觉入场时刻（纯函数，便于单测）。
+  ///
+  /// 规则（移植自 LyricKt `advanceVisualEntries`，`LyricTimeline.kt:505-540`）：
+  /// - 首行 / 普通间隔（`startTime >= 上一行人声结束`）→ 提前 600ms
+  /// - 重叠（`startTime < 上一行人声结束`）→ 提前 `min(400, 重叠量 × 70%)`
+  /// - 结果夹在 `[上一行入场/结束边界, startTime]`，绝不晚于开唱点、绝不为负
+  ///
+  /// 与 LyricKt 的差异（有意简化）：LyricKt 先跑 `cleanUnintentionalOverlaps`
+  /// 把非故意重叠截短；本仓歌词来源（KRC / LRC）行级 duration 语义与 TTML
+  /// 不同，且 [effectiveLineEndTime] 已按逐字收窄，故直接用该值作边界。
+  @visibleForTesting
+  static List<int> computeVisualEntryTimes(List<LyricLine> lines) {
+    if (lines.isEmpty) return const <int>[];
+    final List<int> result = List<int>.filled(lines.length, 0);
+    int previousStart = 0;
+    int previousEnd = 0;
+    for (int i = 0; i < lines.length; i++) {
+      final LyricLine line = lines[i];
+      final int begin = line.startTime;
+      final int advance;
+      final int safeBoundary;
+      if (i == 0) {
+        advance = visualEntryAdvanceMs;
+        safeBoundary = 0;
+      } else if (begin >= previousEnd) {
+        advance = visualEntryAdvanceMs;
+        safeBoundary = previousEnd;
+      } else {
+        final int overlap = previousEnd - begin;
+        advance = overlap < visualEntryOverlapMaxMs
+            ? (overlap * 7) ~/ 10
+            : visualEntryOverlapMaxMs;
+        safeBoundary = previousStart;
+      }
+      result[i] =
+          math.max(safeBoundary, begin - advance).clamp(0, begin).toInt();
+      previousStart = result[i];
+      previousEnd = effectiveLineEndTime(line);
+    }
+    return result;
   }
 
   /// 视口边缘自动滚动的速度（px/事件）：手指距上下边缘越近滚得越快。
@@ -514,6 +573,23 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   /// TickerMode 关闭（歌词 tab 被切走，与 Ticker mute 同源）。
   bool _tickerModeMuted = false;
 
+  /// 系统「减弱动态效果 / 关闭动画」（P3-4）。
+  ///
+  /// 与全仓口径一致：在 [didChangeDependencies] 缓存 `MediaQuery.disableAnimationsOf`。
+  /// 为 true 时关掉**装饰性**动效（距离模糊、强调辉光、间奏点呼吸、级联错峰），
+  /// 但**保留**逐字扫光与行切换 —— 那两样是歌词可读性的核心，关掉等于破坏功能。
+  bool _reduceMotion = false;
+
+  /// 细节动效是否启用（= 未开启 reduceMotion）。
+  ///
+  /// 供模糊 / 辉光 / 间奏点呼吸 / 级联错峰等处判断；逐字扫光与行切换
+  /// **不**读本值。
+  bool get _decorativeMotionEnabled => !_reduceMotion;
+
+  /// 仅测试：当前是否处于 reduceMotion（系统关闭动画）。
+  @visibleForTesting
+  bool get reduceMotionForTest => _reduceMotion;
+
   /// 从挂起恢复后的首个 _onTick 按"gap 恢复"处理（Timer 路径 dt 恒 16ms，
   /// 自身检测不到挂起时长缺口，需此标记对齐间奏点等帧时钟动画）。
   bool _resumeGapPending = false;
@@ -760,6 +836,14 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   /// 头部槽位激活前后 `_currentLineIndex` 不变（都是首行），但首行会从"当前行
   /// 豁免模糊"变成"距离 1 的模糊行"，必须单独作为缓存失效条件。
   bool _cachedBlurHeadSlot = false;
+
+  /// 模糊级别缓存键：上次重算时的焦点行（[_focusLineIndex]）。
+  ///
+  /// P1-3 视觉入场提前后，焦点可比 `_currentLineIndex` 提前 600ms 前进——
+  /// 刚唱完的行会立即从"当前行"变成"距离 1 的模糊行"，若只以
+  /// `_currentLineIndex` 作失效条件，该行会停留在"无模糊等级"的旧缓存里：
+  /// 清晰文字已隐藏、模糊图又从未烘焙 → 整行直接消失（真机实测）。
+  int _cachedBlurFocusIndex = -1;
   Map<int, int> _cachedBlurLevels = const {};
 
   /// Per-Line 模糊缓存：行索引 → (模糊图, 渲染输入签名)。
@@ -882,6 +966,16 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   bool get hasFadingBlurForTest =>
       _lineBlurFading.isNotEmpty || _auxBlurFading.isNotEmpty;
 
+  /// 仅测试：当前暂存中的交叉淡化层数量（主行 + 副行）。
+  @visibleForTesting
+  int get lineBlurFadingCountForTest =>
+      _lineBlurFading.length + _auxBlurFading.length;
+
+  /// 仅测试：第 [index] 行的清晰层是否正处于退场淡出（P1-3 焦点交接）。
+  @visibleForTesting
+  bool lineExitFadingForTest(int index) =>
+      _lineRenderers[index]?.isExitFading ?? false;
+
   @visibleForTesting
   Future<ui.Image?> Function(int, int, DuetAlignment)? lineBlurRendererForTest;
 
@@ -905,6 +999,34 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   /// 手动触发副行清晰图预热（仅测试用）。
   @visibleForTesting
   void syncAuxTextImagesForTest(int focus) => _syncAuxTextImages(focus);
+
+  /// 帧工作量计数器（P1-6）。生产默认 `null` → 所有埋点对 null 早退，零开销。
+  ///
+  /// 测试开一个实例即可断言「静止帧零工作」这类性能契约。
+  @visibleForTesting
+  LyricFrameWorkCounters? frameWorkCounters;
+
+  /// 当前计数快照（未开启计数时返回全零快照）。
+  @visibleForTesting
+  LyricFrameWorkSnapshot frameWorkSnapshotForTest() =>
+      frameWorkCounters?.snapshot() ?? const LyricFrameWorkSnapshot(
+        frames: 0,
+        geometryRecomputes: 0,
+        geometryCacheHits: 0,
+        wrapPlanCacheHits: 0,
+        wrapPlanCacheMisses: 0,
+        blurBakes: 0,
+        blurBakeQueuePumps: 0,
+        blurBakeSkippedByBudget: 0,
+        fadeLayers: 0,
+        rendererPrunes: 0,
+        hitTestScans: 0,
+        cascadeRounds: 0,
+        cascadeReleases: 0,
+        springTicks: 0,
+        saveLayers: 0,
+        maxExtraLayoutPixels: 0,
+      );
 
   /// 仅测试：最近一次模糊层合成中每张图的 (tint, opacity)。
   ///
@@ -1010,6 +1132,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   /// 短时长：那两者都会让模糊在字亮起前撤完或压在已亮的字上。
   void _onEarlySwitchActivated() {
     if (LyricPreferences.instance.useGaussianBlur &&
+            _decorativeMotionEnabled &&
             _currentLineIndex >= 0 &&
             _currentLineIndex < _cleanedLines.length) {
       _entryFadeDurationMs = LyricPreferences.instance.entryBlurFadeMs;
@@ -1069,6 +1192,29 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   List<LyricLine> _cleanedLines = const <LyricLine>[];
   List<DuetAlignment> _duetAlignments = const <DuetAlignment>[];
 
+  /// 每行的**视觉入场时刻**（ms，P1-3）。
+  ///
+  /// 比 [LyricLine.startTime] 提前最多 [AppleLyricsView.visualEntryAdvanceMs]：
+  /// 让下一行在开唱前就开始放大 / 变清晰 / 展开副行，开唱时已到位
+  /// （观感更"有预备"）。只在视觉激活判定里替换 startTime；**滚动 / 级联错峰 /
+  /// 间奏检测仍用 startTime**，避免与已有的预启动窗口重复补偿、互相打架。
+  List<int> _visualEntryTimes = const <int>[];
+  ///
+  /// 与 [findCurrentLineIndex] 同构，只是比较字段换成视觉入场时刻。
+  int _findVisualEntryLineIndex(int currentTimeMs) {
+    if (_visualEntryTimes.isEmpty) return -1;
+    int lo = 0, hi = _visualEntryTimes.length;
+    while (lo < hi) {
+      final int mid = (lo + hi) ~/ 2;
+      if (_visualEntryTimes[mid] <= currentTimeMs) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo > 0 ? lo - 1 : -1;
+  }
+
   /// 上次处理对唱时所基于的 lines 引用（用于缓存命中判断）。
   Object? _cachedDuetLinesRef;
 
@@ -1117,6 +1263,8 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     // 与辉光阈值统计。
     _cachedHasTimestamps = _cleanedLines.any((l) => l.startTime > 0);
     _cachedHasAnyWordTiming = _cleanedLines.any((l) => l.words.isNotEmpty);
+    // P1-3：视觉入场时刻随可见行一起重建（行内容/顺序变化即失效）
+    _visualEntryTimes = AppleLyricsView.computeVisualEntryTimes(_cleanedLines);
 
     // 失效行高缓存，让 _recomputeLineHeightsIfNeeded 用新的 _cleanedLines 重算
     _cachedLinesRef = null;
@@ -1161,6 +1309,13 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
 
   /// 上一帧的当前行索引，用于检测行切换。
   int _previousLineIndex = -1;
+
+  /// 上一帧的**可见焦点行**索引（P1-3 视觉入场用）。
+  ///
+  /// 焦点可比 `_currentLineIndex` 提前 600ms 前进；每次焦点变化都要走一次
+  /// 清晰层退场交接，否则旧焦点行会从 WordRenderer 硬切到 LineRenderer
+  /// （真机「闪一下、闪的是非模糊层」）。
+  int _previousFocusLineIndex = -1;
 
   /// 级联牵引起点（限幅后的视口顶部可见行）。行切换时计算一次并缓存。
   int _cascadeTopLine = 0;
@@ -1522,13 +1677,98 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   bool get _headSlotOwnsFocus =>
       _introInterludeOwnsSlot || _preFirstLineOwnsSlot;
 
+  /// 整首歌的最后一声音符结束时刻（ms，P2-4）。
+  ///
+  /// 用 [effectiveLineEndTime] 而不是 `endTime`：KRC 行级 duration 常覆盖尾音，
+  /// 甚至延伸到下一行，直接取 `startTime + duration` 会把曲终判定推迟，
+  /// 与间奏 gap 判定同口径才能保证「曲终」与「最后一个间奏」不重叠。
+  int get _songEndMs {
+    if (_cleanedLines.isEmpty) return 0;
+    int end = 0;
+    for (final LyricLine line in _cleanedLines) {
+      final int lineEnd = AppleLyricsView.effectiveLineEndTime(line);
+      if (lineEnd > end) end = lineEnd;
+    }
+    return end;
+  }
+
+  /// 是否已进入「曲终态」（P2-4）：权威时间越过整首歌最后一个字。
+  ///
+  /// 曲终后焦点固定在末行、弹簧切更稳的 `medium` 参数并允许停帧，
+  /// 避免末行在收尾处来回微动或停在半路。
+  bool get _isEndOfSong {
+    if (_cleanedLines.isEmpty || !_cachedHasTimestamps) return false;
+    final int end = _songEndMs;
+    return end > 0 && _authorityTimeMs >= end;
+  }
+
   /// 渲染口径的焦点行索引：-1 = 焦点由头部占位占据（没有行激活）。
   ///
   /// 只在「谁是当前行」的渲染判定（激活态 / 缩放 / 模糊等级 / 副行目标）里替换
   /// `_currentLineIndex`；滚动目标仍用 `_currentLineIndex`（首行居中、圆点在上方），
   /// 避免引入"无当前行"导致滚动停摆。
-  int get _focusLineIndex =>
-      _headSlotOwnsFocus ? _interludeIntroIndex : _currentLineIndex;
+  ///
+  /// P1-3：视觉激活按 [_visualEntryTimes]（提前 600ms）判定，比
+  /// `_currentLineIndex`（按 startTime）更早进入激活态——下一行在开唱前就开始
+  /// 放大/变清晰/展开副行。滚动与级联仍走 `_currentLineIndex`。
+  int get _focusLineIndex {
+    if (_headSlotOwnsFocus) return _interludeIntroIndex;
+    // P2-4 曲终态：越过最后一个字的结束时刻后，焦点**固定**在末行，
+    // 不再参与视觉入场提前。否则某些歌词的下一行入场时刻刚好落在曲终之后，
+    // 会让焦点在末行与"下一行"之间来回、末行收尾时闪断。
+    if (_isEndOfSong) return _cleanedLines.length - 1;
+    final int visual = _findVisualEntryLineIndex(_authorityTimeMs);
+    // 视觉入场只在「确实有下一行已进入入场窗口」时生效；早于首行入场、
+    // 或无时间轴（纯文本）时保持原口径。
+    if (visual < 0 || !_cachedHasTimestamps) return _currentLineIndex;
+    if (visual <= _currentLineIndex) return _currentLineIndex;
+    // 关键约束：只有当前行**人声已唱完**才允许把焦点让给下一行。
+    // 否则重叠/长尾行会在自己还在唱时提前变暗（那是 P1-2 多行高亮要解决的
+    // 问题，单做 P1-3 不能顺手破坏它）。
+    final int current = _currentLineIndex;
+    if (current < 0 || current >= _cleanedLines.length) return visual;
+    if (_authorityTimeMs < AppleLyricsView.effectiveLineEndTime(_cleanedLines[current])) {
+      return current;
+    }
+    // 关键约束 2：**开启高斯模糊时**，当前行的模糊图必须已就绪才允许让出焦点。
+    // 否则清晰层会立刻按「上方行样式」重绘（已播色 + 抬高 alpha），而模糊图
+    // 还在异步烘焙 —— 真机表现为「闪一下发白的清晰歌词」（用户报告的正是
+    // 「闪的是非模糊层」）。就绪后清晰层由 painter 的跳过条件接管，切换无突变。
+    // 预热由 [_prewarmRetiringLineBlur] 在帧内负责，getter 保持无副作用。
+    // 未开模糊时没有"模糊图接管"这一环，交接由清晰层退场淡出完成，
+    // 不加此门槛（否则永远不会让出焦点）。
+    if (LyricPreferences.instance.useGaussianBlur &&
+        _decorativeMotionEnabled &&
+        !_lineBlurImages.containsKey(current)) {
+      return current;
+    }
+    return visual;
+  }
+
+  /// 预热「即将让出焦点」的当前行模糊图。
+  ///
+  /// 焦点让出前必须先有模糊图，否则清晰层会先按上方行样式闪一下（见
+  /// [_focusLineIndex] 的关键约束 2）。这里在帧内主动触发一次烘焙，
+  /// 让约束尽快满足；已就绪 / 已在烘焙中 / 视口未就绪时无操作。
+  void _prewarmRetiringLineBlur() {
+    final int current = _currentLineIndex;
+    if (current < 0 || current >= _cleanedLines.length) return;
+    if (_viewportWidth <= 0 || !_cachedHasTimestamps) return;
+    if (!LyricPreferences.instance.useGaussianBlur) return;
+    if (_lineBlurImages.containsKey(current)) return;
+    if (_lineBlurPending.containsKey(current)) return;
+    // 前提：当前行人声已唱完且确实存在下一行入场窗口（否则不会让出焦点）
+    if (_authorityTimeMs <
+        AppleLyricsView.effectiveLineEndTime(_cleanedLines[current])) {
+      return;
+    }
+    final int visual = _findVisualEntryLineIndex(_authorityTimeMs);
+    if (visual <= current) return;
+    // 预热必须用「让出后」的真实等级（距离 1 → level 2），否则图就绪后
+    // 仍会因等级不符再烘一次，等于白预热。
+    final int retiringLevel = (1 + (current - visual).abs()).clamp(1, 5);
+    _requestLineBlur(current, retiringLevel);
+  }
 
   /// 间奏占位行是否仍在屏幕上（展开中 / 完全展开 / 收缩中）。
   ///
@@ -1866,8 +2106,16 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
         currentFontWeight == _cachedFontWeight &&
         currentDisplayMode == _cachedDisplayMode &&
         currentLineBalance == _cachedLineBalance) {
+      frameWorkCounters?.countGeometryCacheHit();
       return; // 缓存命中
     }
+    frameWorkCounters?.countGeometryRecompute();
+    // P1-6：几何重算是低频操作（只在字号/视口/歌词变化时发生），
+    // 这里用非闭包方式起止 Trace，避免在热路径分配闭包对象。
+    final developer.TimelineTask? layoutTrace =
+        AppleLyricsView.timelineTracing
+            ? (developer.TimelineTask()..start('LyricKt.layout'))
+            : null;
     _cachedFontSize = fontSize;
     _cachedViewportWidth = viewportWidth;
     _cachedLineHeight = currentLineHeight;
@@ -1929,6 +2177,8 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
         mainStyle,
         maxLineWidth,
         balanced: currentLineBalance,
+        // P2-3：主行（整行文本）启用自动间距；逐字行在 forLine 内部自动跳过
+        autoSpace: LyricPreferences.instance.autoSpace,
       );
       plans.add(plan);
       // 【根治首行压住】行高取 max(系数估算, 实测)——真机字体下 WordRenderer 的
@@ -1989,6 +2239,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
         auxStyle,
         maxLineWidth,
         balanced: currentLineBalance,
+        autoSpace: LyricPreferences.instance.autoSpace,
       );
       auxPlans[i] = auxPlan;
       // 【折行副行实测兜底】与主行同款思路：真机字体的自然行距不吃换行
@@ -2034,6 +2285,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     _activeInterludeIdx = -1;
     _lastActiveAnchorIdx = _noInterludeAnchor;
     _interludeExpandProgress = 0;
+    layoutTrace?.finish();
   }
 
   @override
@@ -2109,6 +2361,20 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     if (muted != _tickerModeMuted) {
       _tickerModeMuted = muted;
       _syncEcoDriver();
+    }
+    // P3-4：系统「减弱动态效果 / 关闭动画」。
+    // 与全仓口径一致（`MediaQuery.disableAnimationsOf`），此处缓存以避免
+    // 每帧 build 都注册依赖。
+    final bool reduceMotion = MediaQuery.disableAnimationsOf(context);
+    if (reduceMotion != _reduceMotion) {
+      _reduceMotion = reduceMotion;
+      // 关掉动效后模糊图 / 辉光精灵不再需要，清缓存避免继续占用显存。
+      if (_reduceMotion) {
+        _clearLineBlurCache();
+        _cachedBlurLineIndex = -1;
+        _cachedBlurLevels = const <int, int>{};
+      }
+      if (mounted) setState(() {});
     }
   }
 
@@ -2341,6 +2607,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
         }
         if (!spring.isSettled) {
           spring.tick(dt);
+          frameWorkCounters?.countSpringTick();
           anyChanged = true;
         }
       }
@@ -2629,6 +2896,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
         _lineRenderers.length <= maxEntries) {
       return;
     }
+    frameWorkCounters?.countRendererPrune();
     final center = _currentLineIndex < 0 ? 0 : _currentLineIndex;
     final minIdx = center - radius;
     final maxIdx = center + radius;
@@ -2688,6 +2956,10 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     required bool preStarted,
     double leadMs = 0,
   }) {
+    // P3-4：reduceMotion 下不做级联错峰（装饰性动效）——直接不登记轮次，
+    // 所有行随全局滚动同步移动。保留行切换本身。
+    if (_reduceMotion) return;
+    frameWorkCounters?.countCascadeRound();
     final double step = LyricPreferences.instance.cascadeBaseStepMs;
     final int start = _cascadeStartLineFor(anchorLine);
     final double rawNeed = math.max(0, anchorLine - start) * step;
@@ -2740,6 +3012,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   /// 必须显式释放，避免「永不释放」的残留。
   void _endCascadeRound({required bool releaseHeld}) {
     if (_cascadeRound == null && _delayStartTimes.isEmpty) return;
+    frameWorkCounters?.countCascadeRelease();
     if (releaseHeld) {
       final double holdOffset = _cascadePosY - _scrollController.posY;
       for (final k in _delayStartTimes.keys) {
@@ -2877,6 +3150,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   // ============== 动画推进 ==============
 
   void _onTick(Duration elapsed) {
+    frameWorkCounters?.countFrame();
     // 使用 Ticker 的调度器时钟（测试中为模拟时间）计算 dt，
     // 避免 DateTime.now() 在测试中返回真实墙钟时间导致弹簧不推进。
     double dt = (elapsed - _lastElapsed).inMicroseconds / 1000000.0;
@@ -2986,12 +3260,19 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     // 副行清晰图预热：只在当前行变化时做（内部守卫），让「旧行退场翻转 /
     // 新行入场翻转」开始时图已就绪，避免翻转帧回退到文字透视路径。
     _syncAuxTextImages(_currentLineIndex);
+    // P1-3：焦点让出前先预热当前行的模糊图，否则清晰层会按上方行样式
+    // 闪一下发白的歌词（真机「闪的是非模糊层」）。
+    _prewarmRetiringLineBlur();
     // 模糊等级 / 烘焙不依赖 widget 重建：当前行或激活态变化时在这里同步一次
     //（滚动中由 _syncBlurLevels 内部延后，与旧行为一致）。
+    // P1-3：焦点可比当前行提前 600ms 前进，必须把它也作为触发条件，否则
+    // 刚让出的行不会重算等级、永远拿不到模糊图（真机「整行消失」）。
     if (_cachedFontSize > 0 &&
         _viewportWidth > 0 &&
         LyricPreferences.instance.useGaussianBlur &&
+        _decorativeMotionEnabled &&
         (_currentLineIndex != _cachedBlurLineIndex ||
+            _focusLineIndex != _cachedBlurFocusIndex ||
             _visualHold != _lastBlurVisualHold ||
             _headSlotOwnsFocus != _cachedBlurHeadSlot)) {
       _syncBlurLevels(
@@ -3103,6 +3384,8 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
           // 间奏激活或占位还在收起时都用柔和 spring（stiffness=40, damping=10），
           // 让歌词跟随占位收起时有阻尼感而非瞬移
           isInterludeActive: _interludeExpandProgress > 0.01,
+          // P2-4：曲终后切更稳的弹簧参数，让末行一次性收敛停住
+          isEndOfSong: _isEndOfSong,
           // 快速连切兜底：直接切到新行位置，不做弹簧过渡
           snap: fastLineSwitch,
         );
@@ -3249,11 +3532,14 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       // 行级文字颜色覆盖：当前行用高亮色；上方已播行由独立开关决定
       // （开关关闭时 [_aboveLineColorValue] 为 null，不覆盖）。两个渲染器
       // 都只在需要覆盖时才拿到非 null 值（LineRenderer 不再自行按 isActive 门控）。
+      // P1-3：上方行判定统一用**焦点行**（与 painter 侧 `focusLineIndex` 同口径）。
+      // 用 `_currentLineIndex` 会让焦点已提前让出的行在过渡窗口里被判成非上方行，
+      // 出现「未染色模糊图 → 闪一下未染色字 → 才变已播色」的三段跳。
       final int? lineColorValue = lineColorOverrideValue(
         activeLineColorValue: _activeLineColorValue,
         aboveLineColorValue: _aboveLineColorValue,
         isActive: isActive,
-        isAboveCurrent: i < _currentLineIndex,
+        isAboveCurrent: i < _focusLineIndex,
       );
       // 纯文本歌词无时间轴时强制关闭高斯模糊
       final bool blurActive =
@@ -3261,6 +3547,8 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       if (useWordRenderer) {
         final renderer = _wordRendererFor(i);
         renderer.emphasizeEffect = _emphasizeEffect;
+        // P3-4：下发 reduceMotion（关闭强调辉光，保留扫光与行切换）
+        renderer.reduceMotion = _reduceMotion;
         // 快慢歌辉光阈值（切歌时重算），行绑定时据此判定强调字
         renderer.thresholdMs = _glowThresholdMs;
         // 翻译副行浮出/渐显进度（逐行进度数组，当前行在本行窗口内取自身值）。
@@ -3288,7 +3576,11 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
         renderer.currentLineAnchorY = _currentLineTopForInline +
             _scrollController.posY +
             _currentLineHeightForInline / 2;
-        renderer.inlineScrollFrozen = _scrollController.isUserScrolling;
+        // 冻结窗口 = 手动滚动期间 + 松手后的自动回弹倒计时窗口（含鼠标滚轮：
+        // 滚轮不置 isUserScrolling，但同样置 5s 倒计时）。浏览歌词时行内滚动
+        // 不得插手动位移抢画面；回弹到当前行并收敛后才恢复。
+        renderer.inlineScrollFrozen = _scrollController.isUserScrolling ||
+            _scrollController.isWaitingForAutoReturn;
         // 用平滑时间驱动逐字动画（上浮/字内渐变），避免 positionStream 5fps 卡顿
         // isPlaying 用于冻结自驱动波浪：暂停/未就绪时波浪不推进，防止辉光持续
         // 闪烁；未就绪时 smoothPos 也冻结，重锚检测两侧输入静止，波浪不会反复重锚
@@ -3325,7 +3617,8 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
           activeColorValue: lineColorValue,
           // 仅当上方行确实拿到已播色时才提高清晰层 alpha：无覆盖色时保持
           // 原暗态层次，避免开关打开但没有可用颜色时整屏变亮。
-          isAboveCurrent: _aboveLineColorValue != null && i < _currentLineIndex,
+          // P1-3：与 painter 侧同口径，用焦点行判定上方行。
+          isAboveCurrent: _aboveLineColorValue != null && i < _focusLineIndex,
         );
         renderer.tick(dt);
         if (!renderer.isConverged) {
@@ -3429,6 +3722,30 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     _advanceAuxProgress(dt, fastLineSwitch: fastLineSwitch);
 
     // 8. 级联弹簧延迟：检测当前行切换，从限幅后的视口顶部行自上而下错峰牵引
+    //
+    // P1-3：焦点可比 `_currentLineIndex` 提前 600ms 前进（视觉入场）。焦点变化
+    // 同样是一次"行离场"，必须走**同一套清晰层退场交接**——否则旧焦点行会从
+    // WordRenderer（明亮当前行）硬切到 LineRenderer（暗色/已播色），表现为
+    // 用户报告的「闪一下、闪的是非模糊层」。
+    // 注意：只复用"退场淡出"这一件事；副行目标 / 级联 / 入场模糊等仍严格
+    // 绑定 `_currentLineIndex` 变化，避免焦点提前改写音频边界的布局语义。
+    final int visualFocusNow = _focusLineIndex;
+    if (visualFocusNow != _previousFocusLineIndex) {
+      final int outgoing = _previousFocusLineIndex;
+      _previousFocusLineIndex = visualFocusNow;
+      if (outgoing >= 0 && outgoing < _cleanedLines.length) {
+        final WordRenderer? outgoingWord = _wordRenderers[outgoing];
+        final LineRenderer outgoingLine = _lineRendererFor(outgoing);
+        final bool outgoingWasWordMode =
+            outgoingWord != null && _cleanedLines[outgoing].hasWordTiming;
+        outgoingLine.beginExitFadeFrom(
+          outgoingWasWordMode
+              ? outgoingWord.averageWordAlpha
+              : outgoingLine.currentAlpha,
+          rate: _fadeRateForMs(_cleanedLines[outgoing].duration),
+        );
+      }
+    }
     if (_currentLineIndex >= 0 && _currentLineIndex != _previousLineIndex) {
       // 副行目标依赖当前行索引：**任何**行切换（含 seek / 快连切 / 头部间奏
       // 结束后的焦点接管）都必须作废并重算，不完全依赖逐帧签名比对——
@@ -3439,27 +3756,8 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       // inactiveScale，_tickPerLineScales 下一帧检测到 target 变 activeScale，
       // 会自然从 0.850 弹到 1.0；离场行 target 变 inactiveScale，从 1.0 平滑缩回。
       // 两侧的缩放都是每行独立弹簧的连贯过渡，无需在此瞬间赋值。
-      // 上一当前行退场交接：启动清晰层淡出，与模糊图接管重叠，消除硬切。
-      // KRC 行退场前由 WordRenderer 绘制，其 LineRenderer 实例那一帧根本没被
-      // 调用过（alpha 停在 0、setLineState 输入缓存判定"未变"而早退），
-      // 必须把逐字 alpha 均值交接过去才有可淡出的量；
-      // LRC/纯文本行退场前本就是该实例绘制，沿用当前值、只换成快速退场速度。
-      final int outgoing = _previousLineIndex;
-      if (outgoing >= 0 && outgoing < _cleanedLines.length) {
-        final WordRenderer? outgoingWord = _wordRenderers[outgoing];
-        final LineRenderer outgoingLine = _lineRendererFor(outgoing);
-        final bool outgoingWasWordMode =
-            outgoingWord != null && _cleanedLines[outgoing].hasWordTiming;
-        // 退场淡出时长随该行歌词时长动态：快歌更快、慢歌最多 1s
-        final double exitRate =
-            _fadeRateForMs(_cleanedLines[outgoing].duration);
-        outgoingLine.beginExitFadeFrom(
-          outgoingWasWordMode
-              ? outgoingWord.averageWordAlpha
-              : outgoingLine.currentAlpha,
-          rate: exitRate,
-        );
-      }
+      // （退场交接已在上方「焦点变化」处统一处理，那里同时覆盖焦点先行与
+      //  真实切行两种时机，此处不再重复。）
       // 新当前行入场模糊层：默认关闭（置 1.0 = 不显示，清晰层逐字入场）。
       //
       // 旧实现重置为 0 后让旧模糊图以 opacity=1 整块覆盖再指数淡出，
@@ -3486,7 +3784,8 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
         _cascadePosY = _scrollController.posY;
         // 轮次一并作废（快连切路径不消费时间线）。
         _cascadeRound = null;
-      } else if (LyricPreferences.instance.staggerFromCurrentLine) {
+      } else if (LyricPreferences.instance.staggerFromCurrentLine &&
+          !_reduceMotion) {
         // 「错峰从当前行上方开始」开启：旧轮次口径不适用，先结算释放，
         // 再沿用历史登记（起点 = 当前行上一行领头）。
         _endCascadeRound(releaseHeld: true);
@@ -3719,7 +4018,9 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     // 每 600ms 窗口采样 + 副行动画/间奏窗口内逐帧。核心未知量：
     // DM 行：主/副行「实测排版盒」vs「模型估算」差（dm/da）——
     //        da>0 即实测副盒高于模型预留，是残留压住的直接嫌疑。
-    {
+    // release/profile 下整块跳过：副行动画期间每帧 6 个 TextPainter + 7 行 print
+    // 是调试专属开销（同 lyric_flight_batcher.dart 的 kDebugMode 门控口径）。
+    if (kDebugMode) {
       final double fs =
           _cachedFontSize > 0 ? _cachedFontSize : LyricLayout.fontSize(context);
       final double transFs = LyricLayout.translationFontSize(fs);
@@ -4120,6 +4421,8 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     _activeInterludeIdx = foundIdx;
 
     if (foundIdx >= 0 && gapStart != null && gapEnd != null) {
+      // P3-4：reduceMotion 下间奏点走满亮满尺寸快捷路径（不呼吸、不逐个亮起）
+      _interludeDots.reduceMotion = _reduceMotion;
       // 先确保间奏状态正确（新间奏会重置时钟，幂等命中的相同间奏保留），
       // 再按需校正动画时钟。
       _interludeDots.setInterlude(gapStart, gapEnd, forceReset: forceDotsReset);
@@ -4190,6 +4493,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   /// 行区间口径与绘制一致：`lineTops[i] + 间奏占位偏移 + 副行展开偏移`
   /// 到 `+ 行高 + 副行展开额外高度`。点击跳转、双击跳转与选择模式共用。
   int _hitTestLineAt(double localDy) {
+    frameWorkCounters?.countHitTestScan();
     if (_lineTops.isEmpty) return -1;
     final double posY = _scrollController.posY;
     final double relativeY = localDy - posY;
@@ -4660,7 +4964,18 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
             ? 0xFFFFFFFF
             : 0xFF000000);
 
-    return LayoutBuilder(
+    // 拦截系统返回手势：选择（复制）模式激活时，返回先退出选择模式回到
+    // 卡拉OK歌词，而不是直接退出宿主播放页（真机反馈：手势返回直接退出
+    // FullPlayer，缺少拦截）。嵌套 PopScope 就近生效——选择激活时本次返回
+    // 被本层吞掉，宿主播放页的 PopScope 不会触发；选择退出后 canPop 翻转
+    // 为 true，下一次返回才由宿主收起播放页。TV 无选择模式入口，等价空操作。
+    return PopScope(
+      canPop: !_selection.isActive,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop || !_selection.isActive) return;
+        _exitLyricSelection();
+      },
+      child: LayoutBuilder(
       builder: (context, constraints) {
         // 设置视口大小，供 scrollController 计算 targetY
         _scrollController.setViewportSize(
@@ -4681,10 +4996,14 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
         _recomputeDuetIfNeeded();
         // 性能优化：缓存命中检查，只在数据/字号/视口变化时重算 lineHeights/lineTops
         // 之前每帧都跑 N 次 TextPainter.layout 是 CPU 瓶颈（UI 线程 70%+）
+        // 注意：这里**不要**用 trace() 包成闭包——它在 build 路径每帧执行，
+        // 即使埋点关闭也会分配一次闭包对象。Trace 已下沉到方法内部。
         _recomputeLineHeightsIfNeeded(fontSize, constraints.maxWidth);
 
         // 根据偏好选择高斯模糊或 alpha 渐变淡出
-        final useGaussian = LyricPreferences.instance.useGaussianBlur;
+        // P3-4：reduceMotion 下关闭距离模糊（装饰性动效），保留逐字扫光。
+        final useGaussian =
+            LyricPreferences.instance.useGaussianBlur && _decorativeMotionEnabled;
         // 视口宽先于分支赋值：副行清晰图（翻转期绘制）的排版宽度也依赖它，
         // 关闭高斯模糊时也要有值（此前只在模糊层 Builder 内赋值）。
         _viewportWidth = constraints.maxWidth;
@@ -4795,8 +5114,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
                   ],
                 ),
               );
-        final Widget lyricsContent = selectionMode
-            // 进入选择模式的双层交叉：卡拉OK层（含模糊层）淡出 + 行块层淡入，
+        final Widget lyricsContent = selectionMode            // 进入选择模式的双层交叉：卡拉OK层（含模糊层）淡出 + 行块层淡入，
             // 各 220ms——模糊背景不再瞬间消失（真机验收反馈）；淡出结束
             // （onEnd）移除底层，停止模糊烘焙与绘制开销。
             ? Stack(
@@ -4837,14 +5155,27 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
               )
             : karaokeLayer;
 
-        // 鼠标滚轮（桌面端）：包一层 Listener 接收 PointerSignalEvent，
-        // 触屏拖拽/点击路径不受影响（见 _onPointerSignal）。
-        // behavior: opaque——Listener 默认 deferToChild 在 CustomPaint
-        // 等不参与命中的子级上会漏掉滚轮信号。
-        return Listener(
-          behavior: HitTestBehavior.opaque,
-          onPointerSignal: _onPointerSignal,
-          child: Stack(
+        // P3-3：歌词是纯 CustomPaint，读屏软件读不到内容。
+        // 语义层必须包在 Listener / GestureDetector **之外**：那两者会合并子节点
+        // 语义，包在内层会被吞掉（实测语义树只剩一个空节点）。
+        //
+        // 为什么不逐行建 Semantics 节点：一屏可有 10+ 行，逐行节点会让读屏在
+        // 多行歌词里迷失；用户真正关心的是"现在唱到哪句"。
+        // 与 LyricKt `updateContentDescription` 同思路，但更省。
+        return Semantics(
+          container: true,
+          label: buildLyricSemanticsLabel(
+            lines: _cleanedLines,
+            // 用**焦点行**而非 `_currentLineIndex`：后者只在 _onTick 里更新，
+            // build 阶段可能还是上一帧（首帧为 -1），会让读屏一直念"即将开始"。
+            currentIndex: _focusLineIndex,
+            showAux: LyricPreferences.instance.showTranslation,
+            displayMode: LyricPreferences.instance.displayMode,
+          ),
+          child: Listener(
+            behavior: HitTestBehavior.opaque,
+            onPointerSignal: _onPointerSignal,
+            child: Stack(
             fit: StackFit.expand,
             children: [
               GestureDetector(
@@ -4877,6 +5208,8 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
                 // 上下 24px 渐隐改为绘制期按行做离屏遮罩（见 _LyricsPainter 与
                 // _paintBlurLayers）：只对落在边界带里的 1~2 行做 dstIn，
                 // 不再让 ShaderMask 每帧对整屏做一次离屏合成。
+                // P3-3：歌词是纯 CustomPaint，读屏软件读不到内容。
+                // 语义层包在 Listener 外（见下方 return），这里只留原内容。
                 child: lyricsContent,
               ),
               if (selectionMode) ...[
@@ -4889,8 +5222,10 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
               ],
             ],
           ),
+          ),
         );
       },
+      ),
     );
   }
 
@@ -5048,8 +5383,19 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     final int focus = _focusLineIndex;
     // 等待期不豁免「布局当前行」：下一行到位但仍要画模糊图。
     if (!_visualHold && lineIndex == focus) return 0;
-    // 上下对称：相同距离的行使用相同模糊度，便于缓存复用
-    final int distance = (lineIndex - focus).abs();
+    // 上下对称：相同距离的行使用相同模糊度，便于缓存复用。
+    //
+    // P1-3：距离基准默认用 `_currentLineIndex`，保证全屏等级稳定（焦点提前
+    // 600ms 前进时若让所有行跟着重排，开启「模糊等级渐变切换」会整屏闪一次）。
+    // 唯一例外是**刚被让出的那一行**（`lineIndex == _currentLineIndex` 且焦点
+    // 已前进）：它此刻的实际身份是"焦点的上一行"，必须直接取最终等级，
+    // 否则会先按旧基准烘出 level 1、等当前行真前进后再烘 level 2，多一次
+    // 交叉淡化 —— 真机表现为该行在开唱前闪一下。
+    final int distanceBasis =
+        lineIndex == _currentLineIndex && focus > _currentLineIndex
+            ? focus
+            : _currentLineIndex;
+    final int distance = (lineIndex - distanceBasis).abs();
     return (1 + distance).clamp(0, 5);
   }
 
@@ -5073,12 +5419,17 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     final String geomSig = _blurGeometrySig();
     // 激活帧 _currentLineIndex 不变，只有 _visualHold 翻转；漏掉这个
     // 条件会让当前行继续留在 levels 里，与刚亮起的字内渐变叠成重影。
+    // 焦点行（视觉入场提前后的焦点）也必须作为失效条件，否则提前让出的
+    // 上一行会失去模糊图而整行消失。
+    final int focus = _focusLineIndex;
     if ((_currentLineIndex != _cachedBlurLineIndex ||
+            focus != _cachedBlurFocusIndex ||
             _headSlotOwnsFocus != _cachedBlurHeadSlot ||
             _visualHold != _lastBlurVisualHold ||
             geomSig != _lastBlurGeometrySig) &&
         !isScrolling) {
       _cachedBlurLineIndex = _currentLineIndex;
+      _cachedBlurFocusIndex = focus;
       _cachedBlurHeadSlot = _headSlotOwnsFocus;
       _lastBlurVisualHold = _visualHold;
       _lastBlurGeometrySig = geomSig;
@@ -5322,7 +5673,8 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       final double widgetPivotY = padding + blockHeight / 2;
       // 透明度偏好与已播着色都在合成期生效（不进烘焙签名）：拖滑块 / 切开关
       // 不触发离屏重烘焙，清晰层与模糊层的互补关系保持不变。
-      final bool isAbove = i < _currentLineIndex;
+      // P1-3：与主行模糊层同口径，上方行按焦点行判定。
+      final bool isAbove = i < _focusLineIndex;
       final double prefScale = LyricLayout.blurOpacityScaleFor(isAbove: isAbove);
       final int? tint = lineColorOverrideValue(
         activeLineColorValue: _activeLineColorValue,
@@ -5656,16 +6008,22 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     }
 
     // 清理不再需要的缓存。
-    // 例外：当前行的模糊图**保留不删**。它退回非当前行时（下一句开始）需要
+    // 例外：**焦点行**的模糊图保留不删。它退回非当前行时（下一句开始）需要
     // 立刻有图可显示，否则要等异步 toImage 完成，期间该行既无清晰文字
     // （alpha 目标为 0）也无模糊图 → 出现 1~3 帧空窗。
     // 仅当几何口径（字号/视口/缩放/字体）仍一致时才保留，否则旧图会被
     // BoxFit.fill 拉伸变形；blurLevel 不同可以保留（半径差 1px 远好于空窗，
     // 且下方队列会异步换成正确半径的图）。
+    //
+    // P1-3：保留基准必须是**焦点行**而非 `_currentLineIndex`。焦点可比当前行
+    // 提前 600ms 前进，若仍按当前行保留，刚让出的行会一直持有"当前行豁免期"
+    // 的旧图；等它的新模糊图到达时两者交叉淡化，开启「模糊等级渐变切换」后
+    // 表现为明显闪烁（真机实测）。
     final String geomSig = _blurGeometrySig();
+    final int focusForRetain = _focusLineIndex;
     final keysToRemove = _lineBlurImages.keys.where((k) {
       if (levels.containsKey(k)) return false;
-      if (k == _currentLineIndex &&
+      if (k == focusForRetain &&
           (_lineBlurImages[k]?.$2.startsWith('$geomSig|') ?? false)) {
         return false;
       }
@@ -5677,12 +6035,12 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       _lineBlurFading.remove(key)?.image.dispose();
     }
 
-    // 副行图清理：口径与主行图一致（同窗口 + 当前行保留），额外要求该行仍
+    // 副行图清理：口径与主行图一致（同窗口 + 焦点行保留），额外要求该行仍
     // 有副行预留高度——副行文本被清空（切范围到无副行的歌、切歌）时立即释放。
     _auxBlurPending.removeWhere((index, _) => !levels.containsKey(index));
     final auxKeysToRemove = _auxBlurImages.keys.where((k) {
       if (levels.containsKey(k) && _auxSubHeightOf(k) > 0) return false;
-      if (k == _currentLineIndex &&
+      if (k == focusForRetain &&
           (_auxBlurImages[k]?.$2.startsWith('$geomSig|') ?? false)) {
         return false;
       }
@@ -5712,8 +6070,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       _duetAlignmentAt(lineIndex),
     ).then((image) {
       // 只允许最新请求写回；销毁或失效后仍需释放迟到的 GPU 图片。
-      if (!mounted || _lineBlurPending[lineIndex]?.$1 != token) {
-        image?.dispose();
+      if (!mounted || _lineBlurPending[lineIndex]?.$1 != token) {        image?.dispose();
         if (kDebugMode) {
           debugPrint('[LyricRender] discard stale blur line=$lineIndex');
         }
@@ -5725,6 +6082,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
         return;
       }
       if (image != null) {
+        frameWorkCounters?.countBlurBake();
         _stashFadingBlur(
           fading: _lineBlurFading,
           lineIndex: lineIndex,
@@ -5746,10 +6104,14 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     if (_blurBakeQueue.isEmpty ||
         _lifecycleSuspended ||
         _tickerModeMuted) {
+      if (_blurBakeQueue.isNotEmpty) {
+        frameWorkCounters?.countBlurBakeSkippedByBudget();
+      }
       _blurBakeTimer?.cancel();
       _blurBakeTimer = null;
       return;
     }
+    frameWorkCounters?.countBlurBakeQueuePump();
     int budget = _blurBakeBudgetPerTick;
     while (budget > 0 && _blurBakeQueue.isNotEmpty) {
       final ({int lineIndex, int blurLevel, bool aux}) job =
@@ -6117,6 +6479,12 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     int blurLevel,
     DuetAlignment alignment,
   ) async {
+    // P1-6：对应 LyricKt 的 `blurEffectCreate` 埋点站点。默认关闭，
+    // 开启后可在 DevTools 时间线里看到每次烘焙的耗时。
+    final developer.TimelineTask? traceTask =
+        AppleLyricsView.timelineTracing
+            ? (developer.TimelineTask()..start('LyricKt.blurBake'))
+            : null;
     try {
       if (_viewportWidth <= 0) return null;
 
@@ -6235,6 +6603,8 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       return image;
     } catch (_) {
       return null;
+    } finally {
+      traceTask?.finish();
     }
   }
 
@@ -6252,6 +6622,11 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     int blurLevel,
     DuetAlignment alignment,
   ) async {
+    // P1-6：副行模糊烘焙埋点（与主行同口径，便于对比副行烘焙开销）。
+    final developer.TimelineTask? traceTask =
+        AppleLyricsView.timelineTracing
+            ? (developer.TimelineTask()..start('LyricKt.blurBakeAux'))
+            : null;
     try {
       if (_viewportWidth <= 0) return null;
       if (lineIndex < 0 || lineIndex >= _cleanedLines.length) return null;
@@ -6280,6 +6655,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
               LyricLayout.auxStyle(fontSize),
               maxTextWidth,
               balanced: LyricPreferences.instance.lineBalance,
+              autoSpace: LyricPreferences.instance.autoSpace,
             );
 
       final recorder = ui.PictureRecorder();
@@ -6354,6 +6730,8 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       return image;
     } catch (_) {
       return null;
+    } finally {
+      traceTask?.finish();
     }
   }
 
@@ -7368,6 +7746,8 @@ class _LyricsPainter extends CustomPainter {
       final double centerY = anchorBottomY + interludePlaceholderHeight / 2;
       // 点半径与间距跟随 fontSize 缩放，系数由用户在「歌词动画」页调节
       // （默认 0.18 / 0.9 = 历史写死值，AMLL 风格：直径约 8.6px @ fontSize=24）
+      // 注意：间奏点**不跟随**「整体字号偏移」（P2-8）—— 那个开关只作用于
+      // 歌词副行；间奏点是独立元素，尺寸只由字号与它自己的三个系数决定。
       final double dotRadius =
           fontSize * LyricPreferences.instance.interludeDotRadius;
       final double dotSpacing =

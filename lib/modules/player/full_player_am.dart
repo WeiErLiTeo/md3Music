@@ -1,4 +1,5 @@
 import '../../core/utils/lyric_timeline.dart';
+import '../../core/a11y/a11y_slider.dart';
 import 'dart:async';
 import 'dart:io' show Platform;
 import 'dart:math' as math;
@@ -5516,7 +5517,8 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
                                     onChangeEnd: (value) =>
                                         state.apply(playerProvider, value, persist: true),
                                   )
-                            : M3ESlider(
+                            : A11ySlider(
+                              semanticLabel: '音量',
                                 value: volume,
                                 // 不传 divisions = 无级调节（无节点）
                                 decoration: const M3ESliderDecoration(
@@ -6134,7 +6136,8 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
                             label: display.commentFontSize.toStringAsFixed(0),
                             onChanged: (v) => display.setCommentFontSize(v),
                           )
-                        : M3ESlider(
+                        : A11ySlider(
+                          semanticLabel: '评论字号',
                             value: display.commentFontSize,
                             min: 12.0,
                             max: 24.0,

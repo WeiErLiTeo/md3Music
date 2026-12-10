@@ -58,6 +58,7 @@ import 'core/utils/app_toast.dart';
 import 'core/widgets/app_background.dart';
 import 'core/widgets/desktop_input_layer.dart';
 import 'core/widgets/desktop_playback_keys.dart';
+import 'core/widgets/desktop_snack_host.dart';
 import 'core/widgets/page_reveal_backdrop.dart';
 import 'core/widgets/safe_insets_guard.dart';
 import 'core/widgets/windows_window_frame.dart';
@@ -984,11 +985,16 @@ class _AppViewState extends State<_AppView> {
                     // on a null value"（Material.of，诊断日志 2026-10-16 09:40/09:55
                     // 实证），点按被吞掉。根级挂一层 MaterialType.transparency 修复
                     // 这一类崩溃：最近匹配规则下，页面内已有的 Material 完全不受影响。
-                    const Positioned.fill(
+                    Positioned.fill(
                       child: Material(
                         type: MaterialType.transparency,
                         child: Stack(
                           children: [
+                            // Windows 端全局提示（showToast 的 SnackBar 形态）：与其它
+                            // 顶层浮层同处 App 级坐标空间（宿主内部自行下移 32dp 躲开
+                            // 标题栏），与路由无关——页面切换 / pop 后提示照常显示。
+                            // 仅 Windows 挂载，Android / TV / Web 的通知路径不经过这里。
+                            if (Platform.isWindows) const DesktopSnackHost(),
                             DlnaCastingOverlay(),
                             // 底栏形态交叉过渡浮层（一级常驻条 ↔ 二级悬浮胶囊）：挂在
                             // Navigator 之上、`PlayerDragOverlay` **之前** —— 形变层 /
@@ -3776,7 +3782,7 @@ class _MainLayoutState extends State<_MainLayout>
     );
   }
 
-  /// 显示「再按一次返回桌面」提示（系统原生 Toast，非 SnackBar/弹窗）。
+  /// 显示「再按一次返回桌面」提示（Windows 端为页面顶部 SnackBar，其余平台原生 Toast）。
   void _showDoubleBackToast() {
     showToast('再按一次返回桌面');
   }
