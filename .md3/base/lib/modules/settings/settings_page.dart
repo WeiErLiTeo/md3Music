@@ -29,6 +29,7 @@ import '../../core/layout/page_layout.dart';
 import '../../core/layout/ui_density.dart';
 import '../../core/remote/remote_slider.dart';
 import '../../core/services/app_icon_service.dart';
+import '../../core/services/artwork_quality_gate.dart';
 import '../../core/services/audio_service_io.dart';
 import '../../core/services/audio_offload_service.dart';
 import '../../core/services/volume_normalization_service.dart';
@@ -5211,6 +5212,23 @@ class _SettingsPageState extends State<SettingsPage>
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         const Gap(AppSpacing.sm),
+        // search: 降低封面画质 400 1440 高清 缩略图 省流 流量
+        ValueListenableBuilder<bool>(
+          valueListenable: artwork400OnlyEnabled,
+          builder: (context, value, _) {
+            return AppSwitchTile(
+              title: const Text('降低封面画质为400x400'),
+              subtitle: const Text('默认封面画质为1440x1440，缩略图400x400'),
+              value: value,
+              onChanged: (enabled) {
+                // ignore: discarded_futures
+                _settingsRepository.setReduceArtworkQualityTo400Enabled(
+                  enabled,
+                );
+              },
+            );
+          },
+        ),
         // 模拟预览卡已移除：封面阴影/3D 视差请用顶栏「预览真实播放页」查看。
         // search: 双击 跳转
         AppSwitchTile(

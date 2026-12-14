@@ -959,6 +959,9 @@ class MainActivity : FlutterActivity() {
                         call.argument<Boolean>(FloatingLyricService.EXTRA_LOCKED)?.let {
                             putExtra(FloatingLyricService.EXTRA_LOCKED, it)
                         }
+                        call.argument<Boolean>(FloatingLyricService.EXTRA_ALLOW_HORIZONTAL_MOVE)?.let {
+                            putExtra(FloatingLyricService.EXTRA_ALLOW_HORIZONTAL_MOVE, it)
+                        }
                         call.intArg(FloatingLyricService.EXTRA_GRADIENT_START)?.let {
                             putExtra(FloatingLyricService.EXTRA_GRADIENT_START, it)
                         }

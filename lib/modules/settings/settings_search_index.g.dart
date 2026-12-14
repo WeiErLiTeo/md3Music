@@ -61,6 +61,7 @@ const List<({String label, String category, String subpage, String aliases})>
   (label: '顶栏页签圆点', category: '播放页样式', subpage: '顶栏与横屏布局', aliases: '圆点 页签 顶栏 底部 图标 标签 tab 切换页面 播放页'),
   (label: '横屏播放页边缘渐隐', category: '播放页样式', subpage: '顶栏与横屏布局', aliases: '横屏 播放页 边缘 渐隐 遮罩 淡出 模糊 fade Apple Music AM 宽屏 右栏'),
   (label: '顶栏与横屏布局', category: '播放页样式', subpage: '顶栏与横屏布局', aliases: '顶栏 页签 圆点 胶囊 收缩 控制带 控制面板 独立页 横屏 平板 布局 分栏 边距 挖孔'),
+  (label: '降低封面画质为400x400', category: '播放页样式', subpage: '封面与动态', aliases: '降低封面画质 400 1440 高清 缩略图 省流 流量'),
   (label: '歌词双击跳转', category: '播放页样式', subpage: '封面与动态', aliases: '双击 跳转'),
   (label: '专辑动态封面', category: '播放页样式', subpage: '封面与动态', aliases: '动态封面 专辑封面 短视频 全屏播放器 封面动画'),
   (label: '移动网络下加载动态封面', category: '播放页样式', subpage: '封面与动态', aliases: '动态封面 移动网络 流量 蜂窝 wifi'),

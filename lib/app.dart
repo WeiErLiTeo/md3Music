@@ -122,6 +122,7 @@ import 'modules/audiobook/audiobook_page.dart';
 import 'modules/recognition/song_recognition_page.dart';
 import 'modules/scene/scene_page.dart';
 import 'modules/channel/channel_page.dart';
+import 'modules/channel/radio_page.dart';
 import 'modules/sheet/sheet_square_page.dart';
 import 'providers/dlna_provider.dart';
 import 'providers/favorites_provider.dart';
@@ -1455,10 +1456,15 @@ class _MainLayoutState extends State<_MainLayout>
   late final Animation<Offset> _exitOffset;
 
   /// 根据 tab id 构建对应页面 Widget。
-  Widget _buildPageForTab(String tabId) {
+  ///
+  /// [activationCount] 是壳层维护的「该 tab 被切到的次数」令牌：每次切到该
+  /// tab 递增，交给 [ContentEntrance.replayToken] —— 令牌变化时重播入场。
+  /// `IndexedStack` 保活让已访问过的 tab 不再重建，没有这个令牌，第二次
+  /// 切回就是硬切（issue #279）。
+  Widget _buildPageForTab(String tabId, int activationCount) {
     // 统一在 tab 页外层包 ContentEntrance：向上淡入滑动（400ms, easeOutCubic），
     // 与本地音乐 SongsPage 的入场动画一致。
-    // ContentEntrance 只在首次构建时播放，父组件 rebuild 不会重播。
+    // 首次构建时播放；之后靠 activationCount 令牌在每次切回时重播。
     // 与外层 AnimatedSwitcher 的左右滑动叠加，形成"内容上浮 → 页面滑入"的层次感。
     Widget page;
     switch (tabId) {
@@ -1510,6 +1516,9 @@ class _MainLayoutState extends State<_MainLayout>
       case 'channel':
         page = const ChannelPage();
         break;
+      case 'radio':
+        page = const RadioPage();
+        break;
       case 'sheet':
         page = const SheetSquarePage();
         break;
@@ -1528,7 +1537,12 @@ class _MainLayoutState extends State<_MainLayout>
       default:
         page = const SizedBox.shrink();
     }
-    return ContentEntrance(child: page);
+    return ContentEntrance(
+      // 壳层每次切到该 tab 递增 activationCount：令牌变化即重播入场
+      //（IndexedStack 保活下首次播放后不再重建，见 issue #279）。
+      replayToken: activationCount,
+      child: page,
+    );
   }
 
   /// 根据 tab id 获取对应的 NavigationDestination 图标。
@@ -1651,6 +1665,15 @@ class _MainLayoutState extends State<_MainLayout>
             selected: isSelected,
             outlinedIcon: Icons.podcasts_outlined,
             filledIcon: Icons.podcasts,
+          ),
+          label: tab.label,
+        );
+      case 'radio':
+        return NavigationDestination(
+          icon: _AnimatedTabIcon(
+            selected: isSelected,
+            outlinedIcon: Icons.cell_tower_outlined,
+            filledIcon: Icons.cell_tower,
           ),
           label: tab.label,
         );
@@ -1795,6 +1818,12 @@ class _MainLayoutState extends State<_MainLayout>
           selectedIcon: const Icon(Icons.podcasts),
           label: label,
         );
+      case 'radio':
+        return NavigationRailDestination(
+          icon: const Icon(Icons.cell_tower_outlined),
+          selectedIcon: const Icon(Icons.cell_tower),
+          label: label,
+        );
       case 'sheet':
         return NavigationRailDestination(
           icon: const Icon(Icons.queue_music_outlined),
@@ -1924,6 +1953,13 @@ class _MainLayoutState extends State<_MainLayout>
         return NavigationDrawerDestination(
           icon: const Icon(Icons.podcasts_outlined),
           selectedIcon: const Icon(Icons.podcasts),
+          // 公开版偏好：侧栏（NavigationRail）也不显示文字，仅图标
+          label: const Text(''),
+        );
+      case 'radio':
+        return NavigationDrawerDestination(
+          icon: const Icon(Icons.cell_tower_outlined),
+          selectedIcon: const Icon(Icons.cell_tower),
           // 公开版偏好：侧栏（NavigationRail）也不显示文字，仅图标
           label: const Text(''),
         );
@@ -2682,6 +2718,9 @@ class _MainLayoutState extends State<_MainLayout>
         break;
       case 'channel':
         page = const ChannelPage();
+        break;
+      case 'radio':
+        page = const RadioPage();
         break;
       case 'sheet':
         page = const SheetSquarePage();

@@ -204,6 +204,10 @@ Future<(bool, bool, bool, ThemeMode?)> runBootstrap() async {
     _restoreSongDanmakuPref(),
     // 回填「播放页封面滑动切歌」镜像：两个播放页直读镜像，同上。
     _restoreCoverSwipePref(),
+    // 恢复「播放页封面降低为 400」设置，首帧前就位以免先请求 1440。
+    SettingsRepository()
+        .getReduceArtworkQualityTo400Enabled()
+        .catchError((_) => false),
   ]);
   markStartup('local_preferences_ready');
 

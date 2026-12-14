@@ -13,6 +13,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/build_flags.dart';
+import '../core/services/artwork_quality_gate.dart';
 import '../core/services/audio_offload_service.dart';
 import '../core/services/accompany/accompany_source.dart';
 import '../core/services/accompany_mix.dart';
@@ -238,6 +239,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     required Song? song,
     String entry = 'player_provider',
   }) async {
+    // 新音源装载/缓冲期间，播放页封面只保留 400 档；ready 后再允许高清升级。
+    artworkHighResolutionAllowed.value = false;
     final timer = Stopwatch()..start();
     _logPlaybackEvent('load.begin', request: request, song: song, entry: entry);
     try {
@@ -1527,6 +1530,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _initAudioService();
     // 监听自身变化检测切歌 → 推送 Lyricon（仅 enabled 时实际推送）
     addListener(_handleLyriconSongChange);
+    // 切歌通知到达 UI 前先关闭上一首的高清封面门控，防止新封面抢跑。
+    addListener(_resetArtworkGateOnSongChange);
     // 同步「是否正在播放在线歌曲」到听歌等级服务（累计本地听歌时长用）
     addListener(_syncListeningGradeOnline);
     // CSCC 真实播放事件上报（/user/listen/report）：切歌 → 补发前一首 end + 发新 start。
@@ -1541,6 +1546,15 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     // 事件到达时可能晚于状态恢复的 notifyListeners，这里补推当前歌曲，
     // 否则词幕不会自动连接显示（PlayerProvider 自己监听自己无法感知 Lyricon 启用）。
     LyriconProviderService.instance.addListener(_handleLyriconEnabledChanged);
+  }
+
+  String? _artworkGateSongId;
+
+  void _resetArtworkGateOnSongChange() {
+    final songId = _currentSong?.id;
+    if (songId == _artworkGateSongId) return;
+    _artworkGateSongId = songId;
+    artworkHighResolutionAllowed.value = false;
   }
 
   /// 推送当前「在线歌曲播放中」状态到听歌等级服务。
@@ -2775,6 +2789,15 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
               _processingState == just_audio.ProcessingState.buffering;
           final bool notReady =
               playerState.processingState != just_audio.ProcessingState.ready;
+          if (playerState.processingState == just_audio.ProcessingState.ready) {
+            artworkHighResolutionAllowed.value = true;
+          } else if (playerState.processingState ==
+                  just_audio.ProcessingState.loading ||
+              playerState.processingState ==
+                  just_audio.ProcessingState.buffering) {
+            // 已升级的组件不会因此降回 400；新挂载/切歌组件在缓冲结束前不抢高清。
+            artworkHighResolutionAllowed.value = false;
+          }
           // 「缓冲中」提示要区分 loading/buffering 与 idle/completed（后两者也算
           // notReady）；进出装载/缓冲时必须各通知一次，否则提示会停在旧状态。
           // loading↔buffering 两者提示文案相同，不必为此再通知。

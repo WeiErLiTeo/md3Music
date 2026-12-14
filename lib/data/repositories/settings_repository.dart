@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/services/accompany/accompany_source.dart';
 import '../../core/services/app_icon_service.dart';
+import '../../core/services/artwork_quality_gate.dart';
 import '../../core/services/audio_service_io.dart';
 import '../../core/services/spectrum_service.dart';
 import '../../core/services/volume_normalization_service.dart';
@@ -83,6 +84,7 @@ class SettingsRepository {
         throw StateError('还原设置失败：$key');
       }
     }
+    artwork400OnlyEnabled.value = false;
     if (Platform.isWindows) windowsSettingsResetRevision.value++;
   }
 
@@ -1094,7 +1096,9 @@ class SettingsRepository {
 
   Future<bool> getDesktopLyricAllowHorizontalMove() async {
     final prefs = await SharedPreferences.getInstance();
-    return prefs.getBool('settings_dl_allow_horizontal_move') ?? true;
+    // 安卓歌词窗默认居中且只允许纵向拖动；Windows 保留可自由横向摆放。
+    return prefs.getBool('settings_dl_allow_horizontal_move') ??
+        defaultTargetPlatform != TargetPlatform.android;
   }
 
   Future<void> setDesktopLyricAllowHorizontalMove(bool v) async {
@@ -2153,6 +2157,24 @@ class SettingsRepository {
     coverSwipeSwitchEnabled.value = value;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_keyCoverSwipeSwitch, value);
+  }
+
+  // ===== 播放页封面画质 =====
+  static const String _keyReduceArtworkQualityTo400 =
+      'settings_reduce_artwork_quality_400';
+
+  /// 是否把播放页高清封面降为 400x400；默认关闭（ready 后使用 1440 档）。
+  Future<bool> getReduceArtworkQualityTo400Enabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    final value = prefs.getBool(_keyReduceArtworkQualityTo400) ?? false;
+    artwork400OnlyEnabled.value = value;
+    return value;
+  }
+
+  Future<void> setReduceArtworkQualityTo400Enabled(bool value) async {
+    artwork400OnlyEnabled.value = value;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyReduceArtworkQualityTo400, value);
   }
 
   // ===== MiniPlayer 滑动切歌 =====

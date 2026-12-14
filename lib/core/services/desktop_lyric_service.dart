@@ -56,6 +56,17 @@ List<LyricLine> _parseInIsolate((String, String?, String?) input) {
   );
 }
 
+/// 桌面歌词双行模式的第二行：优先当前句翻译；没有翻译时保留下一句原文。
+String desktopLyricSecondaryText({
+  required bool doubleLine,
+  required String currentTranslation,
+  required String nextLine,
+}) {
+  if (!doubleLine) return '';
+  final translation = currentTranslation.trim();
+  return translation.isNotEmpty ? translation : nextLine;
+}
+
 /// 锁屏歌词轻量进度节流：整包推送会重置基线；播放状态变化立即推送，
 /// 常规进度最多每 500ms 一次。
 class LockScreenProgressPushGate {
@@ -347,7 +358,8 @@ class DesktopLyricService {
   int _gradientEnd = 0xFFFF00FF;
   int _unplayedColor = 0xFFFFFFFF;
   bool _locked = false;
-  bool _allowHorizontalMove = true;
+  bool _allowHorizontalMove =
+      defaultTargetPlatform != TargetPlatform.android;
 
   /// 配色模式：0 = 预设配色，1 = 自调颜色。持久化，重启后保持。
   int _colorMode = kColorModePreset;
@@ -452,12 +464,22 @@ class DesktopLyricService {
     _notify();
   }
 
-  /// 设置是否同时显示下一行。
+  /// 双行模式：第二行优先当前句翻译，无翻译时显示下一句原文。
   Future<void> setDoubleLine(bool v, {bool persist = true}) async {
+    if (_doubleLine == v) return;
     _doubleLine = v;
     if (persist) await _settings.setDesktopLyricDoubleLine(v);
     await _pushConfig();
+    _repushCurrentLine();
     _notify();
+  }
+
+  /// 同一句播放中切换双行后立即重推，不必等下一句切行。
+  void _repushCurrentLine() {
+    if (!_enabled || _lines.isEmpty) return;
+    _currentLineIndex = -2;
+    _lastLineSwitchAt = null;
+    _onTick();
   }
 
   /// 设置悬浮窗黑色圆角底的不透明度（0–100）。
@@ -777,6 +799,7 @@ class DesktopLyricService {
       _fontSize = fontSize;
       await _settings.setDesktopLyricFontSize(fontSize);
     }
+    final doubleLineChanged = doubleLine != null && _doubleLine != doubleLine;
     if (doubleLine != null) {
       _doubleLine = doubleLine;
       await _settings.setDesktopLyricDoubleLine(doubleLine);
@@ -823,6 +846,8 @@ class DesktopLyricService {
       _customUnplayed = customUnplayed;
       await _settings.setDesktopLyricCustomUnplayed(customUnplayed);
     }
+    // 原生面板切换行式后，第二行也要立刻按新口径重算。
+    if (doubleLineChanged) _repushCurrentLine();
     _notify();
   }
 
@@ -1866,9 +1891,13 @@ class DesktopLyricService {
         _currentLineIndex = newIndex;
         final line = newIndex >= 0 ? _lines[newIndex] : null;
         final current = line?.text ?? '';
-        final next = (_doubleLine && newIndex + 1 < _lines.length)
-            ? _lines[newIndex + 1].text
-            : '';
+        final next = desktopLyricSecondaryText(
+          doubleLine: _doubleLine,
+          currentTranslation: line?.translation ?? '',
+          nextLine: newIndex + 1 < _lines.length
+              ? _lines[newIndex + 1].text
+              : '',
+        );
         // KRC 逐字：行切换时一次推送整行字级时间戳 + 当时的播放位置，
         // 原生按本地时钟自驱动逐字推进（每字边界一次 invalidate），
         // Dart 不再做 100ms 高频推送；LRC/纯文本行 words 为空走整行渐变色

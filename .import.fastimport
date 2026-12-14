@@ -37042,3 +37042,175 @@ apple_lyrics_view_aux_scope_test.dart 的「高斯模糊开启：为有副行的
 副行模糊图」——已在 PR 原始分支 de97ff95 上复现同样失败，与本合并无关。
 from :3368
 merge :3387
+commit refs/heads/rust-local-force
+mark :3389
+author github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1796835200 +0000
+committer github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1796835200 +0000
+data 32
+chore: update GitHub star trend
+from :3388
+commit refs/heads/rust-local-force
+mark :3390
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796890632 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796890632 +0800
+data 578
+fix(tab): 切回已保活的 tab 重播入场动画，修复 issue #279
+
+根因：壳层 IndexedStack 保活已访问过的 tab，ContentEntrance 入场动画只在首次构建时播放，第二次切回同一 tab 是硬切。修复：壳层维护各 tab 被切到的次数令牌（activationCount），经 pageBuilder 第二参传给 ContentEntrance.replayToken，令牌变化时重播入场；replayToken 默认 0 保持仅首次播放的向后兼容语义。覆盖 ResponsiveShell（手机/TV）与 DesktopShell（Windows），新增 tab_entrance_replay_test 回归测试。
+from :3389
+commit refs/heads/rust-local-force
+mark :3391
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796897493 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796897493 +0800
+data 47
+feat(radio): 支持电台分类与歌曲分页
+from :3390
+commit refs/heads/rust-local-force
+mark :3392
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796897518 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796897518 +0800
+data 50
+feat(radio): 新增独立电台页与连续播放
+from :3391
+commit refs/heads/rust-local-force
+mark :3393
+author github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1796927028 +0000
+committer github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1796927028 +0000
+data 32
+chore: update GitHub star trend
+from :3392
+commit refs/heads/rust-local-force
+mark :3394
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796949373 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796949373 +0800
+data 351
+test(tab): 既有壳层测试适配 pageBuilder 双参签名（issue #279 配套）
+
+pageBuilder 由 Widget Function(String) 改为 Widget Function(String, int) 后，既有测试的调用点需同步适配（(_) 改 (_, _)、局部签名加 activationCount）。纯签名适配，无行为断言改动；不含这些改动测试套件无法编译。
+from :3393
+commit refs/heads/rust-local-force
+mark :3395
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796978243 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796978243 +0800
+data 250
+feat(player): 播放页封面按需升级1440并支持400画质开关
+
+音频 ready 后再请求高清封面，启动与缓冲阶段保留400，持续失败时回落；新增默认关闭的400画质设置，缩略图和相邻歌曲预取保持400。
+from :3394
+commit refs/heads/rust-local-force
+mark :3396
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796981369 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796981369 +0800
+data 838
+feat(discover): 推荐区新增「卡片发现UI」开关，关闭回列表展示
+
+- 发现页管理新增「卡片发现UI」开关（默认关闭）：开启时每日推荐/新歌速递/新碟上架/刷歌推荐统一用大卡片轮播；关闭时恢复原来的竖排四行歌曲列表与小封面专辑网格
+- 新碟上架支持卡片形态：点卡片「播放」按该专辑拉取曲目并从第一首起播，收藏复用 AlbumFavoriteButton，卡片收藏段沿用同款按压样式
+- DiscoverSongCard/DiscoverSongCarousel 增加可选 favoriteActionBuilder，专辑卡无需另写一套轮播
+- 收藏自定义段收成单一语义停点（label + 动作），避免读屏在同一颗心上停两次
+- 修正新碟上架「查看全部」误写为新歌速递的 tooltip；补充开关默认值、持久化与管理面板测试
+from :3395
+commit refs/heads/rust-local-force
+mark :3397
+author github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1797018189 +0000
+committer github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1797018189 +0000
+data 32
+chore: update GitHub star trend
+from :3394
+commit refs/heads/rust-local-force
+mark :3398
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1797045216 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1797045216 +0800
+data 97
+Merge branch 'rust-local-two' of https://github.com/zzyoxml/private_md3music into rust-local-two
+from :3396
+merge :3397
+commit refs/heads/rust-local-force
+mark :3399
+author github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1797099822 +0000
+committer github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1797099822 +0000
+data 32
+chore: update GitHub star trend
+from :3398
+commit refs/heads/rust-local-force
+mark :3400
+author github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1797184423 +0000
+committer github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1797184423 +0000
+data 32
+chore: update GitHub star trend
+from :3399
+commit refs/heads/rust-local-force
+mark :3401
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1797229271 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1797229271 +0800
+data 190
+fix(windows): 修复二次唤起后窗口永久置顶
+
+在临时置顶前保存原 WS_EX_TOPMOST 状态，普通窗口前台化后恢复非置顶；原置顶窗口保持不变。
+
+Refs #286
+from :3400
+commit refs/heads/rust-local-force
+mark :3402
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1797234335 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1797234335 +0800
+data 323
+feat(lyric): 安卓歌词宽度自适应并支持横向移动开关
+
+折叠时按歌词内容测量窗口宽度，展开面板保留最大宽度；横向移动默认关闭，关闭后立即居中并清除旧 X 坐标。
+
+打通 MainActivity 与后台播放服务的配置通道，补充位置计算和面板开关测试。
+from :3401
+commit refs/heads/rust-local-force
+mark :3403
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1797234462 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1797234462 +0800
+data 231
+feat(windows): 桌面歌词按实际内容调整窗口宽度
+
+折叠时测量当前歌词与下一行文本宽度，长歌词仍受工作区上限约束；展开面板使用紧凑宽度，宽度变化时保持窗口中心稳定。
+from :3402
+commit refs/heads/rust-local-force
+mark :3404
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1797234498 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1797234498 +0800
+data 218
+fix(windows): 限制桌面歌词始终位于显示器工作区内
+
+拖动、尺寸变化和恢复持久化位置统一钳制到最近显示器工作区，旧版本遗留的越界坐标也会在启动时收回屏幕。
+from :3403
+commit refs/heads/rust-local-force
+mark :3405
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1797237645 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1797237645 +0800
+data 479
+feat(lyric): 桌面歌词双行优先显示当前句翻译
+
+双行第二行由固定「下一句」改为：当前句有翻译时显示翻译，无翻译（如纯中文歌）时回退下一句原文；单行模式与其他歌词通道不变。
+
+设置页切换行式与原生浮窗配置回传都会立即重推当前行，不必等下一句切行。
+
+新增纯函数用例，并补真实歌词解析到 updateLyric 的链路回归（有翻译/无翻译/单行三种口径）。
+from :3404
+commit refs/heads/rust-local-force
+mark :3406
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1797238290 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1797238290 +0800
+data 557
+fix(windows): 桌面歌词按实际窗口宽度计算行数，修复双行翻译被覆盖
+
+Position() 原先用整屏宽度估算当前行/副行的换行行数，但绘制按缩窄后的窗口宽度换行。词宽刚好等于文本区时取整差会让当前句多折一行，高度却仍按一行计，第二行的翻译被溢出的当前行盖住，表现为「开着双行却看不到翻译」。
+
+改为先按内容定窗口宽度，再用该宽度（窗口宽 - 40）算行数，并在宽度上留 4px 余量；行数、高度与绘制端同口径。
+from :3405
+commit refs/heads/rust-local-force
+mark :3407
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1797238631 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1797238631 +0800
+data 426
+fix(lyric): 桌面歌词副行固定白色，不参与已唱渐变
+
+Android 副行 lyricText2 走的是非逐字分支，会整行套用已唱渐变，和便携版的白色副行不一致。给 GradientTextView 增加纯色模式，副行固定 Color.WHITE，并在创建时兜底设置，不受 applyConfig 调用顺序影响。
+
+Windows 浮窗副行同步改为固定 0xFFFFFFFF，不再取未唱色，两端表现一致。
+from :3406

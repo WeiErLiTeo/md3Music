@@ -73,6 +73,7 @@ class DiscoverSongCard extends StatefulWidget {
     required this.onFavoriteToggle,
     this.isFavorited = false,
     this.centerT = 1.0,
+    this.favoriteActionBuilder,
   })  : isHero = true,
         onTap = null;
 
@@ -84,7 +85,8 @@ class DiscoverSongCard extends StatefulWidget {
         onPlay = null,
         onFavoriteToggle = null,
         isFavorited = false,
-        onTap = null;
+        onTap = null,
+        favoriteActionBuilder = null;
 
   final Song song;
 
@@ -95,6 +97,11 @@ class DiscoverSongCard extends StatefulWidget {
   final VoidCallback? onFavoriteToggle;
 
   final bool isFavorited;
+
+  /// 自定义右侧收藏段（可选）：专辑卡用它接入 [AlbumFavoriteButton]。
+  /// 提供后不再渲染默认的心形按钮，但左侧「播放」段保持不变。
+  final Widget Function(BuildContext context, VoidCallback onToggle)?
+      favoriteActionBuilder;
 
   /// true = 主位大卡（带文字与按钮）；false = 两侧窄卡（纯图）。
   final bool isHero;
@@ -194,6 +201,7 @@ class _DiscoverSongCardState extends State<DiscoverSongCard>
               isFavorited: widget.isFavorited,
               onPlay: widget.onPlay!,
               onFavoriteToggle: widget.onFavoriteToggle!,
+              favoriteActionBuilder: widget.favoriteActionBuilder,
             )
           : _SideContent(song: widget.song, isCurrentSong: isCurrentSong,
               colorScheme: colorScheme),
@@ -211,6 +219,7 @@ class _HeroContent extends StatefulWidget {
     required this.isFavorited,
     required this.onPlay,
     required this.onFavoriteToggle,
+    this.favoriteActionBuilder,
   });
 
   final Song song;
@@ -221,6 +230,8 @@ class _HeroContent extends StatefulWidget {
 
   final VoidCallback onPlay;
   final VoidCallback onFavoriteToggle;
+  final Widget Function(BuildContext context, VoidCallback onToggle)?
+      favoriteActionBuilder;
 
   @override
   State<_HeroContent> createState() => _HeroContentState();
@@ -396,6 +407,7 @@ class _HeroContentState extends State<_HeroContent>
                   isFavorited: isFavorited,
                   onPlay: onPlay,
                   onFavoriteToggle: onFavoriteToggle,
+                  favoriteActionBuilder: widget.favoriteActionBuilder,
                 ),
               ],
             ),
@@ -424,11 +436,14 @@ class _HeroActionBar extends StatelessWidget {
     required this.isFavorited,
     required this.onPlay,
     required this.onFavoriteToggle,
+    this.favoriteActionBuilder,
   });
 
   final bool isFavorited;
   final VoidCallback onPlay;
   final VoidCallback onFavoriteToggle;
+  final Widget Function(BuildContext context, VoidCallback onToggle)?
+      favoriteActionBuilder;
 
   static const double _height = 48.0;
   static const double _gap = 8.0;
@@ -469,7 +484,7 @@ class _HeroActionBar extends StatelessWidget {
       return Expanded(
         child: SizedBox(
           height: _height,
-          child: _PressableSegment(
+          child: DiscoverPressableSegment(
             background: bg,
             onPressed: onPressed,
             child: child,
@@ -494,17 +509,25 @@ class _HeroActionBar extends StatelessWidget {
           ),
         ),
         const SizedBox(width: _gap),
-        // 右半：收藏（直接切换，不弹菜单）
-        segment(
-          bg: isFavorited
-              ? colorScheme.primary
-              : colorScheme.primary.withValues(alpha: 0.85),
-          onPressed: onFavoriteToggle,
-          child: Icon(
-            isFavorited ? Icons.favorite : Icons.favorite_border,
-            size: 22,
+        // 右半：收藏（直接切换，不弹菜单）。专辑卡用自定义段接管收藏。
+        if (favoriteActionBuilder != null)
+          Expanded(
+            child: SizedBox(
+              height: _height,
+              child: favoriteActionBuilder!(context, onFavoriteToggle),
+            ),
+          )
+        else
+          segment(
+            bg: isFavorited
+                ? colorScheme.primary
+                : colorScheme.primary.withValues(alpha: 0.85),
+            onPressed: onFavoriteToggle,
+            child: Icon(
+              isFavorited ? Icons.favorite : Icons.favorite_border,
+              size: 22,
+            ),
           ),
-        ),
       ],
     );
   }
@@ -518,8 +541,9 @@ class _HeroActionBar extends StatelessWidget {
 ///
 /// 不用 M3EFilledButton：它的按压只改圆角/内边距（m3e 的 pressedRadius
 /// 形变），在纯色胶囊上没有「按下去」的体感，也不便叠加自定义缩放。
-class _PressableSegment extends StatefulWidget {
-  const _PressableSegment({
+class DiscoverPressableSegment extends StatefulWidget {
+  const DiscoverPressableSegment({
+    super.key,
     required this.background,
     required this.onPressed,
     required this.child,
@@ -530,10 +554,11 @@ class _PressableSegment extends StatefulWidget {
   final Widget child;
 
   @override
-  State<_PressableSegment> createState() => _PressableSegmentState();
+  State<DiscoverPressableSegment> createState() =>
+      _DiscoverPressableSegmentState();
 }
 
-class _PressableSegmentState extends State<_PressableSegment> {
+class _DiscoverPressableSegmentState extends State<DiscoverPressableSegment> {
   bool _pressed = false;
 
   @override
@@ -633,6 +658,7 @@ class DiscoverSongCarousel extends StatefulWidget {
     required this.songs,
     required this.onPlay,
     this.onFavoriteToggle,
+    this.favoriteActionBuilder,
     this.regionKey,
     this.onSeeMore,
   });
@@ -644,6 +670,13 @@ class DiscoverSongCarousel extends StatefulWidget {
 
   /// 收藏切换回调（index 为该曲在主位卡中的下标）。
   final void Function(int index)? onFavoriteToggle;
+
+  /// 自定义主位卡右侧收藏段（可选），index 为主位卡下标。
+  final Widget Function(
+    BuildContext context,
+    int index,
+    VoidCallback onToggle,
+  )? favoriteActionBuilder;
 
   final String? regionKey;
 
@@ -1061,6 +1094,10 @@ class _DiscoverSongCarouselState extends State<DiscoverSongCarousel>
             centerT: centerT,
             onPlay: () => widget.onPlay(index),
             onFavoriteToggle: () => widget.onFavoriteToggle?.call(index),
+            favoriteActionBuilder: widget.favoriteActionBuilder == null
+                ? null
+                : (context, onToggle) =>
+                    widget.favoriteActionBuilder!(context, index, onToggle),
           )
         : DiscoverSongCard.side(
             key: ValueKey('card-${song.id}'),
