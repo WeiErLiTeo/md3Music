@@ -273,6 +273,9 @@ class _SettingsPageState extends State<SettingsPage>
   // 显示面剔除在线歌词头部的「作者 - 歌名」首行、作词/作曲等制作名单与
   // 版权声明行，只显示纯歌词。
   bool _hideLyricCredits = false;
+  // 注音（Ruby / 振假名）总开关：日语歌词汉字上方的小字读音。
+  // 与副行（翻译/罗马音，正文下方）是两条独立的带子，故单独一项。
+  bool _showRuby = LyricPreferences.defaultShowRuby;
   // 自定义过滤正则（空串 = 内置默认规则）
   String _lyricCreditPattern = '';
   String _appVersion = '';
@@ -1104,6 +1107,7 @@ class _SettingsPageState extends State<SettingsPage>
       _lyricLineBalanceMd3 = Md3LyricPreferences.instance.lineBalance;
       _lyricAutoSpaceAm = LyricPreferences.instance.autoSpace;
       _hideLyricCredits = LyricPreferences.instance.hideLyricCredits;
+      _showRuby = LyricPreferences.instance.showRuby;
       _lyricCreditPattern = LyricPreferences.instance.creditPattern;
       _lyricAuxScope = LyricPreferences.instance.auxScope;
       _bluetoothLyricEnabled = bluetoothLyricEnabled;
@@ -2961,6 +2965,22 @@ class _SettingsPageState extends State<SettingsPage>
             ],
           ),
         ),
+        // 注音（Ruby / 振假名）总开关。日语歌词的汉字上方会挂一行小字读音，
+        // 它是**正文上方**的一条独立带子（副行翻译/罗马音在正文下方），
+        // 因此不能并进「副行显示范围」。此前没有入口能关掉它，只能靠歌词源
+        // 恰好不带假名；本项补上。关闭后注音带高度归零、行距同步收紧。
+        // search: 注音 振假名 ruby 假名 读音 关闭 隐藏 上方小字
+        AppSwitchTile(
+          title: const Text('注音（Ruby）'),
+          subtitle: const Text(
+            '日语歌词在汉字上方显示假名读音；关闭后不再显示，行距同步收紧',
+          ),
+          value: _showRuby,
+          onChanged: (v) {
+            setState(() => _showRuby = v);
+            LyricPreferences.instance.setShowRuby(v);
+          },
+        ),
         // 屏蔽歌词作者信息（参考 EchoMusic 歌词过滤）
         // search: 屏蔽 隐藏 过滤 制作名单 版权声明 作词 作曲 纯歌词
         AppSwitchTile(
@@ -4270,7 +4290,43 @@ class _SettingsPageState extends State<SettingsPage>
               // 立即生效：主布局订阅该判定源，重建 ResponsiveScaffold。
               kNavBarScrollCollapseEnabled.value = value;
               _settingsRepository.setNavBarScrollCollapseEnabled(value);
+              // 互斥：打开本项时关掉「播放条下沉为胶囊」（两者共用同一套导航栏
+              // 跟手收起，区别只在播放条是否变形）。
+              if (value && kMiniPlayerScrollSinkEnabled.value) {
+                kMiniPlayerScrollSinkEnabled.value = false;
+                _settingsRepository.setMiniPlayerScrollSinkEnabled(false);
+              }
             },
+          ),
+        ),
+        // search: 播放条下沉 胶囊 滚动 迷你播放条 miniplayer sink capsule
+        // **只在液态玻璃开启时可用**：玻璃关时整项置灰（onChanged=null 真正禁用），
+        // 免得「开了没反应」—— 该效果（胶囊下沉 / 左右内收 / 两端圆钮）只在玻璃
+        // 形态下存在。订阅玻璃开关，让置灰与文案即时跟随（与「悬浮迷你播放器」同款）。
+        ValueListenableBuilder<bool>(
+          valueListenable: kLiquidGlassEnabled,
+          builder: (context, glassEnabled, _) => ValueListenableBuilder<bool>(
+            valueListenable: kMiniPlayerScrollSinkEnabled,
+            builder: (context, sinkEnabled, _) => AppSwitchTile(
+              title: const Text('滚动时播放条下沉'),
+              subtitle: (kLiquidGlassSupported && glassEnabled)
+                  ? const Text('向上滑动时悬浮胶囊随 Dock 一起沉到屏幕底部，两端换成当前页与「我的」圆钮')
+                  : const Text('需先开启液态玻璃 UI'),
+              value: sinkEnabled,
+              onChanged: (kLiquidGlassSupported && glassEnabled)
+                  ? (value) {
+                      kMiniPlayerScrollSinkEnabled.value = value;
+                      _settingsRepository.setMiniPlayerScrollSinkEnabled(value);
+                      // 互斥：打开本项时关掉「滚动时收起导航栏」。
+                      if (value && kNavBarScrollCollapseEnabled.value) {
+                        kNavBarScrollCollapseEnabled.value = false;
+                        _settingsRepository.setNavBarScrollCollapseEnabled(
+                          false,
+                        );
+                      }
+                    }
+                  : null,
+            ),
           ),
         ),
         // ⑤ 桌面布局：侧栏外壳总开关（默认关，开启后横竖屏皆用）

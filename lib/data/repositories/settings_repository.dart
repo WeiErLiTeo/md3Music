@@ -480,6 +480,24 @@ class SettingsRepository {
     await prefs.setBool(navBarScrollCollapsePreferenceKey, enabled);
   }
 
+  /// 主界面纵向滚动时播放条是否**下沉为悬浮胶囊**。**默认 true（开启）**。
+  ///
+  /// 与 [navBarScrollCollapsePreferenceKey] **互斥**：两者任一为真都会启用导航栏
+  /// 的滚动跟手收起，区别只在播放条是否变形为胶囊（见
+  /// `kMiniPlayerScrollSinkEnabled` 的说明）。
+  static const String miniPlayerScrollSinkPreferenceKey =
+      'settings_miniplayer_scroll_sink';
+
+  Future<bool> getMiniPlayerScrollSinkEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(miniPlayerScrollSinkPreferenceKey) ?? true;
+  }
+
+  Future<void> setMiniPlayerScrollSinkEnabled(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(miniPlayerScrollSinkPreferenceKey, enabled);
+  }
+
   /// 悬浮播放器折叠态停靠位（'left' | 'center' | 'right'）。
   /// null = 未设置（调用方按设备形态取默认：手机 center / Pad right）。
   static const String _keySecondaryPlayerDock =

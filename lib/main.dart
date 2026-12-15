@@ -331,11 +331,18 @@ Future<(bool, bool, bool, ThemeMode?)> runBootstrap() async {
             true;
     // 主界面滚动时底栏跟手收起：默认关。首帧前播种，避免开关打开的用户
     // 冷启动后先按「关」渲染、再异步载入后跳一下。
-    kNavBarScrollCollapseEnabled.value =
-        prefs.getBool(
-              SettingsRepository.navBarScrollCollapsePreferenceKey,
-            ) ??
-            false;
+    final bool navBarScrollCollapse =
+        prefs.getBool(SettingsRepository.navBarScrollCollapsePreferenceKey) ??
+        false;
+    kNavBarScrollCollapseEnabled.value = navBarScrollCollapse;
+    // 滚动时播放条下沉为胶囊：默认开。与上一项**互斥** —— 两项都为真只可能来自
+    // 旧版本遗留的「滚动时收起导航栏」，尊重用户显式选择：保留旧开关、本项置假。
+    kMiniPlayerScrollSinkEnabled.value = navBarScrollCollapse
+        ? false
+        : (prefs.getBool(
+                SettingsRepository.miniPlayerScrollSinkPreferenceKey,
+              ) ??
+              true);
     // 桌面外壳开关：不播种则首帧是手机导航壳、app.dart 异步载入后整树跳成
     // 侧栏（M5）。默认 false，与 SettingsRepository.getDesktopModeEnabled 及
     // kDesktopModeEnabled 初值三处一致。

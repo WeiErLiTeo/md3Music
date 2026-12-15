@@ -2195,6 +2195,10 @@ class _MainLayoutState extends State<_MainLayout>
     // 切换后需重建（与上一条同一模式）。
     kNavBarScrollCollapseEnabled.addListener(_onNavBarScrollCollapseChanged);
     unawaited(_loadNavBarScrollCollapseEnabled());
+    // 播放条下沉为胶囊：与上一条共用同一个回调（两者都只影响
+    // ResponsiveScaffold 的 scrollCollapseEnabled 这一个入参）。
+    kMiniPlayerScrollSinkEnabled.addListener(_onNavBarScrollCollapseChanged);
+    unawaited(_loadMiniPlayerScrollSinkEnabled());
     // 封面流歌单源：启动时载入持久化值（封面流页自己订阅通知器）。
     unawaited(_loadCoverFlowSource());
     // 悬浮播放器停靠位：启动时载入持久化值；未设置过则按设备形态取默认。
@@ -2283,6 +2287,9 @@ class _MainLayoutState extends State<_MainLayout>
       _onHideNavBarOnSecondaryChanged,
     );
     kNavBarScrollCollapseEnabled.removeListener(
+      _onNavBarScrollCollapseChanged,
+    );
+    kMiniPlayerScrollSinkEnabled.removeListener(
       _onNavBarScrollCollapseChanged,
     );
     shortcutTabRequest.removeListener(_handleShortcutTabRequest);
@@ -2515,6 +2522,26 @@ class _MainLayoutState extends State<_MainLayout>
   void _onNavBarScrollCollapseChanged() {
     if (!mounted) return;
     setState(() {});
+  }
+
+  /// 启动时从持久化载入「滚动时播放条下沉为胶囊」，写入全局
+  /// [kMiniPlayerScrollSinkEnabled]（默认 true = 开启）。
+  ///
+  /// **互斥收敛**：与 [kNavBarScrollCollapseEnabled] 不会同时为真。两者都为真只
+  /// 可能来自旧版本遗留的「滚动时收起导航栏」，此时尊重用户显式选择 —— 保留旧
+  /// 开关、把本项置 false（与 main.dart 冷启动播种同一口径）。
+  ///
+  /// 两个开关各自异步载入，这里**直接重读旧开关的持久化值**而不是读全局 notifier
+  /// 的当下值 —— 两个 `unawaited` 载入没有先后保证，读 notifier 会撞竞态。
+  Future<void> _loadMiniPlayerScrollSinkEnabled() async {
+    final SettingsRepository repo = SettingsRepository();
+    final bool navCollapse = await repo.getNavBarScrollCollapseEnabled();
+    final bool enabled = await repo.getMiniPlayerScrollSinkEnabled();
+    if (!mounted) return;
+    final bool effective = navCollapse ? false : enabled;
+    if (kMiniPlayerScrollSinkEnabled.value != effective) {
+      kMiniPlayerScrollSinkEnabled.value = effective;
+    }
   }
 
   /// 启动时从持久化载入封面流歌单源，写入全局 [kCoverFlowSource]。
@@ -3132,7 +3159,21 @@ class _MainLayoutState extends State<_MainLayout>
                   hideRailNavigation: immersive || _secondaryPageOnTop,
                   // 主界面纵向滚动时底栏跟手收起（默认关）。开关切换后需重建，
                   // 故与 kHideNavBarOnSecondaryPages 同一模式挂监听。
-                  scrollCollapseEnabled: kNavBarScrollCollapseEnabled.value,
+                  // 旧开关任何形态都生效；「播放条下沉」只在液态玻璃下生效
+                  // （非玻璃的常驻条不参与），两者互斥、区别只在胶囊是否跟着沉。
+                  //
+                  // **二级页面不参与**：滚动收起是为「一级页面内容优先」设计的，
+                  // 二级页要么已经因路由转场把底栏收起（默认），要么按设置保留
+                  // 底栏 —— 无论哪种，都不该再叠一层「上划把 Dock 和胶囊一起推走」
+                  // （用户 2026-12-11：二级页面不需要播放条下沉为胶囊）。判据用
+                  // [_secondaryPageOnTop]（路由深度，与「是否隐藏底栏」设置无关），
+                  // 二级页稳定后即关掉；返回一级页时它翻转、滚动收起恢复。
+                  scrollCollapseEnabled:
+                      !_secondaryPageOnTop &&
+                      (kNavBarScrollCollapseEnabled.value ||
+                          (kLiquidGlassSupported &&
+                              kLiquidGlassEnabled.value &&
+                              kMiniPlayerScrollSinkEnabled.value)),
                   useFullWidthForBreakpoint: keepLandscapeRail,
                   compactPhoneRail: compactPhoneRail,
                   railWidthAdjustment: railWidthAdjustment,

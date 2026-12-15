@@ -20,6 +20,7 @@ import '../../core/layout/ui_density.dart';
 import '../../core/utils/app_toast.dart';
 import '../../core/utils/artwork_color_extractor.dart';
 import '../../core/utils/local_lyric_loader.dart';
+import '../../core/utils/lyric_pronunciation.dart';
 import 'package:md3music/widgets/apple_lyrics/models/lyric_line.dart';
 import '../../widgets/apple_lyrics/layout/lyric_preferences.dart';
 import '../../widgets/apple_lyrics/parsers/lyric_parser_chain.dart';
@@ -1304,7 +1305,11 @@ class DesktopLyricService {
           'words': line.words.map((w) => w.text).toList(),
           'wordStarts': line.words.map((w) => w.startTime).toList(),
           'wordDurations': line.words.map((w) => w.duration).toList(),
-          'sub': displayRoma ? line.roma : line.translation,
+          // 音译取「整行读音」：逐字音译歌的 roma 已置空（去重），直接读
+          // line.roma 会让锁屏/桌面歌词的罗马音模式整行空白。
+          'sub': displayRoma
+              ? LyricPronunciation.lineReading(line)
+              : line.translation,
         },
     ];
     final favorited = _isCurrentSongFavorited(song?.id);
