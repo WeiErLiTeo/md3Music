@@ -37862,3 +37862,64 @@ committer github-actions[bot] <41898282+github-actions[bot]@users.noreply.github
 data 32
 chore: update GitHub star trend
 from :3454
+commit refs/heads/rust-local-force
+mark :3456
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1797325130 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1797325130 +0800
+data 2842
+feat(wallpaper): 自定义壁纸支持本地 MP4，按本机硬解能力放行
+
+壁纸素材支持本地 .mp4（循环 + 静音）。视频控制器做成全应用单例：
+app.dart 全局层、车机底栏、路由转场内嵌层、设置页预览都会各建一份壁纸，
+每建一个 VideoPlayerController 就是一路解码器 + 一块外部纹理，多层叠加会
+直接卡死中低端设备；改为引用计数共享同一控制器与纹理。
+
+控制 CPU：
+
+- 硬解门禁走运行时探测，不是编码白名单。Windows 上问 D3D11
+  ID3D11VideoDevice::GetVideoDecoderProfile 要驱动真实的 decoder profile
+  清单，按族匹配 H.264/HEVC/AV1/VP9；本机没有该编码的硬解就回落默认壁纸，
+  不静默去起软解。
+  最初用 MFTEnumEx + MFT_ENUM_FLAG_HARDWARE，实测三种编码全部 count=0 ——
+  系统硬解 MFT 内部走 DXVA、本身不带该标记，只有厂商私有硬件 MFT 才有，
+  拿它做判据会把 H.264 一起拦掉。
+- 窗口不可见（最小化 / 收进托盘）时释放控制器。video_player_win 的帧循环
+  是 WaitForVBlank 驱动的，不知道窗口被隐藏，最小化挂机会让软解线程持续空转。
+  原生 runner 在 WM_SIZE / WM_SHOWWINDOW 上报 onWindowVisibility。
+- 视频壁纸不套高斯模糊：全屏外部纹理逐帧高斯是稳定掉帧源，且 ImageFiltered
+  对 Texture 的采样在部分后端不生效。
+
+实测（i5-10400 / UHD 630，2854x1606 素材）：
+
+| 场景                   | CPU（单核） |
+|------------------------|-------------|
+| 图片壁纸（基线）        | 0.9%        |
+| H.264 壁纸（最大化）    | 22%         |
+| H.264 壁纸（最小化）    | 4%          |
+| AV1 壁纸（本机无硬解）  | 0%（回落）  |
+| AV1 壁纸（门禁前）      | 533%        |
+
+其它：
+
+- 视频壁纸不做莫奈取色（把 mp4 整个读成字节喂 PaletteGenerator 无意义，
+  白吃几十上百 MB 内存），路径变化时直接清空取色结果。
+- 选择器放开 .mp4：Windows 走 file_selector，Android 用 EXTRA_MIME_TYPES
+  附加 video/mp4（type 仍是 */*，不放开其它视频容器），扩展名推断支持 mp4。
+- 界面上不宣传视频：设置页文案保持「选择背景图片」，不弹「背景视频已设置」
+  提示，搜索索引不加视频别名。支持但不推荐。
+- 顺带修复 Windows 生成插件注册表缺 file_selector_windows 的问题：
+  HEAD 的 generated_plugin_registrant.cc 没有注册它，而
+  BackgroundImageLoader 在 Windows 上完全依赖 openFile，
+  「选择背景图片」会点了没反应。
+
+测试：新增 wallpaper_video_test（编码解析 / 硬解探测候选 / 可见性门禁 /
+引用计数）、app_background_video_test（素材分流：mp4 走视频层、图片与其它
+容器回落图片层）。
+from :3455
+commit refs/heads/rust-local-force
+mark :3457
+author github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1797376636 +0000
+committer github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1797376636 +0000
+data 32
+chore: update GitHub star trend
+from :3456

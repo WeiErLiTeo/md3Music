@@ -34,8 +34,10 @@ import '../../core/services/audio_service_io.dart';
 import '../../core/services/audio_offload_service.dart';
 import '../../core/services/volume_normalization_service.dart';
 import '../../core/services/background_image_loader.dart';
+import '../../core/services/wallpaper_video.dart';
 import '../../core/services/car_with_service.dart';
-import '../../core/widgets/app_background.dart' show kDefaultWallpaperAsset;
+import '../../core/widgets/app_background.dart'
+    show kDefaultWallpaperAsset, WallpaperVideoHolder;
 import '../../core/services/custom_font_loader.dart';
 import '../../core/utils/app_toast.dart';
 import '../../core/utils/app_haptics.dart';
@@ -4600,6 +4602,9 @@ class _SettingsPageState extends State<SettingsPage>
         _backgroundImagePath != null &&
         _backgroundImagePath!.isNotEmpty &&
         File(_backgroundImagePath!).existsSync();
+    // 视频壁纸（本地 MP4）：预览与全局层都走同一个共享控制器。
+    final isVideoPreview = hasImage &&
+        WallpaperVideo.isVideoPath(_backgroundImagePath);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -4614,8 +4619,9 @@ class _SettingsPageState extends State<SettingsPage>
             themeProvider.setUseBackgroundImage(v);
           },
         ),
-        // 图片本身：选图 → 预览 → 清除 → 模糊 → 透明度（先有图，再调图）
-        // 标题随是否已选图切换，索引固定按「选择背景图片」登记
+        // 素材本身：选择 → 预览 → 清除 → 模糊 → 透明度（先有素材，再调）
+        // 标题固定按「选择背景图片」登记；不在文案里宣传视频，仅是选择器本身
+        // 接受本地 mp4（不引导、不推荐）。
         // search-item: 选择背景图片 | 背景 图片 选择 更换
         ListTile(
           leading: const Icon(Icons.image_outlined),
@@ -4638,24 +4644,31 @@ class _SettingsPageState extends State<SettingsPage>
               width: double.infinity,
               child: Opacity(
                 opacity: _backgroundOpacity,
-                child: ImageFiltered(
-                  imageFilter: ImageFilter.blur(
-                    sigmaX: tvBlurSigma(_backgroundBlur),
-                    sigmaY: tvBlurSigma(_backgroundBlur),
-                  ),
-                  child: hasImage
-                      ? Image.file(
-                          File(_backgroundImagePath!),
-                          fit: BoxFit.cover,
-                          // 限制解码宽度，避免选高分辨率照片时全尺寸解码导致内存峰值闪退
-                          cacheWidth: 800,
-                        )
-                      : Image.asset(
-                          kDefaultWallpaperAsset,
-                          fit: BoxFit.cover,
-                          cacheWidth: 800,
+                // 视频壁纸不套高斯模糊：全屏外部纹理逐帧高斯是稳定掉帧源，
+                // 且 `ImageFiltered` 对 `Texture` 的采样在部分后端不生效。
+                child: isVideoPreview
+                    ? WallpaperVideoHolder(
+                        path: _backgroundImagePath!,
+                        cacheWidth: 800,
+                      )
+                    : ImageFiltered(
+                        imageFilter: ImageFilter.blur(
+                          sigmaX: tvBlurSigma(_backgroundBlur),
+                          sigmaY: tvBlurSigma(_backgroundBlur),
                         ),
-                ),
+                        child: hasImage
+                            ? Image.file(
+                                File(_backgroundImagePath!),
+                                fit: BoxFit.cover,
+                                // 限制解码宽度，避免选高分辨率照片时全尺寸解码导致内存峰值闪退
+                                cacheWidth: 800,
+                              )
+                            : Image.asset(
+                                kDefaultWallpaperAsset,
+                                fit: BoxFit.cover,
+                                cacheWidth: 800,
+                              ),
+                      ),
               ),
             ),
           ),
@@ -4883,7 +4896,10 @@ class _SettingsPageState extends State<SettingsPage>
     );
   }
 
-  /// 打开系统图片选择器选择背景图；选中后应用路径（app.dart 桥接自动莫奈取色）。
+  /// 打开系统素材选择器选择背景图；选中后应用路径（app.dart 桥接自动莫奈取色）。
+  ///
+  /// 选择器顺带接受本地 mp4，但**不提示、不宣传**：视频壁纸只做被动支持，
+  /// 界面上不引导使用。
   Future<void> _pickBackgroundImage() async {
     final path = await BackgroundImageLoader.pickBackgroundImage();
     if (path == null || path.isEmpty || !mounted) return;
@@ -4892,7 +4908,10 @@ class _SettingsPageState extends State<SettingsPage>
     BackgroundImageLoader.cleanUpExcept(path);
     setState(() => _backgroundImagePath = path);
     await context.read<ThemeProvider>().setBackgroundImagePath(path);
-    showToast('背景图片已设置，已自动莫奈取色', long: true);
+    // 视频路径不弹任何「已设置」提示，避免变成对视频壁纸的引导。
+    if (!WallpaperVideo.isVideoPath(path)) {
+      showToast('背景图片已设置，已自动莫奈取色', long: true);
+    }
   }
 
   /// 清除背景图片：删除本地文件并回到内置默认壁纸（开关保持开启，

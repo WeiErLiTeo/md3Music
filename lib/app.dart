@@ -48,6 +48,7 @@ import 'core/services/media_notification_service.dart';
 import 'core/services/music_haptics_service.dart';
 import 'core/services/vivo_mix_sync.dart';
 import 'core/services/voice_search_bridge.dart';
+import 'core/services/wallpaper_video.dart';
 import 'core/services/startup_auto_play.dart';
 import 'core/services/windows_fullscreen.dart';
 import 'core/services/windows_taskbar_sync.dart';
@@ -589,6 +590,12 @@ class _AppViewState extends State<_AppView> {
     }
     if (path == _lastBackgroundPath) return;
     _lastBackgroundPath = path;
+    // 视频壁纸不做莫奈取色：把整个 mp4 读成字节喂给 PaletteGenerator 既无意义
+    // 又会白白吃掉几十上百 MB 内存，直接清空取色结果回落到后续级别。
+    if (WallpaperVideo.isVideoPath(path)) {
+      themeProvider.setBackgroundSeedColor(null);
+      return;
+    }
     final color = await ArtworkColorExtractor.extract('file://$path');
     // 过期校验：提取期间背景图已更换/清除则丢弃结果
     if (context.read<ThemeProvider>().backgroundImagePath != path) return;

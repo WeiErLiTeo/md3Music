@@ -18,6 +18,7 @@ import 'core/services/accompany/accompany_source.dart';
 import 'core/services/car_with_service.dart';
 import 'core/services/desktop_lyric_service.dart';
 import 'core/services/diagnostic_logger.dart';
+import 'core/services/wallpaper_video.dart';
 import 'core/services/windows_default_font.dart';
 import 'core/services/windows_app_lifecycle.dart' as windows_lifecycle;
 import 'core/services/windows_window_controls.dart';
@@ -111,6 +112,9 @@ Future<(bool, bool, bool, ThemeMode?)> runBootstrap() async {
     _windowsTrayChannel.setMethodCallHandler((call) async {
       // snap layouts 的悬停/按压状态回传（标题栏三键高亮驱动）。
       if (WindowsWindowControls.handleNativeCall(call)) return;
+      // 窗口可见性（最小化 / 收进托盘）：视频壁纸据此释放 / 重建控制器，
+      // 避免挂机时空转软解（见 WallpaperVideo 的实测说明）。
+      if (WallpaperVideo.handleNativeCall(call)) return;
       if (call.method != 'requestQuit' || _windowsExitInProgress) return;
       _windowsExitInProgress = true;
       try {
