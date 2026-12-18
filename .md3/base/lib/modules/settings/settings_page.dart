@@ -77,6 +77,7 @@ import '../../data/repositories/song_match_repository.dart';
 import '../../providers/song_match_provider.dart';
 import '../coverflow/coverflow_source.dart';
 import '../onboarding/onboarding_page.dart';
+import '../onboarding/security_notice_page.dart';
 import '../onboarding/user_agreement_page.dart';
 import '../../providers/kugou_provider.dart';
 import '../../providers/player_provider.dart';
@@ -225,6 +226,9 @@ class _SettingsPageState extends State<SettingsPage>
   // 「听歌数据云同步」开关（默认开启：云端播放历史上传 + CSCC 真实播放上报
   // + 听歌等级累计，一个开关总控；显式关闭过的用户保持关闭）
   bool _uploadListeningDuration = true;
+  // 「播放历史上传通道」：concept = 酷狗概念版（默认）/ standard = 酷狗音乐
+  String _playHistoryUploadEdition = SettingsRepository
+      .playHistoryUploadEditionConcept;
   // 「听歌统计记录」开关（默认开启：本地听歌统计入库，与云端链路无关）
   bool _listenStatsRecordingEnabled = true;
   // 新版本提醒开关（默认开启，关闭后启动时不再查询 GitHub Release）
@@ -972,6 +976,8 @@ class _SettingsPageState extends State<SettingsPage>
         .getSortCollectedByLatestClick();
     final uploadListeningDuration = await _settingsRepository
         .getUploadListeningDuration();
+    final playHistoryUploadEdition = await _settingsRepository
+        .getPlayHistoryUploadEdition();
     final listenStatsRecordingEnabled = await _settingsRepository
         .getListenStatsRecordingEnabled();
     final zenCoverLongPress = await _settingsRepository.getZenCoverLongPress();
@@ -1054,6 +1060,7 @@ class _SettingsPageState extends State<SettingsPage>
       _viperTapeQualityEnabled = viperTapeQualityEnabled;
       _autoReceiveVip = autoReceiveVip;
       _uploadListeningDuration = uploadListeningDuration;
+      _playHistoryUploadEdition = playHistoryUploadEdition;
       _listenStatsRecordingEnabled = listenStatsRecordingEnabled;
       _updateReminderEnabled = updateReminderEnabled;
       _appIcon = appIcon;
@@ -6852,6 +6859,58 @@ class _SettingsPageState extends State<SettingsPage>
             }
           },
         ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(
+            AppSpacing.lg,
+            AppSpacing.xs,
+            AppSpacing.lg,
+            AppSpacing.sm,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const SettingsSubGroupLabel('播放历史上传通道'),
+              const Gap(AppSpacing.sm),
+              // 与主题模式（浅色/深色/跟随系统）同款 M3E 互斥单选择貌。
+              // 顺序显式映射：0=酷狗概念版（默认），1=酷狗音乐（非概念版）。
+              // search-item: 播放历史上传通道 | 播放历史 上传 通道 酷狗音乐 概念版 云同步
+              M3EToggleButtonGroup(
+                actions: const [
+                  M3EToggleButtonGroupAction(
+                    label: Text('酷狗概念版'),
+                    icon: Icon(Icons.auto_awesome),
+                  ),
+                  M3EToggleButtonGroupAction(
+                    label: Text('酷狗音乐'),
+                    icon: Icon(Icons.music_note),
+                  ),
+                ],
+                selectedIndex: _playHistoryUploadEdition ==
+                        SettingsRepository.playHistoryUploadEditionStandard
+                    ? 1
+                    : 0,
+                onSelectedIndexChanged: (index) {
+                  if (index == null) return;
+                  final edition = index == 1
+                      ? SettingsRepository.playHistoryUploadEditionStandard
+                      : SettingsRepository.playHistoryUploadEditionConcept;
+                  if (edition == _playHistoryUploadEdition) return;
+                  setState(() {
+                    _playHistoryUploadEdition = edition;
+                  });
+                  _settingsRepository.setPlayHistoryUploadEdition(edition);
+                },
+              ),
+              const Gap(AppSpacing.xs),
+              Text(
+                '仅影响云端播放历史上传通道，默认酷狗概念版；切换后下一次播放上报生效。',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
         // search: 听歌统计 记录 统计 本地 听歌时长 Last.fm 计数 口径
         AppSwitchTile(
           title: const Text('听歌统计记录'),
@@ -8043,7 +8102,7 @@ class _SettingsPageState extends State<SettingsPage>
           },
         ),
         if (Platform.isAndroid) ...[
-          // search: 图标 切换 桌面图标 图标列表 图标包 主题图标 单色 深色 红底 旧版
+          // search: 图标 切换 桌面图标 图标列表 图标包 主题图标 单色 深色 红底 墨绿 奶油 绿色 极简 旧版
           ListTile(
             title: const Text('切换图标'),
             subtitle: Text(
@@ -8166,8 +8225,25 @@ class _SettingsPageState extends State<SettingsPage>
           onTap: _showClearDiagnosticLogsDialog,
         ),
         _buildResetSettingsTile(),
-        // ③ 法律与许可：协议 → 免责 → 开源许可
+        // ③ 法律与许可：安全提示 → 协议 → 免责 → 开源许可
         _buildGroupLabel('法律与许可', colorScheme),
+        // search: 安全 安全提示 登录 密码 加密 下载 渠道 恶意 正版 官网 GitHub
+        ListTile(
+          title: const Text('安全提示'),
+          leading: const Icon(Icons.gpp_good_outlined),
+          trailing: const Icon(Icons.chevron_right, size: 18),
+          onTap: () {
+            Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => SecurityNoticePage(
+                  isFirstLaunch: false,
+                  isReview: true,
+                  onAgreed: () => Navigator.of(context).pop(),
+                ),
+              ),
+            );
+          },
+        ),
         // search: 协议 条款
         ListTile(
           title: const Text('用户协议'),
