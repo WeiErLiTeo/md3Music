@@ -5,6 +5,7 @@ import 'package:m3e_core/m3e_core.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/build_flags.dart';
+import '../../core/utils/artwork_url.dart';
 import '../../core/glass/glass_mode.dart';
 import '../../core/layout/adaptive_navigator.dart';
 import '../../core/layout/responsive_layout.dart';
@@ -2343,8 +2344,7 @@ class _SimilarPlaylistsViewState extends State<_SimilarPlaylistsView> {
     var s = v.toString();
     if (s.isEmpty) return null;
     if (s.startsWith('//')) s = 'https:$s';
-    s = s.replaceAll('{size}', '200');
-    return s;
+    return resolveArtworkUriForPlatform(s, fallbackSize: 200);
   }
 
   @override

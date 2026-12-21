@@ -7,6 +7,7 @@ import 'package:m3e_core/m3e_core.dart';
 import '../../widgets/md3_pull_to_refresh.dart';
 
 import '../../core/theme/app_dimens.dart';
+import '../../core/utils/artwork_url.dart';
 import '../../core/utils/app_toast.dart';
 import '../../data/models/playlist.dart';
 import '../../providers/kugou_provider.dart';
@@ -373,7 +374,9 @@ class _IpPageState extends State<IpPage> {
         }
       }
     }
-    return raw?.replaceAll('{size}', '400');
+    return raw == null
+        ? null
+        : resolveArtworkUriForPlatform(raw, fallbackSize: 400);
   }
 
   /// ip_id：extra/顶层优先（Rust 端 /ip/zone 会写入顶层 ip_id）；

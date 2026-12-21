@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:m3e_core/m3e_core.dart';
@@ -24,23 +25,42 @@ Widget _layout(DiscoverSectionConfig config, VoidCallback onEdit, {Widget? statu
 
 Finder _cell(DiscoverSection section) => find.byKey(ValueKey('cell-${section.name}'));
 
+/// 全平台默认可见顺序：五个主区块 + 概念卡片 1~4、9、10（5~8 默认隐藏）。
+const List<DiscoverSection> _defaultVisibleSections = [
+  DiscoverSection.personalFm,
+  DiscoverSection.daily,
+  DiscoverSection.newSongs,
+  DiscoverSection.newAlbums,
+  DiscoverSection.homeDiscover,
+  DiscoverSection.conceptCard1,
+  DiscoverSection.conceptCard2,
+  DiscoverSection.conceptCard3,
+  DiscoverSection.conceptCard4,
+  DiscoverSection.conceptCard9,
+  DiscoverSection.conceptCard10,
+];
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
-  test('默认五个主区块全显示，概念新区块隐藏；概念卡片组默认开启', () async {
+  test('默认五个主区块全显示，概念新歌与概念卡片 5~8 隐藏；概念卡片组默认开启', () async {
     final config = await DiscoverSectionConfig.load();
-    expect(config.visible, [
-      DiscoverSection.personalFm,
-      DiscoverSection.daily,
-      DiscoverSection.newSongs,
-      DiscoverSection.newAlbums,
-      DiscoverSection.homeDiscover,
-      ...kConceptCardSections,
-    ]);
+    expect(config.visible, _defaultVisibleSections);
     expect(config.hidden, {
       DiscoverSection.conceptNewSong,
     });
+    expect(config.hiddenCardSlots, kDefaultHiddenConceptCardSlots);
+    // 改档位/旋转必须保留默认隐藏槽位，否则编辑一次就会把 5~8 重新露出来。
+    expect(
+      config.withSize(DiscoverSection.daily, DiscoverSectionSize.full)
+          .hiddenCardSlots,
+      kDefaultHiddenConceptCardSlots,
+    );
+    expect(
+      config.withRotation(DiscoverSection.personalFm, 90).hiddenCardSlots,
+      kDefaultHiddenConceptCardSlots,
+    );
     expect(config.cardUi, isFalse);
     expect(config.order, [
       DiscoverSection.personalFm,
@@ -117,14 +137,7 @@ void main() {
     expect(config.order.length, DiscoverSection.values.length - 1);
     expect(config.hidden, {DiscoverSection.daily});
     await prefs.setString(DiscoverSectionConfig.preferenceKey, '{bad json');
-    expect((await DiscoverSectionConfig.load()).visible, [
-      DiscoverSection.personalFm,
-      DiscoverSection.daily,
-      DiscoverSection.newSongs,
-      DiscoverSection.newAlbums,
-      DiscoverSection.homeDiscover,
-      ...kConceptCardSections,
-    ]);
+    expect((await DiscoverSectionConfig.load()).visible, _defaultVisibleSections);
   });
 
   test('还原所有设置清除发现页配置但保留登录状态', () async {
@@ -135,14 +148,7 @@ void main() {
     await SettingsRepository().resetAllSettingsToDefaults();
     expect(prefs.containsKey(DiscoverSectionConfig.preferenceKey), isFalse);
     expect(prefs.getString('kugou_current_userid'), 'fixture-user');
-    expect((await DiscoverSectionConfig.load()).visible, [
-      DiscoverSection.personalFm,
-      DiscoverSection.daily,
-      DiscoverSection.newSongs,
-      DiscoverSection.newAlbums,
-      DiscoverSection.homeDiscover,
-      ...kConceptCardSections,
-    ]);
+    expect((await DiscoverSectionConfig.load()).visible, _defaultVisibleSections);
   });
 
   testWidgets('宽屏：FM 整行，其余默认 wide 2×1 两两一行；编辑只在页尾出现', (tester) async {
@@ -329,6 +335,38 @@ void main() {
     expect(config.cardUiFor(DiscoverSection.discoveryCards), isFalse);
     expect(config.cardUiForSlot(DiscoverSection.conceptCard1), isTrue);
     expect(config.cardUiSections.contains(DiscoverSection.personalFm), isFalse);
+  });
+
+  test('Windows 旧版配置（v<4）一次性迁移为全整行；v4 自定义档位保留', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(DiscoverSectionConfig.preferenceKey, jsonEncode({
+        'v': 3,
+        'order': ['personalFm', 'daily', 'newSongs'],
+        'hidden': ['newSongs'],
+        'sizes': {
+          'daily': 'wide',
+          'newSongs': 'tall',
+          'conceptCard1': 'compact',
+        },
+      }));
+      final migrated = await DiscoverSectionConfig.load();
+      expect(migrated.sizeOf(DiscoverSection.personalFm), DiscoverSectionSize.full);
+      expect(migrated.sizeOf(DiscoverSection.daily), DiscoverSectionSize.full);
+      expect(migrated.sizeOf(DiscoverSection.newSongs), DiscoverSectionSize.full);
+      expect(migrated.sizeOf(DiscoverSection.conceptCard1), DiscoverSectionSize.full);
+      expect(migrated.hidden, contains(DiscoverSection.newSongs));
+      // 迁移后保存为 v4，用户主动调整的档位不再被覆盖。
+      final customized =
+          migrated.withSize(DiscoverSection.daily, DiscoverSectionSize.tall);
+      await customized.save();
+      final loaded = await DiscoverSectionConfig.load();
+      expect(loaded.sizeOf(DiscoverSection.daily), DiscoverSectionSize.tall);
+      expect(loaded.sizeOf(DiscoverSection.newSongs), DiscoverSectionSize.full);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
   });
 
   test('v2 配置：每模块卡片 UI 独立、非法档位回退/夹取、往返一致', () async {
@@ -617,14 +655,7 @@ void main() {
     expect(config.cardUiFor(DiscoverSection.daily), isTrue);
     await tester.tap(find.text('重置'));
     await tester.pumpAndSettle();
-    final defaultVisible = [
-      DiscoverSection.personalFm,
-      DiscoverSection.daily,
-      DiscoverSection.newSongs,
-      DiscoverSection.newAlbums,
-      DiscoverSection.homeDiscover,
-      ...kConceptCardSections,
-    ];
+    const defaultVisible = _defaultVisibleSections;
     expect(config.visible, defaultVisible);
     expect(config.cardUi, isFalse);
     expect((await DiscoverSectionConfig.load()).visible, defaultVisible);
@@ -677,7 +708,10 @@ void main() {
     for (final slot in kConceptCardSections) {
       expect(groupOff.visible.contains(slot), isFalse);
     }
-    final groupOn = groupOff.toggle(DiscoverSection.discoveryCards);
+    final groupOn = DiscoverSectionConfig(
+      order: DiscoverSectionConfig.platformDefaults().order,
+      hidden: const {},
+    );
     expect(groupOn.conceptCardsGroupVisible, isTrue);
     final twoCards = groupOn.withAvailableCardCount(2);
     expect(twoCards.visible.contains(DiscoverSection.conceptCard1), isTrue);
@@ -728,12 +762,16 @@ void main() {
     final loaded = await DiscoverSectionConfig.load();
     expect(loaded.hiddenCardSlots, {DiscoverSection.conceptCard3});
     expect(loaded.conceptCardsGroupVisible, isTrue);
-    // 旧配置无 hiddenCardSlots 字段 → 空集，不误隐藏任何卡。
+    // 旧配置（v<5）无 hiddenCardSlots 字段 → 并入新默认隐藏卡片 5~8。
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
         DiscoverSectionConfig.preferenceKey,
         jsonEncode({'order': [], 'hidden': [], 'sizes': {}, 'shapes': {}, 'rotations': {}}));
     final legacy = await DiscoverSectionConfig.load();
-    expect(legacy.hiddenCardSlots, isEmpty);
+    expect(legacy.hiddenCardSlots, kDefaultHiddenConceptCardSlots);
+    expect(legacy.visible.contains(DiscoverSection.conceptCard5), isFalse);
+    expect(legacy.visible.contains(DiscoverSection.conceptCard8), isFalse);
+    expect(legacy.visible.contains(DiscoverSection.conceptCard4), isTrue);
+    expect(legacy.hiddenComponents, containsAll(kDefaultHiddenConceptCardSlots));
   });
 }

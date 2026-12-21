@@ -53,12 +53,15 @@ void main() {
   }
 
   testWidgets('默认置左：所有行沿用历史 defaultAlign', (tester) async {
+    // 对唱布局现已默认开启，本用例验证关闭对唱后的全局位置对齐。
+    await LyricPreferences.instance.setUseDuetLayout(false);
     await pumpView(tester);
     expect(aligns(tester), List.filled(3, DuetAlignment.defaultAlign));
     await unmount(tester);
   });
 
   testWidgets('居中 / 置右：所有行统一按所选位置对齐', (tester) async {
+    await LyricPreferences.instance.setUseDuetLayout(false);
     await pumpView(tester);
     for (final entry in <(LyricPosition, DuetAlignment)>[
       (LyricPosition.center, DuetAlignment.center),
@@ -78,6 +81,8 @@ void main() {
 
   testWidgets('对唱开启时逐行对齐接管，位置值保留且关闭后恢复', (tester) async {
     final prefs = LyricPreferences.instance;
+    // 先关闭默认开启的对唱，验证全局位置生效后再切回对唱接管。
+    await prefs.setUseDuetLayout(false);
     await prefs.setLyricPosition(LyricPosition.right);
     await pumpView(tester);
     expect(aligns(tester), List.filled(3, DuetAlignment.right));

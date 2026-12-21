@@ -1,4 +1,4 @@
-/// 「平衡行换行」偏好的两态行为：默认关闭、可持久化、reset 回默认。
+/// 「平衡行换行」偏好的两态行为：AM 默认开启、MD 默认关闭、可持久化、reset 回默认。
 ///
 /// AM 与 MD 各一套独立 key（`lyric_line_balance` / `md3_lyric_line_balance`），
 /// 互不影响——这是本仓「两套歌词偏好分家」的既有约定。
@@ -20,16 +20,21 @@ void main() {
     await Md3LyricPreferences.instance.reset();
   });
 
-  test('首次加载时 AM 播放页效果及两种歌词换行默认全部关闭', () async {
+  test('首次加载时 AM 播放页效果及 AM 平衡换行默认开启，MD 换行仍默认关闭', () async {
     SharedPreferences.setMockInitialValues({});
     await LyricPreferences.instance.load();
     await Md3LyricPreferences.instance.load();
 
-    expect(LyricPreferences.instance.useDuetLayout, isFalse);
-    expect(LyricPreferences.instance.useDynamicLyricColor, isFalse);
-    expect(LyricPreferences.instance.useGaussianBlur, isFalse);
-    expect(LyricPreferences.instance.useGlowEffect, isFalse);
-    expect(LyricPreferences.instance.lineBalance, isFalse);
+    expect(LyricPreferences.instance.useDuetLayout, isTrue);
+    expect(LyricPreferences.instance.useDynamicLyricColor, isTrue);
+    expect(LyricPreferences.instance.fillStyle, LyricFillStyle.lineUniform);
+    expect(LyricPreferences.instance.useAboveLinesPlayedColor, isTrue);
+    expect(LyricPreferences.instance.useGaussianBlur, isTrue);
+    expect(LyricPreferences.instance.useGlowEffect, isTrue);
+    expect(LyricPreferences.instance.useGlowCharScale, isFalse);
+    expect(LyricPreferences.instance.lineBalance, isTrue);
+    expect(LyricPreferences.instance.earlyLineSwitch, isTrue);
+    expect(LyricPreferences.instance.staggerFromCurrentLine, isTrue);
     expect(LyricPreferences.instance.ecoMode, isFalse);
     expect(Md3LyricPreferences.instance.lineBalance, isFalse);
   });

@@ -696,6 +696,18 @@ class AudioPlayer {
         'rampMs': 0,
       });
     }
+    // MD3Music fork（AutoMix EQ）：补发缓存的三频段 EQ 目标（同理）
+    final pendingEq = _pendingAutomixEqDb;
+    if (pendingEq != null) {
+      _pendingAutomixEqDb = null;
+      // ignore: discarded_futures
+      MethodChannel('com.ryanheise.just_audio.methods.$id')
+          .invokeMethod('setAutomixEq', {
+        'low': pendingEq[0],
+        'mid': pendingEq[1],
+        'high': pendingEq[2],
+      });
+    }
   }
 
   /// The current sequence of indexed audio sources.
@@ -1532,23 +1544,30 @@ class AudioPlayer {
     }
   }
 
-  /// MD3Music fork（D8）：注册/注销音频模式监听（API 31+）；低版本由 Dart 轮询兜底。
-  /// 仅 Android 有效。播放器未初始化时缓存，就绪后自动补发。
-  Future<void> setCallModeWatch(bool enabled) async {
-    if (_disposed) return;
-    if (!_isAndroid()) return;
+  /// MD3Music fork（D8 / P0-5）：注册/注销音频模式监听（API 31+）；低版本由 Dart 轮询兜底。
+  /// 仅 Android 有效。播放器未初始化时缓存，就绪后自动补发并返回 false
+  /// （调用方此时还不知道原生能力，等首次起播/激活后再探测一次）。
+  /// 返回值：原生 OnModeChangedListener 是否已成功启用（API 31+ 且活跃播放器 = true）。
+  Future<bool> setCallModeWatch(bool enabled) async {
+    if (_disposed) return false;
+    if (!_isAndroid()) return false;
     // ignore: avoid_print
     print('[AudioFocusFork] setCallModeWatch enabled=$enabled id=$_id');
     _pendingCallModeWatch = enabled;
     if (_id == null ||
         _platformValue == null ||
-        _platformValue is _IdleAudioPlayer) return;
+        _platformValue is _IdleAudioPlayer) return false;
     try {
       final channel = MethodChannel('com.ryanheise.just_audio.methods.$_id');
-      await channel.invokeMethod('setCallModeWatch', {'enabled': enabled});
+      final watching = await channel.invokeMethod<bool>(
+        'setCallModeWatch',
+        {'enabled': enabled},
+      );
+      return watching ?? false;
     } catch (e) {
       // ignore: avoid_print
       print('[AudioFocusFork] setCallModeWatch failed: $e');
+      return false;
     }
   }
 
@@ -1565,6 +1584,27 @@ class AudioPlayer {
     } catch (e) {
       // ignore: avoid_print
       print('[AudioFocusFork] reacquireOwnerFocus failed: $e');
+    }
+  }
+
+  /// MD3Music fork v70（冷启动恢复认领）：冷启动恢复上次播放（paused）后让原生把
+  /// 恢复出来的实例设为活跃播放器/会话宿主（对齐 play() 的激活序，但不置
+  /// playWhenReady）。仅 Android 有效；未初始化/非 Android 返回 false。
+  Future<bool> claimRestoredSession() async {
+    if (_disposed || !_isAndroid()) return false;
+    // ignore: avoid_print
+    print('[AudioFocusFork] claimRestoredSession id=$_id platform=$_platformValue');
+    if (_id == null ||
+        _platformValue == null ||
+        _platformValue is _IdleAudioPlayer) return false;
+    try {
+      final channel = MethodChannel('com.ryanheise.just_audio.methods.$_id');
+      final claimed = await channel.invokeMethod<bool>('claimRestoredSession');
+      return claimed ?? false;
+    } catch (e) {
+      // ignore: avoid_print
+      print('[AudioFocusFork] claimRestoredSession failed: $e');
+      return false;
     }
   }
 
@@ -1635,6 +1675,9 @@ class AudioPlayer {
   /// 播放器未就绪时在这里缓存，就绪后补发（与其它 fork 补发项同机制）。
   double? _pendingNormalizationGainDb;
 
+  /// MD3Music fork（AutoMix EQ）：本播放器最近一次请求的三频段过渡 EQ（dB）。
+  List<double>? _pendingAutomixEqDb;
+
   /// MD3Music fork（音量均衡）：设置本播放器的 PCM 归一增益（dB）。
   ///
   /// 与 [setVolume] 分工：音量是用户音量（0..1，只能衰减）；归一增益是曲目间响度
@@ -1664,6 +1707,37 @@ class AudioPlayer {
     } catch (e) {
       // ignore: avoid_print
       print('[NormGain] setNormalizationGain failed: $e');
+    }
+  }
+
+  /// MD3Music fork（AutoMix EQ）：设置本播放器的三频段过渡 EQ 增益（dB）。
+  ///
+  /// 只在 AutoMix 交叉淡化期间由 Dart 侧按进度下发（逐播放器：main / aux 各一份），
+  /// 结束 / 中止归零。仅 Android 有实现；其它平台静默返回。
+  Future<void> setAutomixEq(
+    double lowDb,
+    double midDb,
+    double highDb,
+  ) async {
+    if (_disposed) return;
+    if (!_isAndroid()) return;
+    _pendingAutomixEqDb = <double>[lowDb, midDb, highDb];
+    if (_id == null ||
+        _platformValue == null ||
+        _platformValue is _IdleAudioPlayer) {
+      return;
+    }
+    try {
+      final channel = MethodChannel('com.ryanheise.just_audio.methods.$_id');
+      await channel.invokeMethod('setAutomixEq', {
+        'low': lowDb,
+        'mid': midDb,
+        'high': highDb,
+      });
+      _pendingAutomixEqDb = null;
+    } catch (e) {
+      // ignore: avoid_print
+      print('[Automix] setAutomixEq failed: $e');
     }
   }
 

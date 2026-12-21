@@ -412,6 +412,7 @@ void main() {
         isLastWord: false,
         wordIndex: 0,
         anchorCharCount: 1,
+        charScaleEnabled: true,
       );
       expect(state.scale, closeTo(1.12, 1e-9));
       expect(state.glowLevel, closeTo(1.2, 1e-9));
@@ -511,10 +512,10 @@ void main() {
       expect(state.offsetXEm, closeTo(-0.036, 1e-9));
     });
 
-    test('不传参数时回退到偏好（默认开启 = 历史行为）', () {
+    test('不传参数时回退到偏好（默认关闭，不放大与外扩）', () {
       final state = stateAt(charScaleEnabled: null, anchorCharCount: 2);
-      expect(state.scale, closeTo(1.12, 1e-9));
-      expect(state.offsetXEm, closeTo(-0.036, 1e-9));
+      expect(state.scale, closeTo(1.0, 1e-9));
+      expect(state.offsetXEm, closeTo(0.0, 1e-9));
     });
 
     test('窗口外（idle）分支不受开关影响', () {
@@ -543,6 +544,7 @@ void main() {
         isLastWord: false,
         wordIndex: 0,
         anchorCharCount: 1,
+        charScaleEnabled: true,
       );
       final stateTrue = effect.computeState(
         word: word,
@@ -550,6 +552,7 @@ void main() {
         isLastWord: true,
         wordIndex: 0,
         anchorCharCount: 1,
+        charScaleEnabled: true,
       );
       expect(stateTrue.scale, greaterThan(stateFalse.scale));
       // 同时验证 glowLevel 也加强
@@ -616,6 +619,7 @@ void main() {
         isLastWord: false,
         wordIndex: 1,
         anchorCharCount: 1,
+        charScaleEnabled: true,
       );
       final state4 = effect.computeState(
         word: word,
@@ -623,6 +627,7 @@ void main() {
         isLastWord: false,
         wordIndex: 1,
         anchorCharCount: 4,
+        charScaleEnabled: true,
       );
       // 大 anchorCharCount 的凸起更早开始：state4.scale > 1 且 > state1.scale
       expect(state1.scale, closeTo(1.0, 1e-9));
@@ -649,6 +654,7 @@ void main() {
             isLastWord: false,
             wordIndex: 0,
             anchorCharCount: 3,
+            charScaleEnabled: true,
           )
           .scale;
       final double s1 = effect
@@ -658,6 +664,7 @@ void main() {
             isLastWord: false,
             wordIndex: 1,
             anchorCharCount: 3,
+            charScaleEnabled: true,
           )
           .scale;
       final double s2 = effect
@@ -667,6 +674,7 @@ void main() {
             isLastWord: false,
             wordIndex: 2,
             anchorCharCount: 3,
+            charScaleEnabled: true,
           )
           .scale;
       expect(s0, greaterThan(s1));
@@ -684,6 +692,7 @@ void main() {
         isLastWord: false,
         wordIndex: 0,
         anchorCharCount: 3,
+        charScaleEnabled: true,
       );
       final EmphasizeState s2 = effect.computeState(
         word: word,
@@ -691,6 +700,7 @@ void main() {
         isLastWord: false,
         wordIndex: 2,
         anchorCharCount: 3,
+        charScaleEnabled: true,
       );
       expect(s0.offsetXEm, lessThan(0));
       expect(s2.offsetXEm, greaterThan(0));
@@ -844,6 +854,7 @@ void main() {
         isLastWord: false,
         wordIndex: 0,
         anchorCharCount: 1,
+        charScaleEnabled: true,
       );
       expect(state.scale, closeTo(1.12, 1e-9));
       // glowLevel = transX * amount = 1.0 * 1.2 = 1.2（也证明 amount 封顶）
@@ -1114,8 +1125,7 @@ void main() {
         EmphasizeEffect.resolveThresholdMs(mode: GlowThresholdMode.fixed),
         LyricPreferences.instance.glowFixedThresholdMs.round(),
       );
-      // 全局基线常量保持 1000；Windows 便携版当前平台默认单独用
-      // defaultGlowFixedThresholdMsForCurrentPlatform（500）。
+      // 全局基线与当前平台默认均为 1000ms。
       expect(LyricPreferences.defaultGlowFixedThresholdMs, 1000);
     });
 

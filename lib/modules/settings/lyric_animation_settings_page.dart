@@ -414,10 +414,10 @@ class _LyricAnimationSettingsPageState extends State<LyricAnimationSettingsPage>
                 AppSwitchTile(
                   contentPadding: const EdgeInsets.symmetric(horizontal: 16),
                   title: _resettableTitle(
-                      '提前换行', () => prefs.setEarlyLineSwitch(false)),
+                      '提前换行', () => prefs.setEarlyLineSwitch(true)),
                   subtitle: const Text(
                     '当前行逐字完成后提前滚到下一行，但保持模糊与缩放，'
-                    '等字内渐变开始才激活（仅逐字歌词生效，默认关闭）',
+                    '等字内渐变开始才激活（仅逐字歌词生效，默认开启）',
                   ),
                   value: prefs.earlyLineSwitch,
                   onChanged: (v) => prefs.setEarlyLineSwitch(v),
@@ -630,7 +630,7 @@ class _LyricAnimationSettingsPageState extends State<LyricAnimationSettingsPage>
         LyricPreferences.defaultBlurIntensityForCurrentPlatform);
     await prefs.setBlurLevelCrossfade(false);
     await prefs.setBlurLevelFadeMs(LyricPreferences.defaultBlurLevelFadeMs);
-    await prefs.setEarlyLineSwitch(false);
+    await prefs.setEarlyLineSwitch(true);
     await prefs.setEntryBlurFadeMs(LyricPreferences.defaultEntryBlurFadeMs);
     // 动态颜色混色比例回到 15%（历史观感）
     await prefs.setDynamicColorMixRatio(

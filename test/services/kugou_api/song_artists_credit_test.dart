@@ -108,6 +108,39 @@ void main() {
       expect(d.artistCredits[1], const SongArtistCredit(id: '2', name: ''));
       expect(d.artistName, '甲');
     });
+
+    test('作者本体嵌在 base 子对象里（/artist/audios/new 真实形态）也能解析', () {
+      final d = KugouSongDetail.fromJson({
+        'hash': 'H5',
+        'audio_name': '1% Battery Girl 低电量女孩',
+        'author_name': 'ChiliChill乐团、三Z-STUDIO、HOYO-MiX',
+        'author_id': 997765,
+        'authors': [
+          {
+            'identity': 743,
+            'sisp': 1,
+            'base': {'author_id': 997765, 'author_name': 'ChiliChill乐团'},
+          },
+          {
+            'identity': 1,
+            'sisp': 1,
+            'base': {'author_id': 13223694, 'author_name': '三Z-STUDIO'},
+          },
+          {
+            'identity': 15,
+            'sisp': 1,
+            'base': {'author_id': 789658, 'author_name': 'HOYO-MiX'},
+          },
+        ],
+      });
+      expect(
+        d.artistCredits.map((c) => '${c.id}:${c.name}').toList(),
+        ['997765:ChiliChill乐团', '13223694:三Z-STUDIO', '789658:HOYO-MiX'],
+      );
+      expect(d.artistId, '997765');
+      expect(d.artistName, 'ChiliChill乐团、三Z-STUDIO、HOYO-MiX');
+      expect(d.toSong().artistCredits, hasLength(3));
+    });
   });
 
   group('Song 署名持久化与按名查 id', () {

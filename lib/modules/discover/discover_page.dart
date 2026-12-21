@@ -16,6 +16,7 @@ import '../../core/glass/glass_mode.dart';
 import '../../core/layout/bottom_chrome_scope.dart';
 import '../../core/theme/app_dimens.dart';
 import '../../core/layout/responsive_layout.dart';
+import '../../core/utils/artwork_url.dart';
 import '../../core/utils/reveal_label.dart';
 import '../../widgets/glass/glass_controls.dart';
 import '../../widgets/glass/glass_sheet.dart';
@@ -149,17 +150,25 @@ class _DiscoverPageState extends State<DiscoverPage>
   void _prefetchSectionArtwork(Iterable<String?> urls) {
     if (!mounted) return;
     final dpr = MediaQuery.devicePixelRatioOf(context);
-    final targetWidth =
-        (MediaQuery.sizeOf(context).shortestSide * dpr).round().clamp(64, 400);
+    final maxPrefetchWidth =
+        useDirectHighResolutionArtwork ? kPlayerArtworkHighResolution : 400;
+    final targetWidth = (MediaQuery.sizeOf(context).shortestSide * dpr)
+        .round()
+        .clamp(64, maxPrefetchWidth);
     var count = 0;
     for (final url in urls) {
       if (count >= _kPrefetchPerSection) break;
       if (url == null || url.isEmpty) continue;
       if (!url.startsWith('http://') && !url.startsWith('https://')) continue;
       count++;
-      final key = '$url@$targetWidth';
+      // Windows 缩略图直取 1440：预取 URL 与解码宽度都要和 SmartArtworkImage
+      // 同口径，否则缓存键对不上等于白预热。
+      final resolvedUrl = useDirectHighResolutionArtwork
+          ? (playerArtworkDisplayUri(url) ?? url)
+          : url;
+      final key = '$resolvedUrl@$targetWidth';
       if (!_prefetchedArtworkKeys.add(key)) continue;
-      // 解码宽度与 SmartArtworkImage 填充模式一致（clamp 上界 400 同口径），
+      // 解码宽度与 SmartArtworkImage 填充模式一致（clamp 上界同口径），
       // 保证命中同一个 ImageCache key（尺寸参与 key，不一致就白预热）。
       // **allowUpscaling 必须与 Image.network 内部一致（默认 true）**：
       // ResizeImageKey 相等性含 allowUpscaling，传 false 会让预取 key 恒与
@@ -168,7 +177,7 @@ class _DiscoverPageState extends State<DiscoverPage>
       unawaited(
         precacheImage(
           ResizeImage(
-            NetworkImage(url),
+            NetworkImage(resolvedUrl),
             width: targetWidth,
           ),
           context,
@@ -619,7 +628,16 @@ class _DiscoverPageState extends State<DiscoverPage>
       cardsLoading ? -1 : cardCount,
     );
 
-    return PopScope(
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // 大屏自适应内容列居中后左右留白（手机/窄面板为 0）：顶栏标题跟随
+        // 同一内容列 + 区块视觉内边距，与内容左缘对齐。
+        final sideGutter = constraints.maxWidth.isFinite
+            ? (constraints.maxWidth -
+                    ContentWidth.resolveWidth(context, constraints.maxWidth)) /
+                2
+            : 0.0;
+        return PopScope(
       // Launcher 编辑态：返回键先退出编辑态，不离开页面。
       canPop: !_editing,
       onPopInvokedWithResult: (didPop, _) {
@@ -632,6 +650,8 @@ class _DiscoverPageState extends State<DiscoverPage>
         title: '发现',
         tabId: 'discover',
         scrollController: _scrollController,
+        // 顶栏标题视觉左缘对齐内容首列：区块槽位/内边距合计 32。
+        titleSpacing: sideGutter + AppSpacing.lg * 2,
         // 公开版偏好：无壁纸时顶部恒为不透明 surface（文字区稳定）；
         // 有壁纸时顶栏完全透明，壁纸透出与页面主体透明度上下一致
         opaque: true,
@@ -683,6 +703,9 @@ class _DiscoverPageState extends State<DiscoverPage>
                 : null,
             onPointerMove: _editing
                 ? (e) => _gridKey.currentState?.handlePointerMove(e)
+                : null,
+            onPointerHover: _editing
+                ? (e) => _gridKey.currentState?.handlePointerHover(e)
                 : null,
             onPointerUp: _editing
                 ? (e) => _gridKey.currentState?.handlePointerUp(e)
@@ -742,6 +765,8 @@ class _DiscoverPageState extends State<DiscoverPage>
         ],
       ),
       ),
+    );
+      },
     );
   }
 
@@ -1122,9 +1147,9 @@ class _DiscoverPageState extends State<DiscoverPage>
     return PersonalFmSection(
       coverShape: _sectionConfig.shapeOf(DiscoverSection.personalFm),
       coverRotation: _sectionConfig.rotationOf(DiscoverSection.personalFm),
-      // 网格整行槽位已带 16dp 页边距：安卓端去掉区块自带内边距，
-      // 让 FM 卡片与四个矩形网格总宽度对齐；Windows 便携版保持原样。
-      horizontalInset: isAndroidPlatform ? 0 : 16,
+      // 全平台保留区块自带 16dp 内边距（叠加槽位 16dp 共 32dp）：
+      // 矩形网格按 32dp 页边距收进，让网格总宽度对齐 FM 卡片。
+      horizontalInset: 16,
     );
   }
 

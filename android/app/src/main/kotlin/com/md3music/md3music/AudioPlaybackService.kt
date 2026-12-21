@@ -169,6 +169,12 @@ class AudioPlaybackService : Service() {
                 Thread(runnable, "md3-cover-prefetch").apply { isDaemon = true }
             }
         )
+        // v69：兜底封面注入（injectCover）的在途去重，key=mediaId。
+        // 一次切歌会触发多次 _updateNotification（next 两处 + playing/duration 监听），
+        // 原先每次各排一个任务，2 线程 FIFO 队列里滞留大批旧歌任务，拖长「切歌后旧任务
+        // 才跑完、把旧歌元数据回写到新歌 item」的窗口。同歌只留一个在途任务。
+        private val pendingInjectMediaIds: MutableSet<String> =
+            java.util.concurrent.ConcurrentHashMap.newKeySet()
         private val coverMemoryCache = ByteSizeLruCache<String, Bitmap>(
             COVER_MEMORY_CACHE_MAX_BYTES,
         ) { bitmap -> bitmap.allocationByteCount.coerceAtLeast(1) }
@@ -207,9 +213,87 @@ class AudioPlaybackService : Service() {
             }
         }
 
+        // P0-3：运行中的服务实例（同进程直调用；onCreate 置位、onDestroy 清空）。
+        // MainActivity 的 floating_lyric 通道据此直调蓝牙歌词 / 车机歌词 / LyricInfo，
+        // 省掉 startService(Intent) 的 AMS IPC；实例为空时调用方保留 Intent 兜底。
+        @Volatile
+        private var activeInstance: AudioPlaybackService? = null
+
         /// Dart 已完成恢复的引擎身份；旧引擎迟到的 ready 不得放行新引擎命令。
         @Volatile
         private var playerReadyEngine: FlutterEngine? = null
+
+        /** 记录已完成玩家恢复的引擎（headless 与复用缓存引擎后的前台通道共用）。 */
+        @JvmStatic
+        fun markPlayerReady(engine: FlutterEngine) {
+            playerReadyEngine = engine
+        }
+
+        /**
+         * P0-3：蓝牙歌词 / 车机逐句 / LyricInfo 的同进程直达入口。
+         * 返回 true 表示活跃服务实例已处理；false 表示服务尚未创建，调用方走既有
+         * Intent 路径兜底（引擎进程还在但服务可能尚未 onCreate，不能直接丢弃）。
+         */
+        @JvmStatic
+        fun dispatchBluetoothLyric(text: String): Boolean {
+            val svc = activeInstance ?: return false
+            svc.applyBluetoothLyric(text)
+            return true
+        }
+
+        @JvmStatic
+        fun dispatchBluetoothLyricEnabled(enabled: Boolean): Boolean {
+            val svc = activeInstance ?: return false
+            svc.applyBluetoothLyricEnabled(enabled)
+            return true
+        }
+
+        @JvmStatic
+        fun dispatchCarWithLyricLine(text: String, enabled: Boolean): Boolean {
+            val svc = activeInstance ?: return false
+            svc.applyCarWithLyricLine(text, enabled)
+            return true
+        }
+
+        @JvmStatic
+        fun dispatchLyricInfoUpdate(
+            lyricInfo: String,
+            mediaId: String,
+            generation: Int,
+            hasTranslation: Boolean?,
+        ): Boolean {
+            val svc = activeInstance ?: return false
+            svc.applyLyricInfoUpdate(lyricInfo, mediaId, generation, hasTranslation)
+            return true
+        }
+
+        /** 返回 true 表示已直接处理 hideNotification；false 表示无活跃实例（前台通道安全丢弃）。 */
+        @JvmStatic
+        fun dispatchHideNotification(): Boolean {
+            val svc = activeInstance ?: return false
+            svc.performHideNotification()
+            return true
+        }
+
+        /// v69：`startForegroundService(intent)` 被系统拒绝（后台 FGS 限制）时，由 MainActivity
+        /// 在调 [injectCover] **之前**同步调用：showNotification 根本不会执行，但会话身份账本
+        /// （originalMediaId/originalTitle/originalArtist/metadataGeneration）与媒体3 先行帧
+        /// 必须照样推进到新歌 ——
+        /// 1) 否则账本停在上一首，之后任何 refreshMetadata → performMetadataRefresh 都会把
+        ///    旧歌标题（originalTitle）写回当前 item（「短暂回显上一首歌名」的另一入口）；
+        /// 2) 先行帧写下后 fork 代次随之 +1，上一首遗留的兜底封面任务在代次守卫即被拒。
+        /// 无活跃服务实例时直接返回（下一次 showNotification 会从空账本重新推进）。
+        @JvmStatic
+        fun onNotificationStartRejected(
+            mediaId: String,
+            title: String,
+            artist: String,
+            artUrl: String?,
+            fallbackFilePath: String?
+        ) {
+            val svc = activeInstance ?: return
+            svc.advanceSessionIdentityForRejectedStart(mediaId, title, artist, artUrl, fallbackFilePath)
+        }
 
         /// 当前是否正在播放（供 LockScreenLyricReceiver 判断锁屏时是否拉起歌词界面）。
         ///
@@ -304,6 +388,11 @@ class AudioPlaybackService : Service() {
         ) {
             val effective = artUrl ?: fallbackFilePath ?: return
             val appContext = context.applicationContext
+            // v69：在**提交任务时**（主线程）锁死本次任务所属歌的代次。旧写法在任务
+            // 完成时读 AudioPlayer.currentMetadataGeneration()（那时已是最新代次），
+            // 旧歌任务永远盖着新代次章通过代次守卫 —— 正是「通知切歌后旧歌名回闪」的入口。
+            val requestGeneration = AudioPlayer.currentMetadataGeneration()
+            if (mediaId.isNotEmpty() && !pendingInjectMediaIds.add(mediaId)) return
             val accepted = coverArtworkExecutor.executePriority {
                 try {
                     val bmp = synchronized(coverDownloadLock(effective)) {
@@ -322,28 +411,38 @@ class AudioPlaybackService : Service() {
                     if (bmp != null && !bmp.isRecycled) {
                         // 降采样到 512px 后再注入，避免大图常驻内存
                         val display = resizeCoverBitmap(bmp, 512)
-                        // v68：原先传 0L 表示「不限代次」，在代次守卫里等于永远有效
-                        // 直接放行，于是这条兜底链路的迟到结果可以覆盖到任意更晚的
-                        // 曲目上 —— 正是「切歌后旧封面回闪」的另一个入口。改为向
-                        // fork 要当前代次：同一首照常补封面，晚于换歌的结果被守卫丢弃。
+                        // v69：代次用提交时捕获的 requestGeneration；跨歌身份由 fork 的
+                        // songKey 比对（setUrl mediaTag 的 songKey）兜底。两者都通过、真的
+                        // 落笔后才回调 —— 被 Discard stale 的旧歌任务不得再写小组件封面
+                        // （同根因的另一出口：小组件闪回旧歌封面）。
                         AudioPlayer.updateActiveSessionMetadata(
                             mediaId,
-                            AudioPlayer.currentMetadataGeneration(),
-                            title, artist, display, effective)
-                        // 小组件封面同样要走这条兜底路径：本方法在「服务启动被系统拒绝」
-                        // 时被 MainActivity 调用，此时 updateNotification 那条主链路没跑，
-                        // 小组件就拿不到封面（用户看到 2×2 只有文字、封面空白）。
-                        // 这里补上落盘 + 状态写入 + 通知刷新，与主链路口径一致。
-                        widgetCoverWriter(appContext, display, effective)
-                        Log.i(TAG, "injectCover: 封面注入成功 title=" + title)
+                            requestGeneration,
+                            title, artist, display, effective
+                        ) {
+                            // 回调在 player 线程（主线程）：小组件写盘/刷新挪到工作线程。
+                            try {
+                                Thread {
+                                    widgetCoverWriter(appContext, display, effective)
+                                    Log.i(TAG, "injectCover: 封面注入成功 title=" + title)
+                                }.start()
+                            } catch (e: Exception) {
+                                Log.w(TAG, "injectCover 回调异常 " + e.message)
+                            }
+                        }
                     } else {
                         Log.w(TAG, "injectCover: 封面加载失败 url=" + effective)
                     }
                 } catch (e: Exception) {
                     Log.e(TAG, "injectCover 异常 " + e.message)
+                } finally {
+                    if (mediaId.isNotEmpty()) pendingInjectMediaIds.remove(mediaId)
                 }
             }
-            if (!accepted) Log.w(TAG, "封面注入队列已满，未能提交关键封面任务")
+            if (!accepted) {
+                if (mediaId.isNotEmpty()) pendingInjectMediaIds.remove(mediaId)
+                Log.w(TAG, "封面注入队列已满，未能提交关键封面任务")
+            }
         }
 
         /// 清空三个桌面小组件的封面（当前歌曲没有可用封面时调用）。
@@ -1330,6 +1429,7 @@ class AudioPlaybackService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         // 「划掉后台自动退出」：独立 stopWithTask 服务监听系统任务移除。
         SwipeExitPolicy.startTaskRemovalService(applicationContext)
         createNotificationChannel()
@@ -1340,7 +1440,9 @@ class AudioPlaybackService : Service() {
         // 锁屏歌词：动态注册 SCREEN_OFF/SCREEN_ON 广播（前台服务存活期间注册，
         // 比 manifest 静态广播在 MIUI 等 ROM 上更可靠）
         try {
-            lockScreenReceiver = LockScreenLyricReceiver()
+            lockScreenReceiver = LockScreenLyricReceiver { screenOn ->
+                dispatchScreenStateToDart(screenOn)
+            }
             val filter = IntentFilter().apply {
                 addAction(Intent.ACTION_SCREEN_OFF)
                 addAction(Intent.ACTION_SCREEN_ON)
@@ -1579,13 +1681,11 @@ class AudioPlaybackService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_UPDATE_BT_LYRIC -> {
-                currentBtLyricText = intent?.getStringExtra(EXTRA_BT_LYRIC_TEXT) ?: ""
-                refreshMetadata()
+                applyBluetoothLyric(intent?.getStringExtra(EXTRA_BT_LYRIC_TEXT) ?: "")
                 return START_NOT_STICKY
             }
             ACTION_SET_BT_LYRIC_ENABLED -> {
-                bluetoothLyricEnabled = intent?.getBooleanExtra(EXTRA_BT_LYRIC_ENABLED, false) ?: false
-                refreshMetadata()
+                applyBluetoothLyricEnabled(intent?.getBooleanExtra(EXTRA_BT_LYRIC_ENABLED, false) ?: false)
                 return START_NOT_STICKY
             }
             // 适配 CarWith：车机投屏逐句歌词（前台 MainActivity / headless 通道都汇到这里）。
@@ -1664,6 +1764,29 @@ class AudioPlaybackService : Service() {
         )
 
         return START_NOT_STICKY
+    }
+
+    /// P0-3：onStartCommand（Intent 兜底路径）与 headless / 前台通道直调共用。
+    private fun applyBluetoothLyric(text: String) {
+        currentBtLyricText = text
+        refreshMetadata()
+    }
+
+    private fun applyBluetoothLyricEnabled(enabled: Boolean) {
+        bluetoothLyricEnabled = enabled
+        refreshMetadata()
+    }
+
+    /// P0-3：hideNotification 的共用实现（headless 通道 / 前台复用缓存引擎通道）。
+    private fun performHideNotification() {
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        // MD3Music fork v34：同 ACTION_STOP，前台登记撤销后复位标志。
+        foregroundStarted = false
+        releaseWakeLock()
+        isNowPlaying = false
+        isNowPlayingUpdatedAt = SystemClock.elapsedRealtime()
+        LockScreenLyricActivity.dismiss()
+        stopSelf()
     }
 
     private fun applyLyricInfoUpdate(
@@ -2331,6 +2454,17 @@ class AudioPlaybackService : Service() {
         }
     }
 
+    /**
+     * P0-1：把全局屏幕亮灭转发给 Dart（未开启桌面悬浮窗时同样生效）。
+     * 与 FloatingLyricService 的转发重复到达时 Dart 侧按幂等处理。
+     */
+    private fun dispatchScreenStateToDart(screenOn: Boolean) {
+        val engine = obtainFlutterEngine() ?: return
+        runOnMainThread {
+            ScreenStateBridge.dispatchScreenState(engine, screenOn)
+        }
+    }
+
     /// 为后台（headless）FlutterEngine 注册原生端 MethodChannel handler。
     /// MainActivity 正常启动时会注册完整 handler（含桌面歌词等）；进程被杀后由
     /// 本服务兜底注册，保证通知栏 / MediaSession 在唤醒场景下仍能正常更新。
@@ -2342,7 +2476,7 @@ class AudioPlaybackService : Service() {
             ).setMethodCallHandler { call, result ->
                 when (call.method) {
                     "playerReady" -> {
-                        playerReadyEngine = engine
+                        markPlayerReady(engine)
                         Log.i(
                             TAG,
                             "headless playerReady received for engine=${System.identityHashCode(engine)}",
@@ -2390,14 +2524,7 @@ class AudioPlaybackService : Service() {
                         result.success(true)
                     }
                     "hideNotification" -> {
-                        stopForeground(STOP_FOREGROUND_REMOVE)
-                        // MD3Music fork v34：同 ACTION_STOP，前台登记撤销后复位标志。
-                        foregroundStarted = false
-                        releaseWakeLock()
-                        isNowPlaying = false
-                        isNowPlayingUpdatedAt = SystemClock.elapsedRealtime()
-                        LockScreenLyricActivity.dismiss()
-                        stopSelf()
+                        performHideNotification()
                         result.success(true)
                     }
                     "prefetchCover" -> {
@@ -2407,13 +2534,11 @@ class AudioPlaybackService : Service() {
                         result.success(true)
                     }
                     "updateBluetoothLyric" -> {
-                        currentBtLyricText = call.argument<String>("lyric") ?: ""
-                        refreshMetadata()
+                        applyBluetoothLyric(call.argument<String>("lyric") ?: "")
                         result.success(true)
                     }
                     "setBluetoothLyricEnabled" -> {
-                        bluetoothLyricEnabled = call.argument<Boolean>("enabled") ?: false
-                        refreshMetadata()
+                        applyBluetoothLyricEnabled(call.argument<Boolean>("enabled") ?: false)
                         result.success(true)
                     }
                     // 适配 CarWith：车机投屏逐句歌词——headless 无 Activity，不过 Intent，
@@ -2461,6 +2586,9 @@ class AudioPlaybackService : Service() {
                     "isFloatingLyricWindowRunning" -> {
                         result.success(FloatingLyricService.isRunning && FloatingLyricService.viewAdded)
                     }
+                    "isScreenOn" -> {
+                        result.success(ScreenStateBridge.isScreenOn(this))
+                    }
                     "hasOverlayPermission" -> {
                         result.success(
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) Settings.canDrawOverlays(this) else true
@@ -2468,12 +2596,7 @@ class AudioPlaybackService : Service() {
                     }
                     "setStatusBarLyricMode" -> {
                         val enabled = call.argument<Boolean>("enabled") ?: false
-                        val ok = FloatingLyricService.instance?.handleSetStatusBarMode(enabled) ?: true
-                        if (ok) {
-                            getSharedPreferences(FloatingLyricService.PREFS_STATUS_NAME, MODE_PRIVATE)
-                                .edit().putBoolean(FloatingLyricService.KEY_STATUS_MODE, enabled).apply()
-                        }
-                        result.success(ok)
+                        result.success(FloatingLyricChannel.applyStatusBarMode(this, enabled))
                     }
                     "startFloatingLyric" -> {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
@@ -2505,79 +2628,39 @@ class AudioPlaybackService : Service() {
                         }
                     }
                     "stopFloatingLyric" -> {
-                        try {
-                            startService(
-                                Intent(this, FloatingLyricService::class.java).apply {
-                                    action = FloatingLyricService.ACTION_STOP
-                                }
-                            )
+                        if (FloatingLyricChannel.stopRunningService()) {
                             result.success(true)
-                        } catch (e: Exception) {
-                            result.error("SERVICE_START_FAILED", e.message, null)
+                        } else {
+                            try {
+                                startService(
+                                    Intent(this, FloatingLyricService::class.java).apply {
+                                        action = FloatingLyricService.ACTION_STOP
+                                    }
+                                )
+                                result.success(true)
+                            } catch (e: Exception) {
+                                result.error("SERVICE_START_FAILED", e.message, null)
+                            }
                         }
                     }
                     "updateLyric" -> {
-                        val svc = FloatingLyricService.instance
-                        if (svc == null) {
-                            result.success(true)
-                        } else {
-                            val wordsRaw = call.argument<List<Object>>("words")
-                            val wordsJson = if (wordsRaw != null) {
-                                try {
-                                    org.json.JSONArray(wordsRaw).toString()
-                                } catch (e: Exception) {
-                                    "[]"
-                                }
-                            } else {
-                                "[]"
-                            }
-                            svc.handleUpdateLyric(
-                                call.argument<String>("lyric") ?: "",
-                                call.argument<String>("nextLyric") ?: "",
-                                call.argument<String>("placeholder") ?: "",
-                                wordsJson,
-                                call.argument<Number>("positionMs")?.toLong() ?: 0L
-                            )
-                            result.success(true)
-                        }
+                        FloatingLyricChannel.applyUpdateLyric(call)
+                        result.success(true)
                     }
                     "updateTitle" -> {
-                        // MainActivity 侧同样为空实现（FloatingLyricService 仅记录标题，窗口不再用）。
+                        // 窗口不再使用标题：MainActivity 与 headless 统一为空实现。
                         result.success(true)
                     }
                     "updateProgress" -> {
-                        FloatingLyricService.instance?.handleUpdateProgress(
-                            call.argument<Number>("position")?.toLong() ?: 0L,
-                            call.argument<Number>("duration")?.toLong() ?: 0L
-                        )
+                        FloatingLyricChannel.applyUpdateProgress(call)
                         result.success(true)
                     }
                     "setPlaying" -> {
-                        FloatingLyricService.instance?.handleSetPlaying(
-                            call.argument<Boolean>("isPlaying") ?: false
-                        )
+                        FloatingLyricChannel.applySetPlaying(call)
                         result.success(true)
                     }
                     "setDesktopLyricConfig" -> {
-                        FloatingLyricService.instance?.handleSetConfig(
-                            call.argument<Double>(FloatingLyricService.EXTRA_FONT_SIZE)?.toFloat(),
-                            call.argument<Double>(FloatingLyricService.EXTRA_DISPLAY_SCALE)?.toFloat(),
-                            call.argument<Boolean>(FloatingLyricService.EXTRA_DOUBLE_LINE),
-                            (call.argument<Any?>(FloatingLyricService.EXTRA_OPACITY) as? Number)?.toInt(),
-                            call.argument<Boolean>(FloatingLyricService.EXTRA_LOCKED),
-                            call.argument<Boolean>(FloatingLyricService.EXTRA_ALLOW_HORIZONTAL_MOVE),
-                            (call.argument<Any?>(FloatingLyricService.EXTRA_GRADIENT_START) as? Number)?.toInt(),
-                            (call.argument<Any?>(FloatingLyricService.EXTRA_GRADIENT_END) as? Number)?.toInt(),
-                            (call.argument<Any?>(FloatingLyricService.EXTRA_UNPLAYED_COLOR) as? Number)?.toInt(),
-                            (call.argument<Any?>(FloatingLyricService.EXTRA_COLOR_MODE) as? Number)?.toInt(),
-                            (call.argument<Any?>(FloatingLyricService.EXTRA_PRESET_INDEX) as? Number)?.toInt(),
-                            (call.argument<Any?>(FloatingLyricService.EXTRA_CUSTOM_GRAD_START) as? Number)?.toInt(),
-                            (call.argument<Any?>(FloatingLyricService.EXTRA_CUSTOM_GRAD_END) as? Number)?.toInt(),
-                            (call.argument<Any?>(FloatingLyricService.EXTRA_CUSTOM_UNPLAYED) as? Number)?.toInt(),
-                            call.argument<Double>(FloatingLyricService.EXTRA_STATUS_FONT_DP)?.toFloat(),
-                            (call.argument<Any?>(FloatingLyricService.EXTRA_STATUS_PORTRAIT_WIDTH_PERCENT) as? Number)?.toInt(),
-                            (call.argument<Any?>(FloatingLyricService.EXTRA_STATUS_LANDSCAPE_WIDTH_PERCENT) as? Number)?.toInt()
-                        )
+                        FloatingLyricChannel.applyDesktopConfig(call)
                         result.success(true)
                     }
                     "seekTo" -> {
@@ -3015,6 +3098,56 @@ class AudioPlaybackService : Service() {
         }
     }
 
+    /// v69：推进「会话身份账本」——showNotification 与 FGS 被拒兜底分支共用同一口径。
+    /// 仅真换歌（mediaId 非空且变化）才自增代次并清 lyric 缓存；随后缓存稳定歌曲元数据
+    /// （originalTitle/originalArtist/lastArtUrl，蓝牙歌词不能覆盖此处）。返回推进后的代次。
+    private fun advanceSessionIdentity(
+        mediaId: String,
+        title: String,
+        artist: String,
+        artUrl: String?
+    ): Long {
+        if (mediaId.isNotEmpty() && mediaId != originalMediaId) {
+            originalMediaId = mediaId
+            metadataGeneration++
+            if (currentLyricInfoMediaId.isNotEmpty() &&
+                currentLyricInfoMediaId != mediaId) {
+                currentLyricInfo = ""
+                hasLyricTranslation = false
+                lastShownLyricInfo = ""
+            }
+        }
+        originalTitle = title
+        originalArtist = artist
+        lastArtUrl = artUrl
+        return metadataGeneration
+    }
+
+    /// v69：FGS 被拒分支（showNotification 不会跑）下的账本推进 + 媒体3 先行帧。
+    /// 与 showNotification 的 prewrite 帧完全同口径（标题/清旧封面/写新封面 uri），
+    /// 但不动播放态/WakeLock/自定义按钮等其他通知链状态。
+    private fun advanceSessionIdentityForRejectedStart(
+        mediaId: String,
+        title: String,
+        artist: String,
+        artUrl: String?,
+        fallbackFilePath: String?
+    ) {
+        val gen = advanceSessionIdentity(mediaId, title, artist, artUrl)
+        val requestMediaId = mediaId.ifEmpty { originalMediaId }
+        val prewriteArtUri = normalizeSessionArtUri(artUrl ?: fallbackFilePath)
+        Log.i(
+            TAG,
+            "FGS rejected → 兜底推进会话身份 mediaIdHash=${requestMediaId.hashCode()} " +
+                "gen=$gen title=$title"
+        )
+        if (requestMediaId.isNotEmpty()) {
+            AudioPlayer.prewriteActiveSessionTitleArtist(
+                requestMediaId, gen, originalTitle, originalArtist, prewriteArtUri
+            )
+        }
+    }
+
     private fun showNotification(
         mediaId: String,
         title: String,
@@ -3027,22 +3160,12 @@ class AudioPlaybackService : Service() {
         desktopLyricEnabled: Boolean = false,
         isFavorited: Boolean = false
     ) {
-        if (mediaId.isNotEmpty() && mediaId != originalMediaId) {
-            originalMediaId = mediaId
-            metadataGeneration++
-            if (currentLyricInfoMediaId.isNotEmpty() &&
-                currentLyricInfoMediaId != mediaId) {
-                currentLyricInfo = ""
-                hasLyricTranslation = false
-                lastShownLyricInfo = ""
-            }
-        }
+        // 缓存稳定歌曲元数据。蓝牙歌词不能再覆盖 SystemUI 正在消费的同一 MediaSession。
+        // v69：身份推进抽到 advanceSessionIdentity，与「FGS 被拒」兜底分支共用同一口径，
+        // 保证 showNotification 没跑时账本也不会停在上一首。
+        advanceSessionIdentity(mediaId, title, artist, artUrl)
         val requestMediaId = mediaId.ifEmpty { originalMediaId }
         val requestGeneration = metadataGeneration
-        // 缓存稳定歌曲元数据。蓝牙歌词不能再覆盖 SystemUI 正在消费的同一 MediaSession。
-        originalTitle = title
-        originalArtist = artist
-        lastArtUrl = artUrl
         lastIsPlaying = isPlaying
         if (isPlaying && currentLyricInfo.isNotEmpty()) {
             startVivoAtomicTimer()
@@ -3444,6 +3567,7 @@ class AudioPlaybackService : Service() {
             generation == metadataGeneration
 
     override fun onDestroy() {
+        if (activeInstance === this) activeInstance = null
         unregisterCarPowerReceiver()
         receiver?.let {
             try {

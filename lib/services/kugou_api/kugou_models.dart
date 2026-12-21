@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../core/utils/artwork_url.dart';
 import '../../data/models/album.dart';
 import '../../data/models/artist.dart';
 import '../../data/models/playlist.dart';
@@ -252,7 +253,7 @@ class KugouAlbumBrief {
         break;
       }
     }
-    final rawCover = _resolveArtworkUri(rawCoverValue);
+    final rawCover = _resolveCoverUri(rawCoverValue);
 
     // 年份：优先 publish_time（秒级时间戳），否则从日期字符串取前 4 位。
     // publishtime 是 mobile_newalbum_sp 的真实字段（"YYYY-MM-DD HH:MM:SS"）。
@@ -374,7 +375,7 @@ class KugouPlaylistBrief {
         json['specialid'] ?? json['id'] ?? json['global_collection_id'] ?? '',
       ),
       name: _cleanName(json['specialname'] ?? json['name'] ?? ''),
-      coverUrl: _resolveArtworkUri(
+      coverUrl: _resolveCoverUri(
         // sizable_cover 是 /kmr/v2/albums 等接口实际返回的封面字段，
         // 与 KugouSongDetail.fromJson 保持一致的字段集
         json['sizable_cover'] ??
@@ -584,8 +585,14 @@ class KugouSongDetail {
     }) {
       if (raw is! List) return const [];
       final out = <SongArtistCredit>[];
-      for (final s in raw) {
-        if (s is! Map) continue;
+      for (final entry in raw) {
+        if (entry is! Map) continue;
+        // `/artist/audios/new`（openapi kmr/v2）与 `/krm/audio` 的 authors
+        // 条目把歌手本体放在 `base` 子对象里（已拍平的接口则直接是本体）。
+        // 不剥这层会让歌手页歌曲的 artistCredits 全空，多歌手菜单只能退回
+        // song.artistId——从其他歌手页播出的合作曲点首位歌手会跳错歌手页。
+        final base = entry['base'];
+        final s = base is Map ? base : entry;
         // 键集保持各自源的历史口径：Singers/singerinfo 只认 name/id，
         // 不把 kmr 的 author_name 混进来（否则会改变既有「退回顶层 SingerName」行为）。
         final id = (authors ? (s['author_id'] ?? '') : (s['id'] ?? ''))
@@ -802,7 +809,7 @@ class KugouSongDetail {
             json2['mixsongid'] ??
             json2['add_mixsongid'],
       ),
-      artworkUri: _resolveArtworkUri(
+      artworkUri: _resolveCoverUri(
         json2['sizable_cover'] ??
             json2['album_sizable_cover'] ??
             json2['Image'] ??
@@ -1034,7 +1041,7 @@ class KugouRank {
             '',
       ),
       name: _str(json['rankname'] ?? json['name'] ?? ''),
-      coverUrl: _resolveArtworkUri(
+      coverUrl: _resolveCoverUri(
         json['imgurl'] ??
             json['img_9'] ??
             json['banner_9'] ??
@@ -1082,7 +1089,7 @@ class KugouPlaylist {
         json['specialid'] ?? json['id'] ?? json['global_collection_id'] ?? '',
       ),
       name: _str(json['specialname'] ?? json['name'] ?? ''),
-      coverUrl: _resolveArtworkUri(
+      coverUrl: _resolveCoverUri(
         // sizable_cover 是 /kmr/v2/albums 等接口实际返回的封面字段，
         // 与 KugouSongDetail.fromJson 保持一致的字段集
         json['sizable_cover'] ??
@@ -1739,7 +1746,7 @@ class KugouAlbumDetail {
             json['name'] ??
             '',
       ),
-      coverUrl: _resolveArtworkUri(
+      coverUrl: _resolveCoverUri(
         // sizable_cover 是 /kmr/v2/albums 等接口实际返回的封面字段，
         // 与 KugouSongDetail.fromJson 保持一致的字段集
         json['sizable_cover'] ??
@@ -1952,17 +1959,27 @@ final RegExp _isoOffsetPattern = RegExp(r'[+-]\d{2}:?\d{2}$');
 String? _resolveFirstArtwork(List<dynamic> candidates) {
   for (final c in candidates) {
     if (c != null && c.toString().isNotEmpty) {
-      return _resolveArtworkUri(c);
+      return _resolveCoverUri(c);
     }
   }
   return null;
 }
 
+/// 头像/图标等非封面图：保持接口下发的 400 模板替换规则。
 String? _resolveArtworkUri(dynamic v) {
   if (v == null) return null;
   final s = v.toString();
   if (s.isEmpty) return null;
   return s.replaceAll('{size}', '400');
+}
+
+/// 封面图：Windows 默认直接取 1440（含 `{size}` 模板与旧 400 档链接），
+/// Android 保持 400 不变。
+String? _resolveCoverUri(dynamic v) {
+  if (v == null) return null;
+  final s = v.toString();
+  if (s.isEmpty) return null;
+  return resolveArtworkUriForPlatform(s, fallbackSize: 400);
 }
 
 List<KugouPlaylistBrief> _parsePlList(dynamic v) {
@@ -2872,7 +2889,7 @@ class KugouFmInfo {
     return KugouFmInfo(
       id: _str(json['fmid'] ?? json['id'] ?? json['fm_id'] ?? ''),
       name: _str(json['fmname'] ?? json['name'] ?? json['fm_name'] ?? ''),
-      coverUrl: _resolveArtworkUri(
+      coverUrl: _resolveCoverUri(
         json['imgurl'] ??
             json['img'] ??
             json['cover'] ??
@@ -2979,7 +2996,7 @@ class KugouSceneTag {
       tagId: _str(json['tag_id'] ?? json['id'] ?? ''),
       name: _str(json['tag_name'] ?? json['name'] ?? json['title'] ?? ''),
       contentType: _parseIntOrNull(json['content_type'] ?? json['types']),
-      picUrl: _resolveArtworkUri(
+      picUrl: _resolveCoverUri(
         json['pic'] ?? json['imgurl'] ?? json['img'] ?? json['cover'],
       ),
     );
@@ -3132,7 +3149,7 @@ class KugouThemeInfo {
     return KugouThemeInfo(
       id: _str(json['id'] ?? json['theme_id'] ?? ''),
       name: _str(json['name'] ?? json['theme_name'] ?? ''),
-      coverUrl: _resolveArtworkUri(
+      coverUrl: _resolveCoverUri(
         json['img'] ?? json['imgurl'] ?? json['cover'],
       ),
       songCount: _parseInt(json['songcount'] ?? json['song_count'] ?? 0),
@@ -3205,7 +3222,7 @@ class KugouSheetInfo {
       name: _str(
         json['name'] ?? json['sheet_name'] ?? json['specialname'] ?? '',
       ),
-      coverUrl: _resolveArtworkUri(
+      coverUrl: _resolveCoverUri(
         json['img'] ??
             json['imgurl'] ??
             json['cover'] ??
@@ -3275,7 +3292,7 @@ class KugouYouthChannel {
             json['title'] ??
             '',
       ),
-      coverUrl: _resolveArtworkUri(
+      coverUrl: _resolveCoverUri(
         json['channel_avatar'] ??
             json['channel_cover'] ??
             json['channel_icon'] ??
@@ -3325,7 +3342,7 @@ class KugouLongAudioAlbum {
             json['title'] ??
             '',
       ),
-      coverUrl: _resolveArtworkUri(
+      coverUrl: _resolveCoverUri(
         json['sizable_cover'] ??
             json['img'] ??
             json['imgurl'] ??
@@ -3406,7 +3423,7 @@ class KugouLongAudioAudio {
           ),
         ),
       ),
-      artworkUri: _resolveArtworkUri(
+      artworkUri: _resolveCoverUri(
         unionCover ?? json['img'] ?? json['imgurl'] ?? json['cover'],
       ),
       albumAudioId: _strNull(json['album_audio_id']),

@@ -56,6 +56,17 @@ const List<DiscoverSection> kConceptCardSections = [
   DiscoverSection.conceptCard10,
 ];
 
+/// 全平台默认隐藏的概念卡片槽位：概念卡片 5~8。
+///
+/// 冷启动默认只展示前四张概念卡片；旧存档（v<5）加载时也会并入这些默认隐藏项，
+/// 用户之后可在编辑态「添加组件」逐个恢复。
+const Set<DiscoverSection> kDefaultHiddenConceptCardSlots = {
+  DiscoverSection.conceptCard5,
+  DiscoverSection.conceptCard6,
+  DiscoverSection.conceptCard7,
+  DiscoverSection.conceptCard8,
+};
+
 /// 某槽位是否属于概念发现卡片。
 bool isConceptCardSection(DiscoverSection section) =>
     kConceptCardSections.contains(section);
@@ -243,12 +254,12 @@ class DiscoverSectionConfig {
           DiscoverSection.conceptCard10,
           DiscoverSection.discoveryCards,
         ],
-        // 卡片槽位自身默认可见（不进 hidden），由整组开关 discoveryCards 统一
-        // 控制显隐：组关时 visible 过滤掉全部槽位，组开时槽位自然显示。用户仍可
-        // 单独隐藏某个槽位（显式写入 hidden）。组默认开启，故槽位冷启动即渲染。
         hidden: {
           DiscoverSection.conceptNewSong,
         },
+        // 全平台默认隐藏概念卡片 5~8，避免冷启动铺出过多整行概念卡片；
+        // 用户可在编辑态「添加组件」里按需找回。前四张默认展示。
+        hiddenCardSlots: kDefaultHiddenConceptCardSlots,
         // 安卓四个默认 2×1 矩形使用圆角外形（恢复默认后同样回落圆角）。
         shapes: {
           DiscoverSection.daily: DiscoverCardShape.rounded,
@@ -320,6 +331,7 @@ class DiscoverSectionConfig {
       cardUiSections: cardUiSections,
       shapes: shapes,
       rotations: Map.unmodifiable(next),
+      hiddenCardSlots: hiddenCardSlots,
     );
   }
 
@@ -341,10 +353,18 @@ class DiscoverSectionConfig {
   DiscoverCardShape displayShapeFor(DiscoverSection section) =>
       shapeSelectableFor(section) ? shapeOf(section) : DiscoverCardShape.rounded;
 
-  /// 平台默认档位：Windows 便携版默认全部整行列表，其余平台沿用模块默认档
-  /// （安卓为私人 FM 整行 + 四个 2×1 矩形两两一行）。
-  static DiscoverSectionSize platformDefaultSizeOf(DiscoverSection section) =>
-      isWindowsDesktop ? DiscoverSectionSize.full : section.defaultSize;
+  /// 平台默认档位：
+  /// - Windows 便携版：每日推荐与新歌速递并排为 2×1，其余模块整行
+  ///   （私人 FM、新碟上架、刷歌推荐、概念卡片全整行）；
+  /// - 其余平台沿用模块默认档（安卓为私人 FM 整行 + 四个 2×1 矩形两两一行）。
+  static DiscoverSectionSize platformDefaultSizeOf(DiscoverSection section) {
+    if (!isWindowsDesktop) return section.defaultSize;
+    return switch (section) {
+      DiscoverSection.daily ||
+      DiscoverSection.newSongs => DiscoverSectionSize.wide,
+      _ => DiscoverSectionSize.full,
+    };
+  }
 
   /// 某模块的档位（永远落在 allowedSizes 内）。
   DiscoverSectionSize sizeOf(DiscoverSection section) => section
@@ -463,14 +483,13 @@ class DiscoverSectionConfig {
           sizes[section] = parsed.isEmpty ? section.defaultSize : parsed.first;
         }
       }
-      // Windows 便携版默认布局从四宫格宽档改为全整行列表：旧存档里仍是旧默认
-      // 宽档的模块一次性迁移为整行，保留用户显式选过的其它档位。
-      if (isWindowsDesktop && savedVersion < 3) {
-        for (final entry in sizes.entries) {
-          if (entry.key.defaultSize == DiscoverSectionSize.wide &&
-              entry.value == DiscoverSectionSize.wide) {
-            sizes[entry.key] = DiscoverSectionSize.full;
-          }
+      // Windows 便携版默认布局从四宫格改为全整行列表：旧存档（v<4）里的
+      // 所有非 FM 模块档位一次性迁移为整行，保留顺序/显隐/卡片 UI；之后用户
+      // 主动调整并保存（v4）的档位不再覆盖。
+      if (isWindowsDesktop && savedVersion < 4) {
+        for (final section in DiscoverSection.values) {
+          if (section == DiscoverSection.personalFm) continue;
+          sizes[section] = DiscoverSectionSize.full;
         }
       }
       final cardUiSections = <DiscoverSection>{};
@@ -535,6 +554,11 @@ class DiscoverSectionConfig {
           }
         }
       }
+      // 全平台新默认：概念卡片 5~8 默认隐藏。旧存档（v<5）一次性并入，
+      // 之后用户主动恢复并保存（v5）的选择不再被覆盖。
+      if (savedVersion < 5) {
+        hiddenCardSlots.addAll(kDefaultHiddenConceptCardSlots);
+      }
       return DiscoverSectionConfig(
         order: List.unmodifiable(order),
         hidden: Set.unmodifiable(hidden),
@@ -552,7 +576,7 @@ class DiscoverSectionConfig {
   Future<void> save() async {
     final prefs = await SharedPreferences.getInstance();
     final saved = await prefs.setString(preferenceKey, jsonEncode({
-      'v': 3,
+      'v': 5,
       'order': order.map((section) => section.name).toList(),
       'hidden': hidden.map((section) => section.name).toList(),
       'sizes': {
@@ -677,6 +701,7 @@ class DiscoverSectionConfig {
       cardUiSections: cardUiSections,
       shapes: forceRounded ? Map.unmodifiable(nextShapes) : shapes,
       rotations: forceRounded ? Map.unmodifiable(nextRotations) : rotations,
+      hiddenCardSlots: hiddenCardSlots,
     );
   }
 

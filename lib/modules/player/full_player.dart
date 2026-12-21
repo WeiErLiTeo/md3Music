@@ -4268,17 +4268,19 @@ class _FullPlayerState extends State<FullPlayer>
                 const PlaybackStatusFeedback(),
                 // 与上方 tab 内容拉开距离：进度条拖动时时间标签会向上浮出 16px
                 SizedBox(height: isExpanded ? 4 : 8),
-                // P0: 进度条监听 positionNotifier（高频 200ms）+ provider（duration 等低频），
-                // 不再因 positionStream 触发 _buildControls 整体重建
+                // P0: 进度条只在低频变化（provider：duration 等 + 提示 notifier + 波浪开关）
+                // 时重建；高频 position 上报改由进度条内部 positionListenable 校准，
+                // 不再 5Hz 重建整棵 PlayerSeekBar widget
                 ListenableBuilder(
                   listenable: Listenable.merge([
-                    playerProvider.positionNotifier,
                     playerProvider,
                     // 进度条波浪回退开关：切换即重建进度条，不需要 setState
                     kSeekBarWaveEnabled,
                     // 「音频过渡中」提示：交叉淡化起止只改这一个 notifier，
                     // 不必让整页 provider 通知跟着走（见 playback_hint_pills.dart）
                     playerProvider.crossfadeActiveNotifier,
+                    // AutoMix 具体过渡文案（如对拍 BPM）：只在过渡起止变化
+                    playerProvider.automixHintNotifier,
                     // 「伴唱中」提示：伴唱开关只改这一个 notifier
                     playerProvider.accompanyActiveNotifier,
                     // 「伴唱加载中」提示：加载阶段只改这一个 notifier
@@ -4496,6 +4498,10 @@ class _FullPlayerState extends State<FullPlayer>
       position: position,
       duration: duration,
       isPlaying: playerProvider.isPlaying,
+      // 高频位置上报（~5Hz）只校准内部展示基准，不触发整棵进度条重建
+      positionListenable: playerProvider.positionNotifier,
+      // Zen 模式下控制 chrome 隐藏：显式告知不可见，停掉进度驱动/波浪节拍
+      visible: !_zenMode,
       // MD3 皮肤：3px 轨道 + 末端 stop indicator
       md3Style: true,
       // 设置项「进度条波浪起伏」：关闭即回退到直线形态（不订阅共享节拍）

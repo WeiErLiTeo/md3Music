@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:md3music/data/models/song.dart';
@@ -27,6 +29,32 @@ Future<void> _pumpToPlaying(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('暂停淡出期间 isPauseFadingOut=true（音频仍在播），淡出结束清除', () async {
+    SharedPreferences.setMockInitialValues({
+      'settings_pause_fade_enabled': true,
+    });
+    final audio = ControlledAudioService();
+    AudioServiceLoader.setTestOverride(() async => audio);
+    final player = PlayerProvider();
+    try {
+      await _pumpToPlaying(player, audio);
+      final volumeChanged = Completer<void>();
+      audio.player.volumeChanged = volumeChanged;
+      final pauseFuture = player.pause();
+      await volumeChanged.future.timeout(const Duration(seconds: 2));
+      expect(player.isPlaying, isFalse, reason: 'UI 暂停态仍应立即生效');
+      expect(player.isPauseFadingOut, isTrue,
+          reason: '淡出斜坡期间音频仍在播放，逐字歌词需继续平滑推进');
+      await pauseFuture;
+      expect(player.isPauseFadingOut, isFalse, reason: '淡出结束必须清除标记');
+      expect(audio.playing, isFalse);
+    } finally {
+      player.dispose();
+      await audio.dispose();
+      AudioServiceLoader.setTestOverride(null);
+    }
+  });
 
   test('恢复播放淡入：从 0.01 起步并单调升到目标音量（暂停完成后恢复）', () async {
     SharedPreferences.setMockInitialValues({

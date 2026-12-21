@@ -1,3 +1,4 @@
+import '../../core/utils/artwork_url.dart';
 import '../../data/models/album.dart';
 import '../../data/models/song.dart';
 
@@ -218,7 +219,7 @@ int _firstPositiveInt(Iterable<dynamic> candidates) {
 String? _cover(Iterable<dynamic> candidates) {
   final raw = _firstString(candidates);
   if (raw == null) return null;
-  var s = raw.replaceAll('{size}', '400');
+  var s = raw;
   if (s.startsWith('//')) s = 'https:$s';
-  return s;
+  return resolveArtworkUriForPlatform(s, fallbackSize: 400);
 }

@@ -6,41 +6,15 @@ import 'dart:ui' as ui;
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../core/platform_capabilities.dart';
 import '../core/services/artwork_quality_gate.dart';
 import '../core/services/local_artwork_cache.dart';
+import '../core/utils/artwork_url.dart';
 import '../core/utils/local_media_path.dart';
 import '../providers/song_match_provider.dart';
 
-/// 播放页封面使用的酷狗高清档；列表缩略图仍保留接口下发的 400 档。
-const int kPlayerArtworkHighResolution = 1440;
-
-/// 把酷狗 `stdmusic/<size>/...` 的小尺寸封面升到播放页高清档。
-///
-/// 只处理 `imge.kugou.com` / `imgessl.kugou.com` 上明确带数字尺寸段的 URL：
-/// - 小于 1440 的尺寸替换为 1440；
-/// - 已是 1440 或更高、无尺寸段原图、其他域名均原样返回；
-/// - 非 HTTP(S)（local/content/file）也原样返回。
-String? playerArtworkDisplayUri(
-  String? raw, {
-  bool highResolution = true,
-}) {
-  if (raw == null || raw.isEmpty || !highResolution) return raw;
-  final uri = Uri.tryParse(raw.trim());
-  if (uri == null ||
-      !uri.hasScheme ||
-      (uri.scheme != 'http' && uri.scheme != 'https') ||
-      (uri.host != 'imge.kugou.com' && uri.host != 'imgessl.kugou.com')) {
-    return raw;
-  }
-  final segments = uri.pathSegments;
-  final index = segments.indexOf('stdmusic');
-  if (index < 0 || index + 1 >= segments.length) return raw;
-  final size = int.tryParse(segments[index + 1]);
-  if (size == null || size >= kPlayerArtworkHighResolution) return raw;
-  final upgraded = List<String>.of(segments);
-  upgraded[index + 1] = kPlayerArtworkHighResolution.toString();
-  return uri.replace(pathSegments: upgraded).toString();
-}
+export '../core/utils/artwork_url.dart'
+    show kPlayerArtworkHighResolution, playerArtworkDisplayUri;
 
 /// 播放器专用封面图组件，支持所有 artworkUri 类型。
 ///
@@ -127,11 +101,18 @@ class _PlayerArtworkImageState extends State<PlayerArtworkImage> {
   /// 音频 ready 后允许升级；高清失败回落原 URL 前不清掉这个标记。
   bool _highResolutionRequested = false;
 
+  /// Windows 默认所有封面直接请求 1440，不等音频 ready 门控；
+  /// Android 仍按原有「先 400，ready 后升级」规则。
   bool get _wantsHighResolution =>
-      widget.highResolution &&
+      (isWindowsDesktop || widget.highResolution) &&
       _highResolutionRequested &&
       !artwork400OnlyEnabled.value &&
       !_fallbackToOriginalUri;
+
+  /// Windows 上入口 URL 可能已是 1440（解析器提前升级），内部仍以 400 为
+  /// 低档基准，供用户 400 开关与高清失败兜底使用；Android 保持原样。
+  String _sourceUriFor(String rawUri) =>
+      isWindowsDesktop ? (playerArtworkLowResolutionUri(rawUri) ?? rawUri) : rawUri;
 
   void _noteUriChanged() {
     if (widget.artworkUri != _attemptUri) {
@@ -141,10 +122,11 @@ class _PlayerArtworkImageState extends State<PlayerArtworkImage> {
       _requestedUri = null;
       _fallbackToOriginalUri = false;
       _fallbackScheduled = false;
-      _highResolutionRequested =
-          widget.highResolution &&
-          artworkHighResolutionAllowed.value &&
-          !artwork400OnlyEnabled.value;
+      _highResolutionRequested = isWindowsDesktop
+          ? true
+          : widget.highResolution &&
+              artworkHighResolutionAllowed.value &&
+              !artwork400OnlyEnabled.value;
       _retryTimer?.cancel();
       _retryTimer = null;
     }
@@ -187,9 +169,10 @@ class _PlayerArtworkImageState extends State<PlayerArtworkImage> {
     super.initState();
     artworkHighResolutionAllowed.addListener(_onAudioReadyChanged);
     artwork400OnlyEnabled.addListener(_on400OnlyChanged);
-    if (widget.highResolution &&
-        artworkHighResolutionAllowed.value &&
-        !artwork400OnlyEnabled.value) {
+    if (isWindowsDesktop ||
+        (widget.highResolution &&
+            artworkHighResolutionAllowed.value &&
+            !artwork400OnlyEnabled.value)) {
       _highResolutionRequested = true;
     }
   }
@@ -206,7 +189,7 @@ class _PlayerArtworkImageState extends State<PlayerArtworkImage> {
   }
 
   void _on400OnlyChanged() {
-    if (!mounted || !widget.highResolution) return;
+    if (!mounted || (!isWindowsDesktop && !widget.highResolution)) return;
     if (artwork400OnlyEnabled.value) {
       _retryTimer?.cancel();
       _retryTimer = null;
@@ -222,8 +205,10 @@ class _PlayerArtworkImageState extends State<PlayerArtworkImage> {
       _retryScheduled = false;
       _retryTimer?.cancel();
       _retryTimer = null;
-      // 若当前仍在装载/缓冲，继续保持 400，等 ready 信号再升级。
-      _highResolutionRequested = artworkHighResolutionAllowed.value;
+      // 若当前仍在装载/缓冲，继续保持 400，等 ready 信号再升级；
+      // Windows 默认直取 1440，不受音频 ready 门控影响。
+      _highResolutionRequested =
+          isWindowsDesktop ? true : artworkHighResolutionAllowed.value;
     });
   }
 
@@ -310,8 +295,9 @@ class _PlayerArtworkImageState extends State<PlayerArtworkImage> {
     }
     // 内嵌封面缺失或偏好在线：用匹配到的在线封面
     if (hasMatchedUri) {
+      final sourceUri = _sourceUriFor(matchedUri);
       final displayUri = playerArtworkDisplayUri(
-        matchedUri,
+        sourceUri,
         highResolution: _wantsHighResolution,
       )!;
       _requestedUri = displayUri;
@@ -322,12 +308,13 @@ class _PlayerArtworkImageState extends State<PlayerArtworkImage> {
         height: widget.isFill ? double.infinity : null,
         fit: widget.fit,
         memCacheWidth: decodeWidth,
-        placeholder: (_, _) => displayUri != matchedUri
-            ? _originalNetworkCover(matchedUri, decodeWidth, bg, icon, iSize)
-            : _placeholder(bg, icon, iSize),
+        placeholder: (_, _) =>
+            displayUri != sourceUri && !isWindowsDesktop
+                ? _originalNetworkCover(sourceUri, decodeWidth, bg, icon, iSize)
+                : _placeholder(bg, icon, iSize),
         errorWidget: (_, _, _) {
           // 在线封面加载失败：高清档先回退原 400，再按原策略重试/回落内嵌。
-          _scheduleOriginalUriFallback(displayUri, matchedUri);
+          _scheduleOriginalUriFallback(displayUri, sourceUri);
           _scheduleHttpRetry(displayUri);
           if (_embeddedBytes != null) {
             return Image.memory(
@@ -338,9 +325,9 @@ class _PlayerArtworkImageState extends State<PlayerArtworkImage> {
               cacheWidth: decodeWidth,
             );
           }
-          if (displayUri != matchedUri) {
+          if (displayUri != sourceUri) {
             return _originalNetworkCover(
-              matchedUri,
+              sourceUri,
               decodeWidth,
               bg,
               icon,
@@ -476,8 +463,9 @@ class _PlayerArtworkImageState extends State<PlayerArtworkImage> {
 
     // http(s):// 在线封面：用 CachedNetworkImage（带磁盘缓存）
     if (uri.startsWith('http://') || uri.startsWith('https://')) {
+      final sourceUri = _sourceUriFor(uri);
       final displayUri = playerArtworkDisplayUri(
-        uri,
+        sourceUri,
         highResolution: _wantsHighResolution,
       )!;
       _requestedUri = displayUri;
@@ -489,14 +477,29 @@ class _PlayerArtworkImageState extends State<PlayerArtworkImage> {
         height: widget.isFill ? double.infinity : null,
         fit: widget.fit,
         memCacheWidth: decodeWidth,
-        placeholder: (_, _) => displayUri != uri
-            ? _originalNetworkCover(uri, decodeWidth, bg, icon, iSize)
-            : _placeholder(bg, icon, iSize),
+        // Windows 默认直接请求 1440，不再先加载 400 占位图；只有高清失败后
+        // 才由 errorWidget 兜底回退到 400。
+        placeholder: (_, _) =>
+            displayUri != sourceUri && !isWindowsDesktop
+                ? _originalNetworkCover(
+                    sourceUri,
+                    decodeWidth,
+                    bg,
+                    icon,
+                    iSize,
+                  )
+                : _placeholder(bg, icon, iSize),
         errorWidget: (_, _, _) {
-          _scheduleOriginalUriFallback(displayUri, uri);
+          _scheduleOriginalUriFallback(displayUri, sourceUri);
           _scheduleHttpRetry(displayUri);
-          if (displayUri != uri) {
-            return _originalNetworkCover(uri, decodeWidth, bg, icon, iSize);
+          if (displayUri != sourceUri) {
+            return _originalNetworkCover(
+              sourceUri,
+              decodeWidth,
+              bg,
+              icon,
+              iSize,
+            );
           }
           return _placeholder(bg, icon, iSize);
         },
@@ -547,7 +550,15 @@ class _PlayerArtworkImageState extends State<PlayerArtworkImage> {
 void preloadPlayerArtwork(String? url) {
   // 相邻歌曲只预取接口下发的 400 档；等它真正成为当前歌曲并 ready 后，
   // 播放页组件才按网络状况升级，避免预加载阶段与音频抢带宽。
-  final displayUri = playerArtworkDisplayUri(url, highResolution: false);
+  // Windows 默认直取 1440，预加载也直接取 1440，避免缓存键不一致导致二次下载。
+  final highResolution = isWindowsDesktop && !artwork400OnlyEnabled.value;
+  final source = isWindowsDesktop
+      ? (playerArtworkLowResolutionUri(url) ?? url)
+      : url;
+  final displayUri = playerArtworkDisplayUri(
+    source,
+    highResolution: highResolution,
+  );
   if (displayUri == null || displayUri.isEmpty) return;
   if (displayUri.startsWith('http://') || displayUri.startsWith('https://')) {
     preloadArtworkImage(CachedNetworkImageProvider(displayUri));
@@ -653,7 +664,16 @@ ImageProvider<Object>? coverPrewarmProviderFor({
 }) {
   // 转场预热/就绪探测只服务当前已显示的 400 封面；高清升级由播放页组件在
   // 音频 ready 后自行发起，避免迷你条/相邻歌曲提前消耗高清流量。
-  final uri = playerArtworkDisplayUri(artworkUri, highResolution: false);
+  // Windows 默认直接显示 1440，预热必须使用同一档位才能命中渲染缓存键。
+  final highResolution = isWindowsDesktop && !artwork400OnlyEnabled.value;
+  var source = artworkUri;
+  if (isWindowsDesktop) {
+    source = playerArtworkLowResolutionUri(source);
+  }
+  final uri = playerArtworkDisplayUri(
+    source,
+    highResolution: highResolution,
+  );
   if (uri == null || uri.isEmpty) return null;
   if (uri.startsWith('http://') || uri.startsWith('https://')) {
     return ResizeImage.resizeIfNeeded(

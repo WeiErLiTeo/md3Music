@@ -258,13 +258,13 @@ class _SettingsPageState extends State<SettingsPage>
   bool _useCoverSeedColor = false;
   // Apple Music 风格播放页开关（默认关闭，开启后用 AM 风格 FullPlayer）
   bool _useAmStylePlayer = false;
-  bool _useGaussianBlur = false;
+  bool _useGaussianBlur = true;
   bool _useArtistPhotoBackground = false;
   int _artistPhotoInterval = 15;
   double _artistPhotoOpacity = 0.55;
-  bool _useGlowEffect = false;
+  bool _useGlowEffect = true;
   // 辉光字符缩放：关闭后强调字不再放大与左右外扩，只留上浮与辉光呼吸
-  bool _lyricGlowCharScale = true;
+  bool _lyricGlowCharScale = false;
   // 歌词字体柔边抗锯齿（默认关闭）
   bool _lyricSoftEdge = false;
   bool _useFlowingBackground = false;
@@ -272,18 +272,18 @@ class _SettingsPageState extends State<SettingsPage>
       FlowingBackgroundStyle.classic;
   // 梨形网格背景模糊强度倍率（相对基准 σ；0.5~4.0，默认 2.5）
   double _pearMeshBlurScale = kPearMeshDefaultBlurScale;
-  bool _useDuetLayout = false;
+  bool _useDuetLayout = true;
   // AM 歌词整体水平位置（默认置左）；与 _useDuetLayout 互斥。
   LyricPosition _lyricPosition = LyricPosition.left;
   bool _lyricEcoMode = false;
-  bool _lyricDynamicColor = false;
-  // 当前行以上的行是否跟随已播颜色（独立开关，默认关闭）
-  bool _lyricAboveLinesPlayedColor = false;
+  bool _lyricDynamicColor = true;
+  // 当前行以上的行是否跟随已播颜色（独立开关，默认开启）
+  bool _lyricAboveLinesPlayedColor = true;
   // 动态颜色赋色方式（整行赋色 / 渐变赋色）：下拉仅在「歌词动态颜色」开启时
   // 展示，切换即时生效；默认整行赋色（历史行为）
   LyricFillStyle _lyricFillStyle = LyricFillStyle.lineUniform;
   // 平衡行换行：AM / MD 各一套独立偏好（key 不同，互不影响）
-  bool _lyricLineBalanceAm = false;
+  bool _lyricLineBalanceAm = true;
   bool _lyricLineBalanceMd3 = false;
   // 中英文自动间距（P2-3）：当前仅 AM 歌词接入
   bool _lyricAutoSpaceAm = true;
@@ -5735,7 +5735,7 @@ class _SettingsPageState extends State<SettingsPage>
           builder: (context, value, _) {
             return AppSwitchTile(
               title: const Text('降低封面画质为400x400'),
-              subtitle: const Text('默认封面画质为1440x1440，缩略图400x400'),
+              subtitle: const Text('默认封面画质为1440x1440'),
               value: value,
               onChanged: (enabled) {
                 // ignore: discarded_futures

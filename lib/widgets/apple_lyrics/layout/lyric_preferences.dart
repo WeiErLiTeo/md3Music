@@ -465,14 +465,14 @@ class LyricPreferences extends ChangeNotifier {
   static double get defaultCascadeDecayXForCurrentPlatform =>
       Platform.isWindows || Platform.isAndroid ? 1.00 : defaultCascadeDecayX;
 
-  /// 辉光固定时长（默认 500ms，范围 100~900 关于 500 对称）。
-  /// 下沿从原来的 500 放宽到 100，让默认值居中而不是贴死在滑条最左端。
+  /// 辉光固定时长（默认 1000ms，Android/Windows 范围 100~2000ms）。
+  /// 下沿从原来的 500 放宽到 100，上沿拓展到 2000ms 以覆盖慢歌长音。
   static double get minGlowFixedThresholdMsForCurrentPlatform =>
       Platform.isWindows || Platform.isAndroid ? 100 : minGlowFixedThresholdMs;
   static double get maxGlowFixedThresholdMsForCurrentPlatform =>
-      Platform.isWindows || Platform.isAndroid ? 900 : maxGlowFixedThresholdMs;
+      maxGlowFixedThresholdMs;
   static double get defaultGlowFixedThresholdMsForCurrentPlatform =>
-      Platform.isWindows || Platform.isAndroid ? 500 : defaultGlowFixedThresholdMs;
+      defaultGlowFixedThresholdMs;
 
   /// 歌词模糊强度（默认 1.0，范围 0.5~1.5 关于 1.0 对称）。
   /// 下沿保留 0.5（再小等于关闭模糊的死档）；上沿由 2.0 收到 1.5，
@@ -594,8 +594,8 @@ class LyricPreferences extends ChangeNotifier {
   /// 0.15 = 历史行为（85% 白 + 15% 封面提取色），确保升级后视觉不变。
   static const double defaultDynamicColorMixRatio = 0.15;
 
-  /// 上方已播行是否跟随已播颜色的默认值（默认关闭 = 历史行为）。
-  static const bool defaultUseAboveLinesPlayedColor = false;
+  /// 上方已播行是否跟随已播颜色的默认值（默认开启）。
+  static const bool defaultUseAboveLinesPlayedColor = true;
 
   // ============== 歌词辉光强度 ==============
 
@@ -621,10 +621,9 @@ class LyricPreferences extends ChangeNotifier {
 
   /// 辉光字符缩放开关默认值。
   ///
-  /// true = 历史行为：强调字凸起时放大（最高 1.12×）并左右外扩。
-  /// false = 只停掉放大与水平外扩，仍保留上浮、正弦浮层与辉光呼吸——
-  /// 让不喜欢"字被顶大"的用户能保留发光但不要弹跳。
-  static const bool defaultGlowCharScale = true;
+  /// false = 默认关闭：只停掉放大与水平外扩，仍保留上浮、正弦浮层与辉光呼吸。
+  /// true = 强调字凸起时放大（最高 1.12×）并左右外扩。
+  static const bool defaultGlowCharScale = false;
 
   // ============== 字体柔边抗锯齿开关 ==============
 
@@ -750,7 +749,7 @@ class LyricPreferences extends ChangeNotifier {
 
   /// 中英文自动间距默认值：**开启**。
   ///
-  /// 与 `lineBalance`（默认关）不同：自动间距是纯排版修正，不改变行数与
+  /// 与 `lineBalance`（默认开）不同：自动间距是纯排版修正，不改变行数与
   /// 断行策略，只在已有文字之间插入视觉间隙，对既有用户无破坏性影响。
   static const bool defaultAutoSpace = true;
   static const String _keyEcoMode = 'lyric_eco_mode';
@@ -794,21 +793,21 @@ class LyricPreferences extends ChangeNotifier {
   // 整体字号偏移（P2-8）：只缩放派生字号，不改主行字号
   double _textSizeOffset = defaultTextSizeOffset;
   int _fontWeight = defaultFontWeightForCurrentPlatform;
-  bool _useGaussianBlur = false;
+  bool _useGaussianBlur = true;
   // 歌词模糊强度倍数（默认 1.0 = 历史行为）
   double _blurIntensity = defaultBlurIntensityForCurrentPlatform;
   // 模糊等级交叉淡入淡出（默认关闭 = 保持原有硬切）
   bool _blurLevelCrossfade = false;
   // 交叉淡入淡出时长（ms，默认 500）
   double _blurLevelFadeMs = defaultBlurLevelFadeMs;
-  // 提前换行（默认关闭 = 严格按 next.startTime 切行）
-  bool _earlyLineSwitch = false;
+  // 提前换行（默认开启）
+  bool _earlyLineSwitch = true;
   // 当前行入场时旧模糊图的褪去时长（ms，默认 600）
   double _entryBlurFadeMs = defaultEntryBlurFadeMs;
-  bool _useGlowEffect = false;
+  bool _useGlowEffect = true;
   // 辉光强度倍数（默认 1.0 = 历史行为）
   double _glowIntensity = defaultGlowIntensityForCurrentPlatform;
-  // 辉光字符缩放开关（默认开启 = 历史行为：凸起放大 + 左右外扩）
+  // 辉光字符缩放开关（默认关闭：只停掉放大与左右外扩，保留上浮与辉光）
   bool _glowCharScale = defaultGlowCharScale;
   // 字体柔边抗锯齿（默认关闭 = 保持历史锐利字形）
   bool _softEdgeAntiAlias = defaultSoftEdgeAntiAlias;
@@ -816,11 +815,11 @@ class LyricPreferences extends ChangeNotifier {
   FlowingBackgroundStyle _flowingBackgroundStyle =
       FlowingBackgroundStyle.classic;
   double _pearMeshBlurScale = kPearMeshDefaultBlurScale;
-  bool _useDuetLayout = false;
+  bool _useDuetLayout = true;
   // 歌词整体水平位置默认置左（与改造前的 defaultAlign 行为一致）。
   LyricPosition _lyricPosition = LyricPosition.left;
-  // 平衡行换行默认关闭：保持歌词布局的原始自动换行行为。
-  bool _lineBalance = false;
+  // 平衡行换行默认开启。
+  bool _lineBalance = true;
   // 中英文自动间距（P2-3，默认开启：纯排版修正，不改断行策略）
   bool _autoSpace = defaultAutoSpace;
   bool _showTranslation = true;
@@ -832,11 +831,11 @@ class LyricPreferences extends ChangeNotifier {
   ui.Color? _customTextColor;
   // 歌词省电模式默认关闭。
   bool _ecoMode = false;
-  // 动态字体颜色默认关闭，仅 AM 播放器可用。
-  bool _useDynamicLyricColor = false;
+  // 动态字体颜色默认开启，仅 AM 播放器可用。
+  bool _useDynamicLyricColor = true;
   // 动态颜色混色比例（默认 0.15 = 历史行为：85% 白 + 15% 封面提取色）
   double _dynamicColorMixRatio = defaultDynamicColorMixRatioForCurrentPlatform;
-  // 当前行以上的行是否跟随当前行已播颜色（默认关闭）
+  // 当前行以上的行是否跟随当前行已播颜色（默认开启）
   bool _useAboveLinesPlayedColor = defaultUseAboveLinesPlayedColor;
   // 辉光触发阈值系数（默认 1.2）：触发阈值 = 歌词字长中位数 × 该系数
   double _glowThresholdFactor = defaultGlowThresholdFactorForCurrentPlatform;
@@ -948,7 +947,7 @@ class LyricPreferences extends ChangeNotifier {
 
   /// 「提前换行」：当前行逐字完成后预先把布局/滚动换到下一行，
   /// 但冻结清晰层与缩放，等真实音频边界（字内渐变开始）才激活。
-  /// 默认关闭；仅 KRC 逐字行生效，LRC 保持原行为。
+  /// 默认开启；仅 KRC 逐字行生效，LRC 保持原行为。
   bool get earlyLineSwitch => _earlyLineSwitch;
 
   /// 当前行入场时旧模糊图的褪去时长（ms）。
@@ -966,7 +965,7 @@ class LyricPreferences extends ChangeNotifier {
   /// 只影响亮度、不改剖面半径，保证"贴笔画"的光形不随强度变形。
   double get glowIntensity => _glowIntensity;
 
-  /// 辉光字符缩放开关（默认 true = 历史行为）。
+  /// 辉光字符缩放开关（默认 false）。
   ///
   /// 只控制强调字凸起时的**放大**（`EmphasizeState.scale`）与**水平外扩**
   /// （`EmphasizeState.offsetXEm`）。关闭后字符尺寸与横向位置不变，
@@ -1002,7 +1001,7 @@ class LyricPreferences extends ChangeNotifier {
   /// 仅在 [useDuetLayout] 关闭时生效；对唱开启时逐行对齐优先。
   LyricPosition get lyricPosition => _lyricPosition;
 
-  /// 平衡行换行是否开启（默认关闭）。
+  /// 平衡行换行是否开启（默认开启）。
   ///
   /// 开启后长歌词行的断点由 `LyricWrapPlanner` 用 DP 求「各行宽度最均匀」的方案；
   /// 关闭则退回旧的「累加宽度超可用宽即换行」贪心（行为与改造前逐字一致）。
@@ -1030,7 +1029,7 @@ class LyricPreferences extends ChangeNotifier {
   /// 歌词省电模式是否开启（默认关闭）。
   bool get ecoMode => _ecoMode;
 
-  /// 歌词动态字体颜色是否开启（默认关闭，仅 AM 播放器生效）。
+  /// 歌词动态字体颜色是否开启（默认开启，仅 AM 播放器生效）。
   bool get useDynamicLyricColor => _useDynamicLyricColor;
 
   /// 动态颜色混色比例（范围 [minDynamicColorMixRatio]~[maxDynamicColorMixRatio]）。
@@ -1039,7 +1038,7 @@ class LyricPreferences extends ChangeNotifier {
   /// （保留色相与饱和度）保证深色背景可读。默认 0.15 = 历史观感。
   double get dynamicColorMixRatio => _dynamicColorMixRatio;
 
-  /// 当前行以上的行是否使用与当前行已播字相同的颜色（默认关闭）。
+  /// 当前行以上的行是否使用与当前行已播字相同的颜色（默认开启）。
   ///
   /// 开启后「已播行」不再用主题默认歌词色，而是复用当前行的高亮色
   /// （含高斯模糊层）；颜色来源仍由 [useDynamicLyricColor] /
@@ -1234,12 +1233,12 @@ class LyricPreferences extends ChangeNotifier {
         (prefs.getInt(_keyFontWeight) ?? defaultFontWeightForCurrentPlatform)
             .clamp(minFontWeightForCurrentPlatform,
                 maxFontWeightForCurrentPlatform);
-    _useGaussianBlur = prefs.getBool(_keyUseGaussianBlur) ?? false;
+    _useGaussianBlur = prefs.getBool(_keyUseGaussianBlur) ?? true;
     _blurLevelCrossfade = prefs.getBool(_keyBlurLevelCrossfade) ?? false;
     _blurLevelFadeMs = (prefs.getDouble(_keyBlurLevelFadeMs) ??
             defaultBlurLevelFadeMs)
         .clamp(minBlurLevelFadeMs, maxBlurLevelFadeMs);
-    _earlyLineSwitch = prefs.getBool(_keyEarlyLineSwitch) ?? false;
+    _earlyLineSwitch = prefs.getBool(_keyEarlyLineSwitch) ?? true;
     _entryBlurFadeMs = (prefs.getDouble(_keyEntryBlurFadeMs) ??
             defaultEntryBlurFadeMs)
         .clamp(minEntryBlurFadeMs, maxEntryBlurFadeMs);
@@ -1248,7 +1247,7 @@ class LyricPreferences extends ChangeNotifier {
                 defaultBlurIntensityForCurrentPlatform)
             .clamp(minBlurIntensityForCurrentPlatform,
                 maxBlurIntensityForCurrentPlatform);
-    _useGlowEffect = prefs.getBool(_keyUseGlowEffect) ?? false;
+    _useGlowEffect = prefs.getBool(_keyUseGlowEffect) ?? true;
     _glowIntensity =
         (prefs.getDouble(_keyGlowIntensity) ??
                 defaultGlowIntensityForCurrentPlatform)
@@ -1263,10 +1262,10 @@ class LyricPreferences extends ChangeNotifier {
         prefs.getString(_keyFlowingBackgroundStyle));
     _pearMeshBlurScale = clampPearMeshBlurScale(
         prefs.getDouble(_keyPearMeshBlurScale) ?? kPearMeshDefaultBlurScale);
-    _useDuetLayout = prefs.getBool(_keyUseDuetLayout) ?? false;
+    _useDuetLayout = prefs.getBool(_keyUseDuetLayout) ?? true;
     _lyricPosition =
         lyricPositionFromName(prefs.getString(_keyLyricPosition));
-    _lineBalance = prefs.getBool(_keyLineBalance) ?? false;
+    _lineBalance = prefs.getBool(_keyLineBalance) ?? true;
     _autoSpace = prefs.getBool(_keyAutoSpace) ?? defaultAutoSpace;
     _showTranslation = prefs.getBool(_keyShowTranslation) ?? true;
     _showRuby = prefs.getBool(_keyShowRuby) ?? defaultShowRuby;
@@ -1277,7 +1276,7 @@ class LyricPreferences extends ChangeNotifier {
     final colorValue = prefs.getInt(_keyCustomTextColor);
     _customTextColor = colorValue == null ? null : ui.Color(colorValue);
     _ecoMode = prefs.getBool(_keyEcoMode) ?? _defaultEcoMode();
-    _useDynamicLyricColor = prefs.getBool(_keyUseDynamicLyricColor) ?? false;
+    _useDynamicLyricColor = prefs.getBool(_keyUseDynamicLyricColor) ?? true;
     _dynamicColorMixRatio =
         (prefs.getDouble(_keyDynamicColorMixRatio) ??
                 defaultDynamicColorMixRatioForCurrentPlatform)
@@ -2306,19 +2305,19 @@ class LyricPreferences extends ChangeNotifier {
     _textSizeOffset = defaultTextSizeOffset;
     _lineSpacing = defaultLineSpacingForCurrentPlatform;
     _fontWeight = defaultFontWeightForCurrentPlatform;
-    _useGaussianBlur = false;
+    _useGaussianBlur = true;
     _blurIntensity = defaultBlurIntensity;
     _blurLevelCrossfade = false;
     _blurLevelFadeMs = defaultBlurLevelFadeMs;
-    _earlyLineSwitch = false;
+    _earlyLineSwitch = true;
     _entryBlurFadeMs = defaultEntryBlurFadeMs;
-    _useGlowEffect = false;
+    _useGlowEffect = true;
     _useFlowingBackground = false;
     _flowingBackgroundStyle = FlowingBackgroundStyle.classic;
     _pearMeshBlurScale = kPearMeshDefaultBlurScale;
-    _useDuetLayout = false;
+    _useDuetLayout = true;
     _lyricPosition = LyricPosition.left;
-    _lineBalance = false;
+    _lineBalance = true;
     _showTranslation = true;
     _showRuby = defaultShowRuby;
     _displayMode = LyricDisplayMode.translation;
@@ -2327,7 +2326,7 @@ class LyricPreferences extends ChangeNotifier {
     _customTextColor = null;
     _loadedCustomFontFamily = null;
     _ecoMode = false;
-    _useDynamicLyricColor = false;
+    _useDynamicLyricColor = true;
     _dynamicColorMixRatio = defaultDynamicColorMixRatioForCurrentPlatform;
     _useAboveLinesPlayedColor = defaultUseAboveLinesPlayedColor;
     _glowThresholdFactor = defaultGlowThresholdFactorForCurrentPlatform;

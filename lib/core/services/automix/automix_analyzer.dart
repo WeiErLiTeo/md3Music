@@ -11,6 +11,10 @@ import 'automix_dsp.dart';
 /// 解码窗口（毫秒）。25s 足以稳定测出 BPM，又不会拖慢起播。
 const int kAutomixWindowMs = 25000;
 
+/// 曲尾窗口只在「曲长明显大于一个窗口」时才有意义（否则与曲首窗口大段重合，
+/// 纯浪费一次解码）。
+const int kAutomixTailMinExtraMs = 10000;
+
 /// AutoMix 分析编排：缓存 → 原生解码 → DSP → 写回缓存。
 ///
 /// 三条保护，缺一会在真机上变成性能/流量问题：
@@ -49,6 +53,7 @@ class AutomixAnalyzer {
     required String key,
     required String url,
     int windowMs = kAutomixWindowMs,
+    int? durationMs,
   }) async {
     // 队列里尚未解析播放地址的歌（url 为空）：这不是「分析失败」，是「还没准备好」，
     // 因此**不记入 _failedKeys**，等地址就绪后的新一次调用再正常走。
@@ -58,25 +63,42 @@ class AutomixAnalyzer {
       return null;
     }
     final cached = await _store.read(key);
-    // 缓存命中就省掉解码；但**缺峰值的老缓存要重算一次**：peakDbfs 是后加字段，
-    // 升级前落盘的记录没有它，而音量均衡「无峰值不放大」——不补就不会再提升，
-    // 表现为老用户升级后安静歌依旧抬不起来。重算只花一次曲首解码。
-    if (cached != null && cached.peakDbfs != null) {
+    final needsTail = durationMs != null && durationMs > 0;
+    // 缓存命中就省掉解码；但三类老缓存要重算一次：
+    // 1. 缺峰值（peakDbfs 是后加字段）—— 音量均衡「无峰值不放大」；
+    // 2. 旧版分析（无曲尾窗口字段）—— outgoing 需要曲尾的局部节拍；
+    // 3. 只做过曲首（例如只开音量均衡时分析的）—— 开启 AutoMix 后补曲尾。
+    if (cached != null &&
+        cached.peakDbfs != null &&
+        cached.analysisVersion >= kAutomixAnalysisVersion &&
+        (!needsTail || cached.tailChecked)) {
       // ignore: avoid_print
       print('[Automix] 命中缓存 $key bpm=${cached.bpm.toStringAsFixed(1)} '
           'conf=${cached.confidence.toStringAsFixed(2)}');
       return cached;
     }
-    if (cached != null) {
+    if (cached != null && cached.peakDbfs == null) {
       // ignore: avoid_print
       print('[Automix] 缓存缺峰值，重算以补齐 $key');
+    } else if (cached != null && cached.analysisVersion < kAutomixAnalysisVersion) {
+      // ignore: avoid_print
+      print('[Automix] 缓存为旧版分析（v${cached.analysisVersion}），'
+          '重算以补齐尾部窗口 $key');
+    } else if (cached != null && needsTail && !cached.tailChecked) {
+      // ignore: avoid_print
+      print('[Automix] 缓存未做曲尾窗口，重算以补齐 $key');
     }
     if (_failedKeys.contains(key)) return null;
 
     final running = _inFlight[key];
     if (running != null) return running;
 
-    final future = _run(key: key, url: url, windowMs: windowMs);
+    final future = _run(
+      key: key,
+      url: url,
+      windowMs: windowMs,
+      durationMs: durationMs,
+    );
     _inFlight[key] = future;
     try {
       return await future;
@@ -89,6 +111,7 @@ class AutomixAnalyzer {
     required String key,
     required String url,
     required int windowMs,
+    int? durationMs,
   }) async {
     final stopwatch = Stopwatch()..start();
     try {
@@ -123,16 +146,90 @@ class AutomixAnalyzer {
         }
       }
       final seconds = window.pcm.length / window.sampleRate;
+      final firstBeatSec = firstOnsetSec(env, frameRate);
+      // —— v3：能量曲线 / 小节相位（P1 打分规划用）——
+      final headCurve = loudnessCurve(window.pcm, sampleRate: window.sampleRate);
+      final barPhaseValue = estimateBarPhase(
+        env,
+        frameRate: frameRate,
+        firstBeatSec: firstBeatSec,
+        bpm: detected.bpm,
+      );
+
+      // —— 曲尾窗口（v2）：过渡发生在曲尾，用尾部局部节拍作为 outgoing 基准 ——
+      // 尾部解码失败/没测出拍子都让 tail* 保持 null（版本号仍写 2，表示尝试过，
+      // 避免每次播放都重解一次）。失败不进 _failedKeys：主分析结果仍然有效。
+      final tailChecked = durationMs != null && durationMs > 0;
+      double? tailBpmValue;
+      double? tailConfValue;
+      double? tailFirstBeatValue;
+      List<double>? tailCurveValue;
+      double? tailCurveStartValue;
+      double? fadeOutStartValue;
+      int? tailBarPhaseValue;
+      if (tailChecked &&
+          durationMs > windowMs + kAutomixTailMinExtraMs) {
+        final tailStartMs = durationMs - windowMs;
+        try {
+          final tail = await _decodeHead(
+            url: url,
+            windowMs: windowMs,
+            startMs: tailStartMs,
+          );
+          if (tail != null && tail.pcm.isNotEmpty) {
+            final tailEnv =
+                onsetEnvelope(tail.pcm, sampleRate: tail.sampleRate);
+            final tailFrameRate = envFrameRate(sampleRate: tail.sampleRate);
+            final tailDetected = detectBpm(tailEnv, frameRate: tailFrameRate);
+            final tailCurve =
+                loudnessCurve(tail.pcm, sampleRate: tail.sampleRate);
+            tailCurveValue = tailCurve.isEmpty ? null : tailCurve;
+            tailCurveStartValue = tail.startMs / 1000.0;
+            if (tailDetected.bpm > 0) {
+              tailBpmValue = tailDetected.bpm;
+              tailConfValue = tailDetected.confidence;
+              // 窗口内首拍相对 PCM 起点；加上解码锚点得到整曲绝对秒。
+              final tailFirstOnset = firstOnsetSec(tailEnv, tailFrameRate);
+              tailFirstBeatValue = tail.startMs / 1000.0 + tailFirstOnset;
+              tailBarPhaseValue = estimateBarPhase(
+                tailEnv,
+                frameRate: tailFrameRate,
+                firstBeatSec: tailFirstOnset,
+                bpm: tailDetected.bpm,
+              );
+            }
+            if (tailCurveValue != null) {
+              fadeOutStartValue = fadeOutStartSec(
+                tailCurveValue,
+                startSec: tailCurveStartValue,
+              );
+            }
+          }
+        } catch (_) {
+          // 尾部窗口失败不影响主分析结果（规划会回退到曲首节拍）
+        }
+      }
+
       final analysis = AutomixAnalysis(
         key: key,
         bpm: detected.bpm,
         confidence: detected.confidence,
-        firstBeatSec: firstOnsetSec(env, frameRate),
+        firstBeatSec: firstBeatSec,
         rhythmDensity: rhythmDensity(peaks, seconds),
         loudnessDbfs: loudnessDbfs(window.pcm),
         // 顺带算采样峰值：音量均衡的正增益靠它做削波钳位，没有它就只能不放大。
         // 同一份 PCM 只多一次线性扫描，成本可忽略。
         peakDbfs: peakDbfsOf(window.pcm),
+        tailBpm: tailBpmValue,
+        tailConfidence: tailConfValue,
+        tailFirstBeatSec: tailFirstBeatValue,
+        tailChecked: tailChecked,
+        loudnessCurve: headCurve.isEmpty ? null : headCurve,
+        tailLoudnessCurve: tailCurveValue,
+        tailCurveStartSec: tailCurveStartValue,
+        fadeOutStartSec: fadeOutStartValue,
+        barPhase: barPhaseValue,
+        tailBarPhase: tailBarPhaseValue,
         windowMs: windowMs,
         analyzedAtMs: DateTime.now().millisecondsSinceEpoch,
       );
@@ -140,6 +237,10 @@ class AutomixAnalyzer {
       print('[Automix] 分析完成 $key bpm=${analysis.bpm.toStringAsFixed(1)} '
           'conf=${analysis.confidence.toStringAsFixed(2)} '
           '首拍=${analysis.firstBeatSec.toStringAsFixed(2)}s '
+          '尾=${tailBpmValue?.toStringAsFixed(1) ?? '--'}'
+          '@${tailFirstBeatValue?.toStringAsFixed(2) ?? '--'}s '
+          '淡出=${fadeOutStartValue?.toStringAsFixed(1) ?? '--'}s '
+          '小节=${barPhaseValue ?? '-'}/${tailBarPhaseValue ?? '-'} '
           '密度=${analysis.rhythmDensity.toStringAsFixed(2)} '
           '响度=${analysis.loudnessDbfs.toStringAsFixed(1)}dB '
           '峰值=${analysis.peakDbfs?.toStringAsFixed(1) ?? '--'}dBFS '
@@ -172,10 +273,15 @@ class AutomixAnalyzer {
   Future<_PcmWindow?> _decodeHead({
     required String url,
     required int windowMs,
+    int startMs = 0,
   }) async {
     // 平台判断只针对真实 MethodChannel：走 handler 注入时（测试）不该被拦。
     if (_channel != null && !Platform.isAndroid) return null;
-    final args = <String, dynamic>{'uri': url, 'windowMs': windowMs};
+    final args = <String, dynamic>{
+      'uri': url,
+      'windowMs': windowMs,
+      'startMs': startMs,
+    };
     final raw = _handler != null
         ? await _handler!(MethodCall('decodeHead', args))
         : await _channel!.invokeMethod<Map<dynamic, dynamic>>('decodeHead', args);
@@ -183,7 +289,14 @@ class AutomixAnalyzer {
     final sr = raw['sampleRate'];
     final pcm = raw['pcm'];
     if (sr is! int || pcm is! Uint8List) return null;
-    return _PcmWindow(sampleRate: sr, pcm: _asInt16(pcm));
+    // 原生返回的 startMs 是按首帧 PTS 校准过的实际锚点；旧实现/测试替身没带
+    // 这个键时退回请求值（曲首窗口恒为 0）。
+    final anchor = raw['startMs'];
+    return _PcmWindow(
+      sampleRate: sr,
+      pcm: _asInt16(pcm),
+      startMs: anchor is num ? anchor.toInt() : startMs,
+    );
   }
 
   /// Uint8List → Int16List。原生按小端写入，ARM/x86 主机也是小端，
@@ -202,9 +315,16 @@ class AutomixAnalyzer {
 }
 
 class _PcmWindow {
-  const _PcmWindow({required this.sampleRate, required this.pcm});
+  const _PcmWindow({
+    required this.sampleRate,
+    required this.pcm,
+    required this.startMs,
+  });
   final int sampleRate;
   final Int16List pcm;
+
+  /// 窗口 PCM 第 0 个样本在整曲中的时间锚点（毫秒，已按首帧 PTS 校准）。
+  final int startMs;
 }
 
 /// 公开的曲首 PCM 解码结果（单声道 Int16）。

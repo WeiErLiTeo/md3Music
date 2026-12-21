@@ -36,12 +36,13 @@ class AutomixAnalysisPlugin : MethodChannel.MethodCallHandler {
         }
         val uri = call.argument<String>("uri")
         val windowMs = call.argument<Int>("windowMs") ?: DEFAULT_WINDOW_MS
+        val startMs = call.argument<Int>("startMs") ?: 0
         if (uri.isNullOrEmpty()) {
             result.error("BAD_ARGS", "uri is required", null)
             return
         }
         executor.execute {
-            val out = runCatching { decodeHead(uri, windowMs) }.getOrNull()
+            val out = runCatching { decodeHead(uri, windowMs, startMs) }.getOrNull()
             mainHandler.post {
                 if (out == null) result.error("DECODE_FAILED", "decode failed: $uri", null)
                 else result.success(out)
@@ -49,7 +50,7 @@ class AutomixAnalysisPlugin : MethodChannel.MethodCallHandler {
         }
     }
 
-    private fun decodeHead(uri: String, windowMs: Int): Map<String, Any?>? {
+    private fun decodeHead(uri: String, windowMs: Int, startMs: Int): Map<String, Any?>? {
         val extractor = MediaExtractor()
         try {
             extractor.setDataSource(uri, HashMap<String, String>())
@@ -79,6 +80,12 @@ class AutomixAnalysisPlugin : MethodChannel.MethodCallHandler {
             return null
         }
         extractor.selectTrack(track)
+        // 曲尾窗口：从 startMs 最近的关键帧起解。HTTP 源是否支持 range 由服务端
+        // 决定；不支持时 seekTo 会退化为从头读或返回空，Dart 侧按「尾部不可用」回退。
+        val seekMs = startMs.coerceAtLeast(0)
+        if (seekMs > 0) {
+            extractor.seekTo(seekMs * 1000L, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+        }
 
         val codec = runCatching { MediaCodec.createDecoderByType(mime) }.getOrNull()
             ?: run { extractor.release(); return null }
@@ -101,6 +108,9 @@ class AutomixAnalysisPlugin : MethodChannel.MethodCallHandler {
             val bytes = ByteArrayOutputStream()
             var produced = 0
             var inputEos = false
+            // 首个有效输出 buffer 的 PTS：作为这段 PCM 第 0 个样本的整曲锚点。
+            // seek 到关键帧会比请求的 startMs 略早/略晚，用 PTS 校准后拍点才能绝对定位。
+            var anchorUs: Long? = null
 
             while (produced < targetFrames && System.currentTimeMillis() < deadline) {
                 if (!inputEos) {
@@ -128,6 +138,7 @@ class AutomixAnalysisPlugin : MethodChannel.MethodCallHandler {
                 } else if (outIdx >= 0) {
                     val buf = codec.getOutputBuffer(outIdx)
                     if (buf != null && info.size > 0) {
+                        if (anchorUs == null) anchorUs = info.presentationTimeUs
                         // MediaCodec 输出的是本机字节序（Android 为小端），而 getShort() 默认大端，
                         // 不设置就会把每个样本的高低字节读反。
                         buf.order(ByteOrder.LITTLE_ENDIAN)
@@ -150,10 +161,12 @@ class AutomixAnalysisPlugin : MethodChannel.MethodCallHandler {
                 }
             }
             if (produced <= 0) return null
+            val resolvedAnchorMs = anchorUs?.takeIf { it >= 0L }?.div(1000L)?.toInt() ?: seekMs
             return mapOf(
                 "sampleRate" to sampleRate,
                 "pcm" to bytes.toByteArray(),
                 "decodedMs" to (produced * 1000L / sampleRate).toInt(),
+                "startMs" to resolvedAnchorMs,
             )
         } catch (t: Throwable) {
             return null

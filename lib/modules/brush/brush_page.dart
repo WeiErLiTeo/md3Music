@@ -8,6 +8,7 @@ import '../../widgets/md3_pull_to_refresh.dart';
 import '../../core/build_flags.dart';
 import '../../core/fx/waves/distortion_wave.dart';
 import '../../core/services/windows_fullscreen.dart';
+import '../../core/utils/artwork_url.dart';
 import '../../core/remote/tv_card_focus.dart';
 import '../../core/remote/tv_scroll_region.dart';
 
@@ -387,8 +388,7 @@ class _BrushPageState extends State<BrushPage> {
     var s = v.toString();
     if (s.isEmpty) return null;
     if (s.startsWith('//')) s = 'https:$s';
-    s = s.replaceAll('{size}', '200');
-    return s;
+    return resolveArtworkUriForPlatform(s, fallbackSize: 200);
   }
 
   void _playCard(BrushCard card) {

@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
 
+import '../../core/utils/artwork_url.dart';
 import '../../data/models/song.dart';
 import '../../providers/player_provider.dart';
 import '../../services/kugou_api/kugou_api_client.dart';
@@ -331,7 +332,10 @@ String? extractCoverUrl(Map<String, dynamic>? map) {
   for (final key in ['imgurl', 'sizable_cover', 'union_cover']) {
     final value = map[key];
     if (value != null && value.toString().isNotEmpty) {
-      return value.toString().replaceAll('{size}', '480');
+      return resolveArtworkUriForPlatform(
+        value.toString(),
+        fallbackSize: 480,
+      );
     }
   }
   return null;
@@ -438,9 +442,13 @@ void _playWithHash(
     artist: singerName,
     album: '',
     duration: Duration.zero,
-    artworkUri: audioInfo['imgurl']?.toString() ??
-        audioInfo['sizable_cover']?.toString() ??
-        audioInfo['union_cover']?.toString().replaceAll('{size}', '480'),
+    artworkUri: () {
+      final raw = audioInfo['imgurl']?.toString() ??
+          audioInfo['sizable_cover']?.toString() ??
+          audioInfo['union_cover']?.toString();
+      if (raw == null || raw.isEmpty) return null;
+      return resolveArtworkUriForPlatform(raw, fallbackSize: 480);
+    }(),
     albumAudioId: albumAudioId,
     isOnline: true,
   );

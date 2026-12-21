@@ -1,3 +1,5 @@
+import '../../core/utils/artwork_url.dart';
+
 /// MV 查询结果：通过 `/kmr/audio/mv` 接口根据 album_audio_id 查询得到。
 class MvInfo {
   /// MV 的 video id，用于后续 `/video/detail` 查询。
@@ -194,7 +196,7 @@ class MvDetail {
     for (final key in ['hdpic', 'thumb', 'cover', 'coverurl', 'cover_url', 'img', 'pic']) {
       final v = json[key];
       if (v is String && v.isNotEmpty) {
-        coverUrl = v.replaceAll('{size}', '480');
+        coverUrl = resolveArtworkUriForPlatform(v, fallbackSize: 480);
         break;
       }
     }

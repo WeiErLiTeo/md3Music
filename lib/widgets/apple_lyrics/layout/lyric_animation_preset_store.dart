@@ -134,9 +134,8 @@ class LyricAnimationPresetStore extends ChangeNotifier {
   ///
   /// 这套参数动画最完整（错峰 990ms、上浮 2.5px、衰减 1.1x），
   /// 故在界面副标题里标注「完整动画」。
-  /// Windows / Android 的辉光固定时长上限都是 900ms（见
-  /// `maxGlowFixedThresholdMsForCurrentPlatform`），此处按平台上限折算，
-  /// 保证应用后与预设值完全一致（对勾可正确命中）。
+  /// 内置「性能优先」预设的辉光固定时长为 900ms（沿用既有预设值），
+  /// 此处按平台上限折算，保证应用后与预设值完全一致（对勾可正确命中）。
   static final LyricAnimationPreset performancePreset = LyricAnimationPreset(
     name: performancePresetName,
     platform: 'windows',
@@ -155,8 +154,8 @@ class LyricAnimationPresetStore extends ChangeNotifier {
       'blurIntensity': 1.0,
       'glowIntensity': 1.0,
       'glowThresholdFactor': 1.2,
-      // 平台上限 Windows/Android 均为 900；低于上限的取上限，避免 setter clamp
-      // 把 1000 压成 900 后与预设值不等、对勾永不命中。
+      // 平台上限在 900 以下时按上限取，避免 setter clamp 后与预设值不等、
+      // 对勾永不命中。
       'glowFixedThresholdMs': math.min(
           900.0, LyricPreferences.maxGlowFixedThresholdMsForCurrentPlatform),
       'staggerFromCurrentLine': false,

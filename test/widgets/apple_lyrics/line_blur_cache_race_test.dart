@@ -22,6 +22,9 @@ void main() {
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     await LyricPreferences.instance.setUseGaussianBlur(false);
+    // 本文件验证的是「歌词位置」对齐变化对模糊图签名的影响，
+    // 需关闭默认开启的男女对唱布局，避免逐行性别对齐接管全局位置。
+    await LyricPreferences.instance.setUseDuetLayout(false);
   });
 
   Future<dynamic> mount(WidgetTester tester, {String text = '旧歌词'}) async {

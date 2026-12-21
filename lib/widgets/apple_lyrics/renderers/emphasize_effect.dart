@@ -297,8 +297,8 @@ class EmphasizeEffect {
   /// 解析整首歌的辉光触发阈值（ms）：**判定模式二选一**。
   ///
   /// - 固定时长模式（[GlowThresholdMode.fixed]，默认）：直接返回
-  ///   [LyricPreferences.glowFixedThresholdMs]（设置页可调 500~2000ms，
-  ///   默认 1000ms），忽略 BPM / 歌词统计。
+  ///   [LyricPreferences.glowFixedThresholdMs]（默认 1000ms，设置页可调
+  ///   100~2000ms），忽略 BPM / 歌词统计。
   /// - 自适应模式（[GlowThresholdMode.adaptive]，原有逻辑）：
   ///   **单位字长 × 阈值系数**，随节奏自适应：
   ///   1. [songBpm] 非空（酷狗接口 / 本地音频 TBPM 标签）：按「一字一拍」

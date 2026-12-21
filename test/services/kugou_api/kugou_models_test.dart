@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/foundation.dart';
 import 'package:md3music/data/models/song.dart';
 import 'package:md3music/services/kugou_api/kugou_models.dart';
 
@@ -200,6 +201,21 @@ void main() {
       expect(
         d.artworkUri,
         'http://imge.kugou.com/stdmusic/400/20200909/20200909124212131553.jpg',
+      );
+    });
+
+    test('Windows 平台封面模板直接解析为 1440 档', () {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final d = KugouSongDetail.fromJson({
+        'FileHash': 'FF3BA0A7AD50D5BEBB2ED7907F15608C',
+        'SongName': '桃花诺',
+        'Image':
+            'http://imge.kugou.com/stdmusic/{size}/20200909/20200909124212131553.jpg',
+      });
+      expect(
+        d.artworkUri,
+        'http://imge.kugou.com/stdmusic/1440/20200909/20200909124212131553.jpg',
       );
     });
 

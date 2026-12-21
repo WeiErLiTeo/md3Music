@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'diagnostic_logger.dart';
 import '../../services/kugou_api/kugou_models.dart'
     show loudnessForUrl, warmLoudnessCache;
+import 'automix/automix_planner.dart';
 import 'accompany_mix.dart';
 import 'stem_separation_service.dart';
 import 'playback_command_dispatcher.dart';
@@ -136,6 +137,64 @@ const double kDuckVolumeRatio = 0.5;
 /// 要么本来就该是目标音量（幂等）。
 @visibleForTesting
 bool canRestoreVolumeAfterSilence({required bool crossfading}) => !crossfading;
+
+/// 通话模式兜底轮询门控（P0-5 纯逻辑，便于单测）。
+///
+/// 仅当「请求了监听 + 未探测到原生 OnModeChangedListener + 播放中或通话暂停态」
+/// 时需要 2s 轮询：API 31+ 原生可用时永不轮询；暂停且非通话暂停时停表；
+/// 通话暂停态（`pausedByCall`）保留轮询，等待模式回 NORMAL 后自动恢复。
+@visibleForTesting
+bool shouldPollCallMode({
+  required bool watchRequested,
+  required bool nativeWatchAvailable,
+  required bool playing,
+  required bool pausedByCall,
+}) =>
+    watchRequested &&
+    !nativeWatchAvailable &&
+    (playing || pausedByCall);
+
+/// 通话模式兜底轮询控制器（P0-5）：替代常驻 Timer.periodic + 回调早退。
+///
+/// 只有 [sync] 判定需要时才创建 2s 周期 Timer；任何状态变化（播放态 /
+/// 通话暂停标记 / 原生能力）都重新 sync，不再需要的瞬间立刻停表。
+class CallModePollController {
+  CallModePollController({
+    required this.onPoll,
+    this.interval = const Duration(seconds: 2),
+  });
+
+  final void Function() onPoll;
+  final Duration interval;
+  Timer? _timer;
+
+  bool get isPolling => _timer != null;
+
+  void sync({
+    required bool watchRequested,
+    required bool nativeWatchAvailable,
+    required bool playing,
+    required bool pausedByCall,
+  }) {
+    final needed = shouldPollCallMode(
+      watchRequested: watchRequested,
+      nativeWatchAvailable: nativeWatchAvailable,
+      playing: playing,
+      pausedByCall: pausedByCall,
+    );
+    if (needed) {
+      _timer ??= Timer.periodic(interval, (_) => onPoll());
+    } else {
+      _timer?.cancel();
+      _timer = null;
+    }
+  }
+
+  void dispose() {
+    _timer?.cancel();
+    _timer = null;
+  }
+}
 
 /// 纯函数：按事件分类、三模式与当前中断标记，返回应执行的动作。
 ///
@@ -681,6 +740,9 @@ class AudioService {
       p.sequenceStateStream.listen(_sequenceStateCtl.add, onError: ignoreError),
       p.speedStream.listen(_speedCtl.add, onError: ignoreError),
     ]);
+    // 角色互换（交叉淡化）后活动播放器可能变化：按当前播放态重新校准
+    // 通话模式兜底轮询（P0-5）。
+    _syncCallModePoll();
   }
 
   /// 转发 playing。淡化刚开始时会短暂读到 `false`：`play()` 在 Dart 层是
@@ -691,6 +753,14 @@ class AudioService {
   void _forwardPlaying(bool playing) {
     if (!playing && _crossfading) return;
     _playingCtl.add(playing);
+    // P0-5：播放态变化驱动通话监听——起播时补测原生监听能力（首次起播时
+    // 播放器才真正激活，API 31+ 才能返回 true）；轮询 Timer 只在
+    // 「原生不可用且播放中/通话暂停」时存在，暂停即停表。
+    if (!_callModeWatchRequested) return;
+    if (playing && !_nativeCallModeWatchAvailable) {
+      unawaited(_probeNativeCallModeWatch());
+    }
+    _syncCallModePoll();
   }
 
   Stream<Duration> get positionStream => _positionCtl.stream;
@@ -806,10 +876,15 @@ class AudioService {
   /// 不请求焦点），所以事件源固定是主播放器，不随角色互换改变。
   StreamSubscription<int>? _media3FocusSub;
 
-  /// 通话模式监听（D8）：API 31+ 走原生 OnModeChangedListener；低版本或监听不可用
-  /// 时由 2s 轮询兜底（仅播放中或通话暂停态轮询）。
+  /// 通话模式监听（D8 / P0-5）：API 31+ 走原生 OnModeChangedListener（零轮询）；
+/// 仅低版本或原生监听不可用时才按播放态启停 2s 兜底轮询。
   StreamSubscription<int>? _callModeSub;
-  Timer? _callModePollTimer;
+  late final CallModePollController _callModePoll = CallModePollController(
+    onPoll: () => unawaited(_pollCallMode()),
+  );
+  bool _callModeWatchRequested = false;
+  bool _nativeCallModeWatchAvailable = false;
+  bool _callModeCapabilityProbeInFlight = false;
   int _lastCallMode = 0; // AudioManager.MODE_NORMAL
 
   Future<void> init() async {
@@ -827,19 +902,46 @@ class AudioService {
   bool _isCallMode(int mode) => mode == 2 || mode == 3;
 
   Future<void> _startCallModeWatch() async {
+    _callModeWatchRequested = true;
     try {
-      // ignore: discarded_futures
-      _mainPlayer.setCallModeWatch(true);
       _callModeSub = _mainPlayer.callModeChangeStream.listen(_onCallModeEvent);
     } catch (_) {
-      // 通道不可用：仅靠轮询兜底。
+      // 事件流不可用：仅靠轮询兜底。
     }
-    _callModePollTimer = Timer.periodic(const Duration(seconds: 2), (_) {
-      // 仅播放中或通话暂停态轮询；其余时刻空转，避免无谓通道调用。
-      if (!_activePlayer.playing && !_pausedByCall) return;
-      // ignore: discarded_futures
-      _pollCallMode();
-    });
+    // 原生监听能力探测：活跃播放器 + API 31+ 返回 true；API<31 / 通道异常返回
+    // false。init 时播放器通常尚未激活（idle）返回 false，等首次起播事件
+    // （_forwardPlaying(true)）再探测一次，成功后立刻停掉兜底轮询。
+    await _probeNativeCallModeWatch();
+  }
+
+  /// 探测原生 OnModeChangedListener 是否可用，并按结果同步兜底轮询。
+  Future<void> _probeNativeCallModeWatch() async {
+    if (!_callModeWatchRequested ||
+        _nativeCallModeWatchAvailable ||
+        _callModeCapabilityProbeInFlight) {
+      _syncCallModePoll();
+      return;
+    }
+    _callModeCapabilityProbeInFlight = true;
+    try {
+      final available = await _mainPlayer.setCallModeWatch(true);
+      if (available) _nativeCallModeWatchAvailable = true;
+    } catch (_) {
+      // 探测失败：保持轮询兜底。
+    } finally {
+      _callModeCapabilityProbeInFlight = false;
+    }
+    _syncCallModePoll();
+  }
+
+  /// 按「原生是否可用 + 播放态 + 通话暂停态」启停 2s 兜底轮询（P0-5）。
+  void _syncCallModePoll() {
+    _callModePoll.sync(
+      watchRequested: _callModeWatchRequested,
+      nativeWatchAvailable: _nativeCallModeWatchAvailable,
+      playing: _activePlayer.playing,
+      pausedByCall: _pausedByCall,
+    );
   }
 
   Future<void> _pollCallMode() async {
@@ -967,6 +1069,7 @@ class AudioService {
     _pausedByInterruption = false;
     _duckedByInterruption = false;
     if (!keepCallFlag) _pausedByCall = false;
+    _syncCallModePoll();
   }
 
   /// 清中断标记；duck 中先还原音量再清。[keepCallFlag] 为 true 时保留通话暂停标记。
@@ -981,6 +1084,7 @@ class AudioService {
     _pausedByInterruption = false;
     _duckedByInterruption = false;
     if (!keepCallFlag) _pausedByCall = false;
+    _syncCallModePoll();
   }
 
   /// Media3 焦点事件入口（Android AudioManager 原始 focusChange 值）：
@@ -1065,6 +1169,7 @@ class AudioService {
         // 通话暂停前若在 duck，先还原音量再置通话标记。
         _restoreDuckVolumeIfDucked();
         _pausedByCall = true;
+        _syncCallModePoll();
         return;
       case FocusResume():
         _pausedByInterruption = false;
@@ -1075,6 +1180,7 @@ class AudioService {
         return;
       case FocusResumeAfterCall():
         _pausedByCall = false;
+        _syncCallModePoll();
         // ignore: discarded_futures
         _resumeActiveAfterInterruption();
         return;
@@ -1115,6 +1221,7 @@ class AudioService {
       _duckedByInterruption = false;
       _pausedByCall = false;
     }
+    _syncCallModePoll();
     // 暂停已生效：不可闻时把音量放回目标值（issue #254 残留态修复）。
     await _restoreVolumeAfterSilence();
   }
@@ -2056,6 +2163,17 @@ class AudioService {
     await _activePlayer.setShuffleModeEnabled(enabled);
   }
 
+  /// MD3Music fork v70（冷启动恢复认领）：冷启动恢复上次播放（paused）后，让原生把
+  /// 恢复出来的实例设为活跃播放器/会话宿主（对齐 play() 激活序，但不置 playWhenReady）。
+  /// 见 AudioPlayer.claimRestoredSession（just_audio fork）。
+  Future<bool> claimRestoredSession() async {
+    try {
+      return await _activePlayer.claimRestoredSession();
+    } catch (_) {
+      return false;
+    }
+  }
+
   // ===================== 交叉淡化（crossfade） =====================
 
   /// 竞态 token：每次新的淡化/中止自增，进行中的斜坡循环检测到过期即中止。
@@ -2082,11 +2200,15 @@ class AudioService {
   int _crossfadePrepareGeneration = 0;
   Future<void> _crossfadePrepareTail = Future<void>.value();
 
-  /// 备用播放器当前的 automix 变速倍率（1.0 = 未变速）。
+  /// 备用播放器当前的 automix 起始变速倍率（1.0 = 未变速）。
   ///
-  /// 淡化结束后**不复位**：对拍成功后下一首整首都保持这个速率，
-  /// 中途复位会造成明显的速度跳变。由上层在手动切歌时调 [resetAutomixRate]。
+  /// 只是**过渡起点**的倍率：过渡内由 [startCrossfade] 的速率包络把它线性
+  /// 收回 1.0（下一首不再整首变速），结束/中止后复位为 1.0。
+  /// 手动切歌时仍由上层调 [resetAutomixRate] 兜底。
   double _preparedAutomixRate = 1.0;
+
+  /// 过渡内速率包络与收尾使用的用户倍速基准（prepare 时记录）。
+  double _crossfadeUserSpeed = 1.0;
 
   double get preparedAutomixRate => _preparedAutomixRate;
 
@@ -2134,6 +2256,7 @@ class AudioService {
     double automixRate = 1.0,
   }) async {
     _preparedAutomixRate = automixRate;
+    _crossfadeUserSpeed = speed;
     final generation = ++_crossfadePrepareGeneration;
     final previous = _crossfadePrepareTail;
     final turn = Completer<void>();
@@ -2168,6 +2291,10 @@ class AudioService {
         await _releaseStaleCrossfadePreparation(standby);
         return false;
       }
+      // 新曲从平坦 EQ 起播（上一轮残留的过渡 EQ 不能带进来）
+      try {
+        await standby.setAutomixEq(0, 0, 0);
+      } catch (_) {}
       await standby.setLoopMode(LoopMode.off);
       // automix 变速叠加在用户倍速之上；两端都钳在 just_audio 支持的区间内
       await standby.setSpeed((speed * automixRate).clamp(0.25, 4.0));
@@ -2240,24 +2367,32 @@ class AudioService {
   /// 把活动播放器速率复位到用户速度（手动切歌 / 上一首 / 关闭 automix 时调用）。
   Future<void> resetAutomixRate(double userSpeed) async {
     _preparedAutomixRate = 1.0;
+    _crossfadeUserSpeed = userSpeed;
     try {
       await _activePlayer.setSpeed(userSpeed);
     } catch (_) {}
   }
 
   /// 启动交叉淡化：备用播放器以 0 音量起播 → 新歌等功率渐入、旧歌等功率渐出
-  /// → 进度到 [kCrossfadeCrossoverProgress] 时把活动播放器切给新歌并回调
-  /// [onCrossover] → 结束后回收旧播放器。
+  /// → 把活动播放器切给新歌并回调 [onCrossover] → 结束后回收旧播放器。
   ///
-  /// 活动播放器**在交叉点才切**，不是一开始就切：对外的 position / duration /
-  /// playing 在中点前仍来自旧歌，上层显示的「当前歌曲」才能和听到的主体一致。
-  /// 代价是旧歌若在中点前就播完，它的 completed 会被转发出去 —— 上层必须在
-  /// 淡化进行中忽略 completed（见 PlayerProvider._handlePlaybackCompleted）。
+  /// 进度**按两路真实播放位置推进**（content 积分反演，取较小者），墙钟只做
+  /// 卡死/超时兜底：缓冲时斜坡停在原地，不会跑到声音前面。
+  ///
+  /// AutoMix 速率包络：outgoing 1.0→[outgoingRateEnd]、incoming
+  /// [incomingRateStart]→1.0，按 160ms 节流下发 setSpeed；结束/中止后两路都
+  /// 复位到 [userSpeed]（下一首不再整首变速）。
+  ///
+  /// [automixEq] = true 时按进度下发三频段 EQ（低频交接），结束/中止归零。
   ///
   /// 必须先 [prepareCrossfade] 成功。[targetVolume] 是斜坡上限（用户音量）。
   Future<void> startCrossfade({
     required Duration duration,
     required double targetVolume,
+    double outgoingRateEnd = 1.0,
+    double incomingRateStart = 1.0,
+    double userSpeed = 1.0,
+    bool automixEq = false,
     void Function()? onCrossover,
   }) async {
     final incoming = _preparedPlayer;
@@ -2266,18 +2401,37 @@ class AudioService {
     if (incoming == outgoing) return;
     _preparedPlayer = null;
     _userVolume = targetVolume;
+    _crossfadeUserSpeed = userSpeed;
     final token = ++_crossfadeToken;
     _setCrossfading(true);
     _crossedOver = true; // MD3Music fork：fade 起点即视为已过交叉点，循环内不再切换
     _fadingOutPlayer = outgoing;
     _fadingInPlayer = incoming;
+    final tempoActive =
+        (outgoingRateEnd - 1.0).abs() >= kAutomixRateEpsilon ||
+            (incomingRateStart - 1.0).abs() >= kAutomixRateEpsilon;
+    final tempoNote = tempoActive
+        ? ' tempo out→${outgoingRateEnd.toStringAsFixed(3)}'
+            ' in←${incomingRateStart.toStringAsFixed(3)}'
+        : '';
     // ignore: avoid_print
     print(
-      '[Crossfade] start dur=${duration.inMilliseconds}ms vol=$targetVolume',
+      '[Crossfade] start dur=${duration.inMilliseconds}ms vol=$targetVolume'
+      '$tempoNote',
     );
     try {
       await incoming.setVolume(0);
       if (token != _crossfadeToken) return;
+      // 以本次参数为准再下发一次起始倍率：prepare 时用的是当时的计划，
+      // 迟到降级可能把计划从 beatmatch 退回 fallback（起始倍率变了）。
+      try {
+        await incoming
+            .setSpeed((userSpeed * incomingRateStart).clamp(0.25, 4.0));
+      } catch (_) {}
+      if (token != _crossfadeToken) return;
+      // 过渡起点的两路媒体位置：进度 = 位置相对它们的消耗量（play 前取）。
+      final outStartPos = outgoing.position;
+      final inStartPos = incoming.position;
       // 不 await play()：它的 Future 直到播放结束/暂停才完成
       // ignore: discarded_futures
       incoming.play();
@@ -2304,6 +2458,7 @@ class AudioService {
       final steps = (duration.inMilliseconds / 100).clamp(20, 80).round();
       final stepMs = (duration.inMilliseconds / steps).round();
       final totalMs = duration.inMilliseconds;
+      final fadeSec = totalMs / 1000.0;
       final started = DateTime.now();
       final outLabel = outgoing == _mainPlayer ? 'main' : 'aux';
       final inLabel = incoming == _mainPlayer ? 'main' : 'aux';
@@ -2312,6 +2467,78 @@ class AudioService {
       final outAtten = _vnAttenLinear;
       final inAtten = _vnAttenLinearStandby;
       int loggedQuartile = -1;
+      // —— 真实位置进度 + 速率包络状态 ——
+      var lastP = 0.0;
+      var lastAdvanceAt = started;
+      var lastRateWriteAt = DateTime.fromMillisecondsSinceEpoch(0);
+      var sentOutRate = 1.0;
+      var sentInRate = incomingRateStart;
+      var tempoBroken = false;
+      var lastEqP = -1.0;
+      var abnormal = '';
+
+      void writeEq(double p) {
+        if (!automixEq) return;
+        // 进度每走 ~2% 下发一次（8s 过渡约 50 次 / 160ms），与 AM++ EQ 包络同曲线
+        if (p - lastEqP < 0.02 && p < 1.0) return;
+        lastEqP = p;
+        final outEq = automixOutgoingEqAt(p);
+        final inEq = automixIncomingEqAt(p);
+        // ignore: discarded_futures
+        outgoing.setAutomixEq(outEq.low, outEq.mid, outEq.high);
+        // ignore: discarded_futures
+        incoming.setAutomixEq(inEq.low, inEq.mid, inEq.high);
+      }
+
+      Future<void> writeDeckSpeed(
+        AudioPlayer p,
+        double rate,
+        String label,
+      ) async {
+        if (tempoBroken) return;
+        try {
+          await p.setSpeed((userSpeed * rate).clamp(0.25, 4.0));
+        } catch (e) {
+          tempoBroken = true;
+          // ignore: avoid_print
+          print('[Automix] 变速下发失败（$label rate=${rate.toStringAsFixed(3)}），'
+              '降级为只做增益淡化: $e');
+          // 两路立刻回到用户倍速，避免半路卡在中间倍率上
+          try {
+            await outgoing.setSpeed(userSpeed.clamp(0.25, 4.0));
+          } catch (_) {}
+          try {
+            await incoming.setSpeed(userSpeed.clamp(0.25, 4.0));
+          } catch (_) {}
+        }
+      }
+
+      void writeRates(double p, {bool force = false}) {
+        if (!tempoActive || tempoBroken) return;
+        final now = DateTime.now();
+        if (!force && now.difference(lastRateWriteAt).inMilliseconds < 160) {
+          return;
+        }
+        final outRate =
+            automixRateAt(p, startRate: 1.0, endRate: outgoingRateEnd);
+        final inRate =
+            automixRateAt(p, startRate: incomingRateStart, endRate: 1.0);
+        var wrote = false;
+        if (force || (outRate - sentOutRate).abs() >= kAutomixRateEpsilon) {
+          sentOutRate = outRate;
+          wrote = true;
+          // ignore: discarded_futures
+          writeDeckSpeed(outgoing, outRate, 'out');
+        }
+        if (force || (inRate - sentInRate).abs() >= kAutomixRateEpsilon) {
+          sentInRate = inRate;
+          wrote = true;
+          // ignore: discarded_futures
+          writeDeckSpeed(incoming, inRate, 'in');
+        }
+        if (wrote) lastRateWriteAt = now;
+      }
+
       while (true) {
         await Future<void>.delayed(Duration(milliseconds: stepMs));
         if (token != _crossfadeToken) {
@@ -2323,12 +2550,48 @@ class AudioService {
               ' t=${(DateTime.now().difference(started).inMilliseconds / (totalMs <= 0 ? 1 : totalMs)).clamp(0.0, 1.0).toStringAsFixed(2)}');
           return;
         }
-        // 进度按**真实经过时间**算，不是累加步数。切歌那一瞬 Dart 事件循环要
-        // 跑 UI 重建 / 封面取色 / 预取，Future.delayed 会显著超时；累加步数会
-        // 把斜坡越拖越长，表现为"规定时间到了还没淡完，最后突然跳回正常音量"。
-        // 用 wall clock 后事件循环卡顿只让步子变粗，淡化始终按时收尾。
-        final elapsed = DateTime.now().difference(started).inMilliseconds;
-        final t = totalMs <= 0 ? 1.0 : (elapsed / totalMs).clamp(0.0, 1.0);
+        // —— P0-3：进度锚定两路真实播放位置 ——
+        // 不再用墙钟当进度：缓冲/卡顿时墙钟继续走，音量会跑到声音前面。
+        // 两路各自按速率包络的 content 积分反演进度，取较小者（慢的一路说了算）。
+        final outElapsedSec =
+            (outgoing.position - outStartPos).inMicroseconds / 1e6;
+        final inElapsedSec =
+            (incoming.position - inStartPos).inMicroseconds / 1e6;
+        final pOut = automixProgressFromElapsed(
+          elapsedSec: outElapsedSec,
+          durationSec: fadeSec,
+          startRate: 1.0,
+          endRate: outgoingRateEnd,
+        );
+        final pIn = automixProgressFromElapsed(
+          elapsedSec: inElapsedSec,
+          durationSec: fadeSec,
+          startRate: incomingRateStart,
+          endRate: 1.0,
+        );
+        final rawT = pOut < pIn ? pOut : pIn;
+        // 进度只允许前进：个别播放器 completed 时位置回零会让 t 瞬间掉回 0，
+        // 音量/速率反向跳变。卡住不前由下面的 stall 兜底收尾。
+        final t = rawT < lastP ? lastP : rawT;
+        final now = DateTime.now();
+        if (t > lastP + 0.0005) {
+          lastP = t;
+          lastAdvanceAt = now;
+        }
+        final wallMs = now.difference(started).inMilliseconds;
+        final stalled = now.difference(lastAdvanceAt).inMilliseconds > 900;
+        final timedOut = totalMs > 0 && wallMs > totalMs + 1500;
+        final leadEndedEarly =
+            outgoing.processingState == ProcessingState.completed && pIn < 0.9;
+        if (stalled || timedOut || leadEndedEarly) {
+          abnormal = leadEndedEarly
+              ? 'leadEnded'
+              : (stalled ? 'stalled' : 'timeout');
+          // ignore: avoid_print
+          print('[Crossfade] ⚠ 过渡异常提前收尾（$abnormal） '
+              'p=${t.toStringAsFixed(3)} wall=${wallMs}ms');
+          break;
+        }
         final gains = crossfadeGains(t);
         // 两路音量乘 duck 因子（duck 中开始淡化时斜坡不得把 duck 压掉）；
         // 衰减用进入循环前捕获的局部快照。
@@ -2339,6 +2602,8 @@ class AudioService {
         outgoing.setVolume(rampOut);
         // ignore: discarded_futures
         incoming.setVolume(rampIn);
+        writeRates(t);
+        writeEq(t);
         final quartile = (t * 8).floor();
         if (quartile != loggedQuartile) {
           loggedQuartile = quartile;
@@ -2359,16 +2624,40 @@ class AudioService {
               ? ' ⚠音量偏差 out实际=${actualOut.toStringAsFixed(2)}'
                   ' in实际=${actualIn.toStringAsFixed(2)}'
               : '';
+          final rateNote = tempoActive
+              ? ' rateOut=${sentOutRate.toStringAsFixed(3)}'
+                  ' rateIn=${sentInRate.toStringAsFixed(3)}'
+              : '';
           // ignore: avoid_print
           print(
             '[Crossfade] t=${t.toStringAsFixed(3)} '
             '$outLabel(out)=${expectedOut.toStringAsFixed(2)} '
-            '$inLabel(in)=${expectedIn.toStringAsFixed(2)}$driftNote',
+            '$inLabel(in)=${expectedIn.toStringAsFixed(2)}$rateNote$driftNote',
           );
         }
         if (t >= 1.0) break;
       }
       if (token != _crossfadeToken) return;
+      // 过渡结束/异常收尾：两路速率复位到用户倍速（下一首不再整首变速）。
+      if (tempoActive) {
+        try {
+          await outgoing.setSpeed(userSpeed.clamp(0.25, 4.0));
+        } catch (_) {}
+        try {
+          await incoming.setSpeed(userSpeed.clamp(0.25, 4.0));
+        } catch (_) {}
+        // ignore: avoid_print
+        print('[Automix] 速率已复位 userSpeed=${userSpeed.toStringAsFixed(3)}');
+      }
+      if (automixEq) {
+        try {
+          await outgoing.setAutomixEq(0, 0, 0);
+        } catch (_) {}
+        try {
+          await incoming.setAutomixEq(0, 0, 0);
+        } catch (_) {}
+      }
+      _preparedAutomixRate = 1.0;
       // 用 _userVolume 而非入口捕获的 targetVolume：斜坡进行中用户调过音量
       // 时（AudioService.setVolume 淡化中只更新 _userVolume 提前返回），
       // 结束以最新音量收尾，否则会回跳淡化开始时的旧音量
@@ -2379,7 +2668,13 @@ class AudioService {
       );
       // 活动播放器即将换给 incoming：衰减/增益都在各自的 _VnState 里，
       // 换指针即生效（旧实现需要手工「升格」standby 槽，已在逐播放器状态里消失）。
-      await incoming.setVolume(_activePlayerVolumeTarget);
+      if (abnormal.isNotEmpty) {
+        // 异常收尾（卡死/超时/lead 提前结束）用 150ms 补偿斜坡，
+        // 避免音量一步跳到满（同 abort 收尾口径）。
+        await _rampVolumeTo(incoming, _activePlayerVolumeTarget, token);
+      } else {
+        await incoming.setVolume(_activePlayerVolumeTarget);
+      }
       await _retireFadedPlayer(outgoing);
       // ignore: avoid_print
       print(
@@ -2453,6 +2748,35 @@ class AudioService {
         .join(' <- ');
     // ignore: avoid_print
     print('[Crossfade] aborted crossed=$crossed 调用方: $caller');
+    // 复位两路速率：过渡中途被打断时，淡入方不能带着对拍倍率继续整首播。
+    // keepVolume 的 pause/stop 路径也要复位（恢复播放后仍在这首歌上）。
+    final resumeSpeed = _crossfadeUserSpeed.clamp(0.25, 4.0);
+    _preparedAutomixRate = 1.0;
+    if (outgoing != null) {
+      try {
+        // ignore: discarded_futures
+        outgoing.setSpeed(resumeSpeed).catchError((Object _) {});
+      } catch (_) {}
+    }
+    if (incoming != null) {
+      try {
+        // ignore: discarded_futures
+        incoming.setSpeed(resumeSpeed).catchError((Object _) {});
+      } catch (_) {}
+    }
+    // 过渡 EQ 同样复位（两路都回平坦），避免中断后残留某段衰减
+    if (outgoing != null) {
+      try {
+        // ignore: discarded_futures
+        outgoing.setAutomixEq(0, 0, 0);
+      } catch (_) {}
+    }
+    if (incoming != null) {
+      try {
+        // ignore: discarded_futures
+        incoming.setAutomixEq(0, 0, 0);
+      } catch (_) {}
+    }
     final discard = crossed ? outgoing : incoming;
     if (discard != null && discard != _activePlayer) {
       // 记录 in-flight 的 retire 链，prepareCrossfade 复用该播放器前 await 它
@@ -2527,6 +2851,14 @@ class AudioService {
     try {
       await p.setVolume(_activePlayerVolumeTarget);
     } catch (_) {}
+    // 复位速率：被回收的这一路可能停在过渡中间倍率上
+    try {
+      await p.setSpeed(_crossfadeUserSpeed.clamp(0.25, 4.0));
+    } catch (_) {}
+    // 复位过渡 EQ（被回收的这一路可能停在过渡中间增益上）
+    try {
+      await p.setAutomixEq(0, 0, 0);
+    } catch (_) {}
   }
 
   Future<void> dispose() async {
@@ -2539,8 +2871,9 @@ class AudioService {
     await _media3FocusSub?.cancel();
     await _callModeSub?.cancel();
     _callModeSub = null;
-    _callModePollTimer?.cancel();
-    _callModePollTimer = null;
+    _callModeWatchRequested = false;
+    _nativeCallModeWatchAvailable = false;
+    _callModePoll.dispose();
     try {
       // ignore: discarded_futures
       _mainPlayer.setCallModeWatch(false);

@@ -34,8 +34,8 @@ void main() {
     // 2500 超出 Windows 上限 → clamp；1500 超出上限 → clamp。
     expect(prefs.cascadeMaxDelayMs,
         LyricPreferences.maxCascadeMaxDelayMsForCurrentPlatform);
-    expect(prefs.glowFixedThresholdMs,
-        LyricPreferences.maxGlowFixedThresholdMsForCurrentPlatform);
+    expect(prefs.glowFixedThresholdMs, 1500.0,
+        reason: '1500 已落在 100~2000 的新范围内，应保留用户值');
     expect(prefs.staggerFromCurrentLine, isTrue);
 
     await prefs.reset();
@@ -189,13 +189,10 @@ void main() {
     );
     expect(prefs.glowThresholdFactor, 1.2);
 
-    expectCentered(
-      prefs.glowFixedThresholdMs,
-      LyricPreferences.minGlowFixedThresholdMsForCurrentPlatform,
-      LyricPreferences.maxGlowFixedThresholdMsForCurrentPlatform,
-      LyricPreferences.defaultGlowFixedThresholdMsForCurrentPlatform,
-    );
-    expect(prefs.glowFixedThresholdMs, 500);
+    expect(LyricPreferences.minGlowFixedThresholdMsForCurrentPlatform, 100);
+    expect(LyricPreferences.maxGlowFixedThresholdMsForCurrentPlatform, 2000);
+    expect(LyricPreferences.defaultGlowFixedThresholdMsForCurrentPlatform, 1000);
+    expect(prefs.glowFixedThresholdMs, 1000);
 
     // 已播 / 未播歌词透明度：alpha 物理上限为 1.0，不套用「默认居中」约定，
     // 故这里只断言默认值与范围，不调用 expectCentered。

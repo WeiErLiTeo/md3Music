@@ -199,6 +199,8 @@ void main() {
 
   testWidgets('高斯模糊开启：为有副行的行请求并缓存副行模糊图', (tester) async {
     await LyricPreferences.instance.setAuxScope(LyricAuxScope.allLines);
+    // 默认已开启模糊：先关掉再在挂载后打开，确保走一次偏好变更触发重建。
+    await LyricPreferences.instance.setUseGaussianBlur(false);
     final pos = ValueNotifier<Duration>(Duration.zero);
     addTearDown(pos.dispose);
     final state = await mount(tester, pos);
@@ -227,9 +229,10 @@ void main() {
 
     await LyricPreferences.instance.setUseGaussianBlur(true);
     // 第 1 次 pump：偏好通知 → 重建 → 触发异步请求；
-    // 后续 pump：请求完成后的 setState → 模糊层进入 widget 树。
+    // 后续 pump 推进 16ms 烘焙预算节拍（副行图排在主行图之后），
+    // 让请求完成后的 setState 把模糊层送进 widget 树。
     for (var i = 0; i < 4; i++) {
-      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 16));
     }
 
     expect(requested, isNotEmpty, reason: '有副行的行必须请求副行模糊图');
@@ -244,6 +247,7 @@ void main() {
       (tester) async {
     // currentLine 范围下非当前行的副行进度/目标都恒为 0，不参与模糊渲染；
     // 当前行本身走清晰层，因此该范围不会烘焙任何副行模糊图。
+    await LyricPreferences.instance.setUseGaussianBlur(false);
     final pos = ValueNotifier<Duration>(Duration.zero);
     addTearDown(pos.dispose);
     final state = await mount(tester, pos);

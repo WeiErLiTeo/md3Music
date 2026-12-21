@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 
+import '../core/utils/artwork_url.dart';
 import '../data/models/album.dart';
 import '../data/models/artist.dart';
 import '../data/models/discover_concept.dart';
@@ -3855,7 +3856,7 @@ class KugouProvider extends ChangeNotifier {
 
   /// 封面：去掉 imge.kugou.com 链接外侧的反引号，并替换 {size} 占位。
   static String _stripArtworkUrl(String s) =>
-      s.replaceAll('`', '').replaceAll('{size}', '400');
+      resolveArtworkUriForPlatform(s.replaceAll('`', ''), fallbackSize: 400);
 
   // ==================== Brush & AI ====================
 

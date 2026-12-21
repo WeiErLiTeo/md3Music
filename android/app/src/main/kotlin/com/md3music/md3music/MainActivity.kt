@@ -41,16 +41,6 @@ import com.md3music.md3music.AudioPlaybackService
 import com.md3music.md3music.FloatingLyricService
 import java.io.File
 
-/// MethodChannel Int 参数的 Number 安全读取。
-///
-/// Dart 的 ARGB 颜色（如 0xFFFF00FF = 4294901751）超出 Int32，经
-/// StandardMessageCodec 到 Java 侧是 **Long**（UINT32 解码为 `& 0xffffffffL`）。
-/// `call.argument<Int>` 对 Long 会 ClassCastException → 返回 null，
-/// putExtra 被静默跳过 —— 这就是「App 设置页改颜色，悬浮窗不同步」的根因
-/// （字号/不透明度等小整数不受影响）。统一按 Number 读再转 Int。
-private fun MethodCall.intArg(key: String): Int? =
-    (argument<Any?>(key) as? Number)?.toInt()
-
 /// 滑块震动的原生闸门，由 Dart 侧 AppHaptics 下发（见 setSliderEnabled）。
 ///
 /// m3e_core 的滑条震动不经我们的 Dart 封装，它自己直连 m3e_haptics/haptics 通道，
@@ -822,6 +812,17 @@ class MainActivity : FlutterActivity() {
         val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, FLOATING_CHANNEL)
         channel.setMethodCallHandler { call, result ->
             when (call.method) {
+                "playerReady" -> {
+                    // P0-3：provideFlutterEngine 复用 headless 引擎时本 handler 会覆盖
+                    // headless 同名通道，补齐其独有的 playerReady / hideNotification，
+                    // 避免覆盖后 Dart 的播放器就绪信号与隐藏通知调用静默丢失。
+                    AudioPlaybackService.markPlayerReady(flutterEngine)
+                    result.success(null)
+                }
+                "hideNotification" -> {
+                    AudioPlaybackService.dispatchHideNotification()
+                    result.success(true)
+                }
                 // MD3Music fork v21 车机卡片：冷启动残留深链在 Dart 侧主动拉取
                 "consumePendingOpenCardLyric" -> {
                     val pending = pendingOpenCardLyric
@@ -879,59 +880,34 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                 }
+                // P0-3：服务存活时同进程直调 FloatingLyricService（与 headless 通道共用
+                // 逻辑，不再走 Intent + startService）；实例为 null 时高频推词安全丢弃。
                 "updateLyric" -> {
-                    val wordsRaw = call.argument<List<Object>>("words")
-                    val wordsJson = if (wordsRaw != null) {
-                        try {
-                            org.json.JSONArray(wordsRaw).toString()
-                        } catch (e: Exception) {
-                            "[]"
-                        }
-                    } else {
-                        "[]"
-                    }
-                    val intent = Intent(this, FloatingLyricService::class.java).apply {
-                        action = FloatingLyricService.ACTION_UPDATE_LYRIC
-                        putExtra(FloatingLyricService.EXTRA_LYRIC, call.argument<String>("lyric") ?: "")
-                        putExtra(FloatingLyricService.EXTRA_NEXT_LYRIC, call.argument<String>("nextLyric") ?: "")
-                        putExtra(FloatingLyricService.EXTRA_PLACEHOLDER, call.argument<String>("placeholder") ?: "")
-                        putExtra(FloatingLyricService.EXTRA_WORDS, wordsJson)
-                        putExtra(FloatingLyricService.EXTRA_LINE_POSITION,
-                            (call.argument<Number>("positionMs")?.toLong() ?: 0L))
-                    }
-                    startService(intent)
+                    FloatingLyricChannel.applyUpdateLyric(call)
                     result.success(true)
                 }
                 "updateTitle" -> {
-                    val intent = Intent(this, FloatingLyricService::class.java).apply {
-                        action = FloatingLyricService.ACTION_UPDATE_TITLE
-                        putExtra(FloatingLyricService.EXTRA_TITLE, call.argument<String>("title") ?: "")
-                    }
-                    startService(intent)
+                    // 窗口不再使用标题：与 headless 统一为空实现，不再 startService。
                     result.success(true)
                 }
                 "updateProgress" -> {
-                    val intent = Intent(this, FloatingLyricService::class.java).apply {
-                        action = FloatingLyricService.ACTION_UPDATE_PROGRESS
-                        putExtra(FloatingLyricService.EXTRA_POSITION, (call.argument<Number>("position")?.toLong() ?: 0L))
-                        putExtra(FloatingLyricService.EXTRA_DURATION, (call.argument<Number>("duration")?.toLong() ?: 0L))
-                    }
-                    startService(intent)
+                    FloatingLyricChannel.applyUpdateProgress(call)
                     result.success(true)
                 }
                 "stopFloatingLyric" -> {
-                    val intent = Intent(this, FloatingLyricService::class.java).apply { action = FloatingLyricService.ACTION_STOP }
-                    startService(intent)
+                    // 服务存活直接 stopSelf；实例不在时仍发 ACTION_STOP 抵消可能排队中的
+                    // 启动 Intent（startFloatingLyric 后立刻关闭的竞态）。
+                    if (!FloatingLyricChannel.stopRunningService()) {
+                        val intent = Intent(this, FloatingLyricService::class.java).apply {
+                            action = FloatingLyricService.ACTION_STOP
+                        }
+                        startService(intent)
+                    }
                     result.success(true)
                 }
                 "setStatusBarLyricMode" -> {
                     val enabled = call.argument<Boolean>("enabled") ?: false
-                    val ok = FloatingLyricService.instance?.handleSetStatusBarMode(enabled) ?: true
-                    if (ok) {
-                        getSharedPreferences(FloatingLyricService.PREFS_STATUS_NAME, MODE_PRIVATE)
-                            .edit().putBoolean(FloatingLyricService.KEY_STATUS_MODE, enabled).apply()
-                    }
-                    result.success(ok)
+                    result.success(FloatingLyricChannel.applyStatusBarMode(this, enabled))
                 }
                 "hasOverlayPermission" -> {
                     result.success(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) Settings.canDrawOverlays(this) else true)
@@ -941,79 +917,21 @@ class MainActivity : FlutterActivity() {
                     // 丢失（restoreFloatingFromNative 用它判断是否恢复悬浮窗推送）。
                     result.success(FloatingLyricService.isRunning && FloatingLyricService.viewAdded)
                 }
+                "isScreenOn" -> {
+                    // P0-1：Dart 启动时主动对齐当前屏态（熄屏中冷启动收不到历史广播）。
+                    result.success(ScreenStateBridge.isScreenOn(this))
+                }
                 "setDesktopLyricConfig" -> {
-                    // 窗口不在时不再把服务拉起来：设置页「锁定歌词」等配置推送
-                    // 此前会无条件 startService，把一个谁都不会往里推词的空窗口
-                    // 建出来（黑框）。配置本来会落 SharedPreferences，下次真正
-                    // 开启（enable 随后会推同一份配置）时自然生效。
+                    // 窗口不在时不再把服务拉起来：配置推送不 startService（否则会建出
+                    // 一个没人推词的空窗口）。配置随后由开启时的推送 / 持久化设置生效。
+                    // 窗口在时走同进程直调（与 headless 通道共用 FloatingLyricChannel）。
                     if (FloatingLyricService.isRunning && FloatingLyricService.viewAdded) {
-                        val intent = Intent(this, FloatingLyricService::class.java).apply {
-                            action = FloatingLyricService.ACTION_SET_CONFIG
-                        call.argument<Double>(FloatingLyricService.EXTRA_FONT_SIZE)?.let {
-                            putExtra(FloatingLyricService.EXTRA_FONT_SIZE, it.toFloat())
-                        }
-                        call.argument<Double>(FloatingLyricService.EXTRA_DISPLAY_SCALE)?.let {
-                            putExtra(FloatingLyricService.EXTRA_DISPLAY_SCALE, it.toFloat())
-                        }
-                        call.argument<Boolean>(FloatingLyricService.EXTRA_DOUBLE_LINE)?.let {
-                            putExtra(FloatingLyricService.EXTRA_DOUBLE_LINE, it)
-                        }
-                        call.intArg(FloatingLyricService.EXTRA_OPACITY)?.let {
-                            putExtra(FloatingLyricService.EXTRA_OPACITY, it)
-                        }
-                        call.argument<Boolean>(FloatingLyricService.EXTRA_LOCKED)?.let {
-                            putExtra(FloatingLyricService.EXTRA_LOCKED, it)
-                        }
-                        call.argument<Boolean>(FloatingLyricService.EXTRA_ALLOW_HORIZONTAL_MOVE)?.let {
-                            putExtra(FloatingLyricService.EXTRA_ALLOW_HORIZONTAL_MOVE, it)
-                        }
-                        call.intArg(FloatingLyricService.EXTRA_GRADIENT_START)?.let {
-                            putExtra(FloatingLyricService.EXTRA_GRADIENT_START, it)
-                        }
-                        call.intArg(FloatingLyricService.EXTRA_GRADIENT_END)?.let {
-                            putExtra(FloatingLyricService.EXTRA_GRADIENT_END, it)
-                        }
-                        call.intArg(FloatingLyricService.EXTRA_UNPLAYED_COLOR)?.let {
-                            putExtra(FloatingLyricService.EXTRA_UNPLAYED_COLOR, it)
-                        }
-                        call.intArg(FloatingLyricService.EXTRA_COLOR_MODE)?.let {
-                            putExtra(FloatingLyricService.EXTRA_COLOR_MODE, it)
-                        }
-                        call.intArg(FloatingLyricService.EXTRA_PRESET_INDEX)?.let {
-                            putExtra(FloatingLyricService.EXTRA_PRESET_INDEX, it)
-                        }
-                        call.intArg(FloatingLyricService.EXTRA_CUSTOM_GRAD_START)?.let {
-                            putExtra(FloatingLyricService.EXTRA_CUSTOM_GRAD_START, it)
-                        }
-                        call.intArg(FloatingLyricService.EXTRA_CUSTOM_GRAD_END)?.let {
-                            putExtra(FloatingLyricService.EXTRA_CUSTOM_GRAD_END, it)
-                        }
-                        call.argument<Double>(FloatingLyricService.EXTRA_STATUS_FONT_DP)?.let {
-                            putExtra(FloatingLyricService.EXTRA_STATUS_FONT_DP, it.toFloat())
-                        }
-                        call.intArg(FloatingLyricService.EXTRA_STATUS_PORTRAIT_WIDTH_PERCENT)?.let {
-                            putExtra(FloatingLyricService.EXTRA_STATUS_PORTRAIT_WIDTH_PERCENT, it)
-                        }
-                        call.intArg(FloatingLyricService.EXTRA_STATUS_LANDSCAPE_WIDTH_PERCENT)?.let {
-                            putExtra(FloatingLyricService.EXTRA_STATUS_LANDSCAPE_WIDTH_PERCENT, it)
-                        }
-                        call.intArg(FloatingLyricService.EXTRA_CUSTOM_UNPLAYED)?.let {
-                            putExtra(FloatingLyricService.EXTRA_CUSTOM_UNPLAYED, it)
-                        }
-                        }
-                        startService(intent)
+                        FloatingLyricChannel.applyDesktopConfig(call)
                     }
                     result.success(true)
                 }
                 "setPlaying" -> {
-                    val intent = Intent(this, FloatingLyricService::class.java).apply {
-                        action = FloatingLyricService.ACTION_SET_PLAYING
-                        putExtra(
-                            FloatingLyricService.EXTRA_IS_PLAYING,
-                            call.argument<Boolean>(FloatingLyricService.EXTRA_IS_PLAYING) ?: false
-                        )
-                    }
-                    startService(intent)
+                    FloatingLyricChannel.applySetPlaying(call)
                     result.success(true)
                 }
                 "seekTo" -> {
@@ -1050,6 +968,18 @@ class MainActivity : FlutterActivity() {
                             // 拒绝（ForegroundServiceStartNotAllowedException）。吞掉避免崩溃，
                             // 媒体通知由 media3 会话承载，保活服务稍后回到前台再恢复。
                             Log.w("MainActivity", "startForegroundService rejected: ${e.javaClass.simpleName}: ${e.message}")
+                            // v69：showNotification 不会执行 —— 先把会话身份账本（originalMediaId/
+                            // originalTitle/metadataGeneration）与媒体3 先行帧推进到新歌：否则账本
+                            // 停在上一首，后续任何 refreshMetadata → performMetadataRefresh 都会
+                            // 把旧歌名写回当前 item（通知标题「新→旧→新」回闪）；先行帧同时让
+                            // fork 代次 +1，上一首遗留的兜底封面任务在代次守卫即被拒。
+                            AudioPlaybackService.onNotificationStartRejected(
+                                call.argument<String>("songId") ?: "",
+                                call.argument<String>("title") ?: "",
+                                call.argument<String>("artist") ?: "",
+                                call.argument<String>("artUrl"),
+                                call.argument<String>("fallbackFilePath")
+                            )
                             // MD3Music fork（方案A·封面兜底）：服务启动被拒时媒体通知由
                             // media3 会话承载（不受影响），但封面注入依赖本服务前台启动——
                             // 直接调 AudioPlaybackService.injectCover 兜底注入封面到媒体3会话。
@@ -1095,70 +1025,68 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
                 // 蓝牙歌词兼容通道；原生端保持共享 MediaSession 的歌曲身份不变。
+                // P0-3：服务存活时同进程直调；实例为空才走原有 Intent 兜底
+                // （引擎进程还在但 AudioPlaybackService 可能尚未创建）。
                 "updateBluetoothLyric" -> {
-                    val intent = Intent(this, AudioPlaybackService::class.java).apply {
-                        action = AudioPlaybackService.ACTION_UPDATE_BT_LYRIC
-                        putExtra(
-                            AudioPlaybackService.EXTRA_BT_LYRIC_TEXT,
-                            call.argument<String>("lyric") ?: ""
-                        )
+                    val lyric = call.argument<String>("lyric") ?: ""
+                    if (!AudioPlaybackService.dispatchBluetoothLyric(lyric)) {
+                        val intent = Intent(this, AudioPlaybackService::class.java).apply {
+                            action = AudioPlaybackService.ACTION_UPDATE_BT_LYRIC
+                            putExtra(AudioPlaybackService.EXTRA_BT_LYRIC_TEXT, lyric)
+                        }
+                        startService(intent)
                     }
-                    startService(intent)
                     result.success(true)
                 }
-                // 适配 CarWith：车机投屏逐句歌词推送——与蓝牙歌词同款 Intent 转发，
-                // 落到 AudioPlaybackService.applyCarWithLyricLine（现读连接态刷门控
-                // → 300ms 合并窗口 → vendored 层写 ucar 歌词键）。
+                // 适配 CarWith：车机投屏逐句歌词推送——服务存活直调 applyCarWithLyricLine，
+                // 否则保留 Intent 兜底（落到 onStartCommand 同一实现）。
                 "updateCarWithLyricLine" -> {
-                    val intent = Intent(this, AudioPlaybackService::class.java).apply {
-                        action = AudioPlaybackService.ACTION_UPDATE_CAR_LYRIC
-                        putExtra(
-                            AudioPlaybackService.EXTRA_CAR_LYRIC_TEXT,
-                            call.argument<String>("lyric") ?: ""
-                        )
-                        putExtra(
-                            AudioPlaybackService.EXTRA_CAR_LYRIC_ENABLED,
-                            call.argument<Boolean>("enabled") ?: false
-                        )
+                    val lyric = call.argument<String>("lyric") ?: ""
+                    val enabled = call.argument<Boolean>("enabled") ?: false
+                    if (!AudioPlaybackService.dispatchCarWithLyricLine(lyric, enabled)) {
+                        val intent = Intent(this, AudioPlaybackService::class.java).apply {
+                            action = AudioPlaybackService.ACTION_UPDATE_CAR_LYRIC
+                            putExtra(AudioPlaybackService.EXTRA_CAR_LYRIC_TEXT, lyric)
+                            putExtra(AudioPlaybackService.EXTRA_CAR_LYRIC_ENABLED, enabled)
+                        }
+                        startService(intent)
                     }
-                    startService(intent)
                     result.success(true)
                 }
                 // 蓝牙歌词：开关切换
                 "setBluetoothLyricEnabled" -> {
-                    val intent = Intent(this, AudioPlaybackService::class.java).apply {
-                        action = AudioPlaybackService.ACTION_SET_BT_LYRIC_ENABLED
-                        putExtra(
-                            AudioPlaybackService.EXTRA_BT_LYRIC_ENABLED,
-                            call.argument<Boolean>("enabled") ?: false
-                        )
+                    val enabled = call.argument<Boolean>("enabled") ?: false
+                    if (!AudioPlaybackService.dispatchBluetoothLyricEnabled(enabled)) {
+                        val intent = Intent(this, AudioPlaybackService::class.java).apply {
+                            action = AudioPlaybackService.ACTION_SET_BT_LYRIC_ENABLED
+                            putExtra(AudioPlaybackService.EXTRA_BT_LYRIC_ENABLED, enabled)
+                        }
+                        startService(intent)
                     }
-                    startService(intent)
                     result.success(true)
                 }
                 // LyricInfo 歌词转发：写入 MediaSession 元数据 extras.lyricInfo
                 // （空字符串表示移除，切歌/功能关闭时使用）
                 "updateLyricInfo" -> {
-                    val intent = Intent(this, AudioPlaybackService::class.java).apply {
-                        action = AudioPlaybackService.ACTION_UPDATE_LYRIC_INFO
-                        putExtra(
-                            AudioPlaybackService.EXTRA_LYRIC_INFO,
-                            call.argument<String>("lyricInfo") ?: ""
+                    val lyricInfo = call.argument<String>("lyricInfo") ?: ""
+                    val songId = call.argument<String>("songId") ?: ""
+                    val sessionGeneration = call.argument<Int>("sessionGeneration") ?: 0
+                    val hasTranslation = call.argument<Boolean>("hasTranslation")
+                    if (!AudioPlaybackService.dispatchLyricInfoUpdate(
+                            lyricInfo, songId, sessionGeneration, hasTranslation
                         )
-                        putExtra(
-                            AudioPlaybackService.EXTRA_MEDIA_ID,
-                            call.argument<String>("songId") ?: ""
-                        )
-                        putExtra(
-                            AudioPlaybackService.EXTRA_LYRIC_SESSION_GENERATION,
-                            call.argument<Int>("sessionGeneration") ?: 0
-                        )
-                        putExtra(
-                            AudioPlaybackService.EXTRA_HAS_LYRIC_TRANSLATION,
-                            call.argument<Boolean>("hasTranslation") ?: false
-                        )
+                    ) {
+                        val intent = Intent(this, AudioPlaybackService::class.java).apply {
+                            action = AudioPlaybackService.ACTION_UPDATE_LYRIC_INFO
+                            putExtra(AudioPlaybackService.EXTRA_LYRIC_INFO, lyricInfo)
+                            putExtra(AudioPlaybackService.EXTRA_MEDIA_ID, songId)
+                            putExtra(AudioPlaybackService.EXTRA_LYRIC_SESSION_GENERATION, sessionGeneration)
+                            hasTranslation?.let {
+                                putExtra(AudioPlaybackService.EXTRA_HAS_LYRIC_TRANSLATION, it)
+                            }
+                        }
+                        startService(intent)
                     }
-                    startService(intent)
                     result.success(true)
                 }
                 // 锁屏歌词：开关 / 数据推送（headless 唤醒场景由 AudioPlaybackService 兜底）

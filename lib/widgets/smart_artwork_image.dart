@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../core/utils/artwork_url.dart';
 import 'local_artwork_image.dart';
 
 /// 智能封面图组件：根据 artworkUri 类型选择不同的加载策略。
@@ -76,6 +77,9 @@ class _SmartArtworkImageState extends State<SmartArtworkImage> {
     if (uri != null && !uri.startsWith('http://') && !uri.startsWith('https://')) {
       return;
     }
+    // Windows 默认直取 1440：在线封面先用 1440 网络请求，不拿本地持久化的
+    // 旧 400 字节抢先显示；仅在在线加载失败时再走本地兜底。
+    if (uri != null && useDirectHighResolutionArtwork) return;
     final reader = SmartArtworkImage.localArtworkReader;
     if (reader == null) return;
     try {
@@ -115,11 +119,16 @@ class _SmartArtworkImageState extends State<SmartArtworkImage> {
     // 手机上仍高于屏幕物理宽，观感无损。必须与 discover_page 预取的
     // clamp 上界同口径（尺寸参与 ImageCache key，不一致就白预热）。
     final dpr = MediaQuery.devicePixelRatioOf(context);
+    // Windows 默认直取 1440 源图，解码上界同步放宽，避免 1440 源被限回 400 糊掉。
+    final maxDecodeWidth =
+        useDirectHighResolutionArtwork ? kPlayerArtworkHighResolution : 400;
+    final maxFixedDecodeWidth =
+        useDirectHighResolutionArtwork ? kPlayerArtworkHighResolution : 480;
     final decodeWidth = isFill
         ? (MediaQuery.sizeOf(context).shortestSide * dpr)
             .round()
-            .clamp(64, 400)
-        : (widget.size * dpr).round().clamp(32, 480);
+            .clamp(64, maxDecodeWidth)
+        : (widget.size * dpr).round().clamp(32, maxFixedDecodeWidth);
 
     Widget child;
     if (uri == null) {
@@ -176,6 +185,10 @@ class _SmartArtworkImageState extends State<SmartArtworkImage> {
       child = _placeholder(colorScheme);
     } else if (uri.startsWith('http://') ||
         uri.startsWith('https://')) {
+      // Windows 默认缩略图也直接请求 1440 档，不再走接口下发的 400。
+      final imageUri = useDirectHighResolutionArtwork
+          ? (playerArtworkDisplayUri(uri) ?? uri)
+          : uri;
       // http(s):// 在线封面用 Image.network
       // 如果已经从本地持久化兜底拿到了字节，直接用 Image.memory 显示
       if (_localArtworkBytes != null) {
@@ -188,7 +201,7 @@ class _SmartArtworkImageState extends State<SmartArtworkImage> {
         );
       } else {
         child = Image.network(
-          uri,
+          imageUri,
           width: isFill ? double.infinity : widget.size,
           height: isFill ? double.infinity : widget.size,
           fit: BoxFit.cover,
@@ -262,8 +275,11 @@ class _SmartArtworkImageState extends State<SmartArtworkImage> {
       }
     } else {
       // 兜底：当作普通 URL 处理
+      final imageUri = useDirectHighResolutionArtwork
+          ? (playerArtworkDisplayUri(uri) ?? uri)
+          : uri;
       child = Image.network(
-        uri,
+        imageUri,
         width: widget.size,
         height: widget.size,
         fit: BoxFit.cover,

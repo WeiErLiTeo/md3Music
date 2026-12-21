@@ -15,8 +15,12 @@ class DiscoverGridMetrics {
   /// 格子之间的间距。
   static const double gap = 12;
 
-  /// 网格左右页边距。
+  /// 整行模块槽位左右页边距。
   static const double horizontalPadding = 16;
+
+  /// 矩形网格左右页边距：整行 FM 卡片自身另有 16 内边距（共 32），
+  /// 网格也用 32 页边距收进，四矩形总宽度与 FM 卡片视觉对齐。
+  static const double gridHorizontalPadding = 32;
 
   /// 相邻分带（band）之间的纵向间距。
   static const double bandSpacing = 16;
@@ -91,7 +95,7 @@ DiscoverGridLayout computeDiscoverGridLayout({
   required DiscoverSectionSize Function(DiscoverSection) sizeOf,
   required double width,
 }) {
-  const pad = DiscoverGridMetrics.horizontalPadding;
+  const pad = DiscoverGridMetrics.gridHorizontalPadding;
   const gap = DiscoverGridMetrics.gap;
   const cols = DiscoverGridMetrics.columns;
   final usable = width - pad * 2 - gap * (cols - 1);

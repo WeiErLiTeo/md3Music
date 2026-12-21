@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import '../../core/utils/artwork_url.dart';
 import '../../data/models/song.dart';
 
 // ===========================================================================
@@ -66,10 +67,8 @@ String normalizeCoverUrl(String url, {int size = 400}) {
   final raw = url.trim();
   if (raw.isEmpty) return '';
   var cover = raw.replaceFirst('http://', 'https://');
-  if (cover.contains('{size}')) {
-    cover = cover.replaceAll('{size}', size.toString());
-  }
-  return cover.replaceFirst('c1.kgimg.com', 'imge.kugou.com');
+  cover = cover.replaceFirst('c1.kgimg.com', 'imge.kugou.com');
+  return resolveArtworkUriForPlatform(cover, fallbackSize: size);
 }
 
 /// 多候选 key 读取 int（可解析的数字字符串也接受）。

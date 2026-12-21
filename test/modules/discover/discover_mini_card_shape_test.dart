@@ -115,6 +115,33 @@ void main() {
     });
   }
 
+  testWidgets('圆角宽/竖/大卡：统一封面满铺 + 底部标题与播放钮（与安卓同款覆盖样式）', (tester) async {
+    for (final entry in const {
+      DiscoverSectionSize.wide: Size(700, 343),
+      DiscoverSectionSize.tall: Size(344, 700),
+      DiscoverSectionSize.large: Size(688, 688),
+    }.entries) {
+      await _pumpCard(
+        tester,
+        shape: DiscoverCardShape.rounded,
+        size: entry.key,
+        box: entry.value,
+      );
+      final card = tester.getRect(find.byType(DiscoverMiniCard));
+      final title = tester.getRect(find.text('每日推荐'));
+      final play = tester.getRect(find.bySemanticsLabel(RegExp('^播放每日推荐')).first);
+      expect(card.contains(title.topLeft), isTrue);
+      expect(card.contains(title.bottomRight), isTrue);
+      expect(card.contains(play.topLeft), isTrue);
+      expect(card.contains(play.bottomRight), isTrue);
+      expect(title.top, greaterThan(card.top + card.height * 0.6),
+          reason: '${entry.key.name} 标题应在卡片底部覆盖显示');
+      expect(play.center.dx, greaterThan(card.center.dx),
+          reason: '${entry.key.name} 播放钮应在右下角');
+      expect(tester.takeException(), isNull);
+    }
+  });
+
   testWidgets('异形 1×1：放不下两样时只居中显示标题，不渲染内联播放钮', (tester) async {
     await _pumpCard(
       tester,

@@ -1,9 +1,12 @@
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:md3music/core/services/artwork_quality_gate.dart';
+import 'package:md3music/core/utils/artwork_url.dart';
 import 'package:md3music/modules/player/mini_player.dart';
 import 'package:md3music/widgets/player_artwork_image.dart';
+import 'package:md3music/widgets/smart_artwork_image.dart';
 
 /// 飞行封面**纹理预热**（真机定案的笔 A）的回归测试。
 ///
@@ -121,6 +124,148 @@ void main() {
 
       await pump(highResolution: false);
       expect(image().imageUrl, artwork);
+    });
+  });
+
+  group('Windows 默认直取 1440（安卓规则不变）', () {
+    const low =
+        'https://imge.kugou.com/stdmusic/400/20250619/20250619063312370660.jpg';
+    const high =
+        'https://imge.kugou.com/stdmusic/1440/20250619/20250619063312370660.jpg';
+
+    test('解析器：Windows {size}/400 直接给 1440，Android 保持 400/200', () {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      expect(
+        resolveArtworkUriForPlatform(
+          'https://imge.kugou.com/stdmusic/{size}/a.jpg',
+          fallbackSize: 400,
+        ),
+        'https://imge.kugou.com/stdmusic/1440/a.jpg',
+      );
+      expect(resolveArtworkUriForPlatform(low), high);
+      expect(playerArtworkLowResolutionUri(high), low);
+
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      expect(
+        resolveArtworkUriForPlatform(
+          'https://imge.kugou.com/stdmusic/{size}/a.jpg',
+          fallbackSize: 200,
+        ),
+        'https://imge.kugou.com/stdmusic/200/a.jpg',
+      );
+      expect(resolveArtworkUriForPlatform(low), low);
+    });
+
+    test('预热：Windows 用 1440 档；开启 400 开关时降回 400', () {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final provider = coverPrewarmProviderFor(
+        artworkUri: low,
+        settledLogicalWidth: 336,
+        devicePixelRatio: 3,
+      );
+      expect(
+        provider,
+        ResizeImage.resizeIfNeeded(
+          1024,
+          null,
+          CachedNetworkImageProvider(high),
+        ),
+      );
+      artwork400OnlyEnabled.value = true;
+      final lowProvider = coverPrewarmProviderFor(
+        artworkUri: low,
+        settledLogicalWidth: 336,
+        devicePixelRatio: 3,
+      );
+      expect(
+        lowProvider,
+        ResizeImage.resizeIfNeeded(
+          1024,
+          null,
+          CachedNetworkImageProvider(low),
+        ),
+      );
+    });
+
+    testWidgets('组件：Windows 首帧直接请求 1440，不再先用 400 占位', (
+      tester,
+    ) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      const artwork =
+          'https://imge.kugou.com/stdmusic/400/20250619/a.jpg';
+      const hdArtwork =
+          'https://imge.kugou.com/stdmusic/1440/20250619/a.jpg';
+      Future<void> pump({bool highResolution = true}) async {
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: PlayerArtworkImage(
+              artworkUri: artwork,
+              highResolution: highResolution,
+            ),
+          ),
+        );
+      }
+
+      await pump();
+      CachedNetworkImage image() =>
+          tester.widget<CachedNetworkImage>(find.byType(CachedNetworkImage));
+      // 音频 ready 门控仍为 false，Windows 也必须首帧直接取 1440。
+      expect(artworkHighResolutionAllowed.value, isFalse);
+      expect(image().imageUrl, hdArtwork);
+      final placeholder = image().placeholder!(
+        tester.element(find.byType(CachedNetworkImage)),
+        '',
+      );
+      expect(placeholder, isNot(isA<Image>()),
+          reason: 'Windows 加载期间不能先请求并显示 400 占位图');
+
+      // 小封面（highResolution: false）在 Windows 也统一 1440。
+      await pump(highResolution: false);
+      expect(image().imageUrl, hdArtwork);
+
+      artwork400OnlyEnabled.value = true;
+      await tester.pump();
+      expect(image().imageUrl, artwork);
+      artwork400OnlyEnabled.value = false;
+      await tester.pump();
+      expect(image().imageUrl, hdArtwork);
+    });
+
+    testWidgets('缩略图 SmartArtworkImage：Windows 直接请求 1440，Android 仍 400', (
+      tester,
+    ) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: SmartArtworkImage(artworkUri: low, size: 52),
+        ),
+      );
+      NetworkImage networkOf() {
+        ImageProvider provider = tester.widget<Image>(find.byType(Image)).image;
+        if (provider is ResizeImage) provider = provider.imageProvider;
+        return provider as NetworkImage;
+      }
+
+      expect(networkOf().url, high);
+
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: SmartArtworkImage(
+            key: const ValueKey('android-smart'),
+            artworkUri: low,
+            size: 52,
+          ),
+        ),
+      );
+      expect(networkOf().url, low);
     });
   });
 

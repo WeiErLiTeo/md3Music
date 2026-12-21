@@ -21,6 +21,7 @@ import '../core/services/stem_separation_service.dart';
 import '../core/services/audio_service.dart';
 import '../core/services/audio_service_io.dart'
     hide AudioService, createAudioSource;
+import '../core/services/automix/automix_analysis.dart';
 import '../core/services/automix/automix_analysis_store.dart';
 import '../core/services/automix/automix_analyzer.dart';
 import '../core/services/automix/automix_planner.dart';
@@ -67,7 +68,6 @@ import 'song_match_provider.dart';
 import '../main.dart';
 import '../services/kugou_server.dart';
 import 'package:md3music/widgets/apple_lyrics/models/lyric_line.dart';
-import '../widgets/apple_lyrics/parsers/lyric_parser_chain.dart';
 import 'favorites_provider.dart';
 import 'kugou_provider.dart';
 import 'lyric_selection_controller.dart';
@@ -384,6 +384,14 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   Song? _currentSong;
   bool _isPlaying = false;
+
+  /// 暂停淡出（音量斜坡）正在进行中。
+  ///
+  /// 暂停时 UI 的 [isPlaying] 会乐观地立刻置 false，但开启「暂停淡入淡出」后
+  /// 音频实际还会继续播放约 500ms 才真正暂停。逐字歌词等按音频进度推进的
+  /// 组件需要用 `isPlaying || isPauseFadingOut` 判断，否则淡出窗口内帧时钟会
+  /// 提前冻结、只能等 5Hz 权威位置硬跳，表现为「暂停后逐字动画一下一下地卡」。
+  bool _isPauseFadingOut = false;
   Duration _position = Duration.zero;
   Duration? _failedPlaybackPosition;
   Duration _lastNonZeroPlatformPosition = Duration.zero;
@@ -619,6 +627,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 当前规划对应的歌曲 id，换歌即失效。
   String? _automixPlanSongId;
 
+  /// 本轮 AutoMix 过渡的提示文案（fallback / 未规划时为 null）。
+  String? _automixHintLabel;
+
   /// 只对**当前这首歌**生效的规划：换过歌就当没有，避免拿上一首的拍点去卡这一首。
   AutomixPlan? get _activePlan =>
       (_automixPlan != null && _automixPlanSongId == _currentSong?.id)
@@ -646,6 +657,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   Song? get currentSong => _currentSong;
   bool get isPlaying => _isPlaying;
+
+  /// 暂停淡出斜坡进行中（此时音频仍在播放，只是 UI 已显示暂停）。
+  bool get isPauseFadingOut => _isPauseFadingOut;
 
   /// 用户已发出播放/恢复命令，但平台位置还未确认真实推进。
   bool get isAwaitingPlaybackProgress {
@@ -743,6 +757,12 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 用独立 [ValueNotifier] 而不是 notifyListeners：一次淡化只变两下，
   /// 不该让整页 `Consumer<PlayerProvider>` 跟着重建。
   final ValueNotifier<bool> crossfadeActiveNotifier = ValueNotifier<bool>(false);
+
+  /// AutoMix 过渡文案（仅 AutoMix 过渡进行中非空，如「AutoMix 对拍中 124→120 BPM」）。
+  ///
+  /// 与 [crossfadeActiveNotifier] 一样用独立 [ValueNotifier]；播放页把它并入进度条
+  /// Listenable：过渡胶囊优先显示这句，空则沿用「音频过渡中」。
+  final ValueNotifier<String?> automixHintNotifier = ValueNotifier<String?>(null);
 
   /// 伴唱模式（伴奏轨与原曲并行播放）是否已开启。
   ///
@@ -1593,6 +1613,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   String? _lastLyriconSongSig;
   // 歌词异步拉取的竞态 token：每次切歌自增，过期结果被丢弃
   int _lyriconFetchToken = 0;
+  // Lyricon 周期位置推送的节流时间戳（墙钟）：原生 setPosition 已改为喂
+  // Auto PlaybackState，SDK 按 elapsedRealtime 在两次更新间插值平滑；
+  // ~200ms 的 positionStream 不必逐拍转发，1s 兜底校正即可。
+  // 切歌 / seek / 播放态翻转各有独立即时推送点（并会刷新本时间戳）。
+  DateTime? _lastLyriconPositionPushAt;
 
   // —— 播放状态持久化 ——
   final PlayerStateRepository _stateRepo;
@@ -2490,6 +2515,24 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       if (result.succeeded) {
         _updatePosition(state.position);
       }
+      // v70（冷启动恢复认领）：恢复流程（play:false）不经过 play()，原生 sActivePlayer
+      // 恒为空 —— APS 的元数据推送只落进单槽 pending（旧歌迟到写入可覆盖新歌快照）、
+      // currentMetadataGeneration()=-1（代次守卫失效）、getActiveMediaSession() 为空
+      // （媒体键不走 onPlayerCommandRequest 拦截，播放/切歌被系统默认路径吞掉）。
+      // 恢复流程跑完（无论 prepared/canceled/failed，只要还有恢复出的当前曲）即让原生
+      // 认领会话身份，使冷启动暂停态与正常暂停态走同一条（v69 已修）的元数据/身份路径；
+      // 原生侧自带守卫（已有在播活跃播放器不抢、伴唱轨不认领），重复调用幂等。
+      // 必须在下面 _updateNotification() 之前认领，让恢复后的首次元数据推送直接落到
+      // 活跃会话而不是 pending。
+      if (_currentSong != null) {
+        final claimed = await _audioService?.claimRestoredSession();
+        // ignore: avoid_print
+        print(
+          '[PlayerProvider] restore claimRestoredSession=$claimed '
+          '(resolve=${result.name})',
+        );
+        _ensureNotDisposed();
+      }
       // 冷启动恢复完成即下发一次媒体通知元数据（含封面）。此前首次下发要等
       // playingStream/切歌事件，封面加载完全依赖当时的临时网络下载，在线封面
       // 偶发下载失败就空到下一次事件。与 restorePlaybackSnapshot 同式：恢复
@@ -2723,16 +2766,21 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         }
         // 交叉淡化调度：与位置兜底共用同一个 ~200ms tick，无需额外 Timer
         _maybeCrossfade(position);
-        // 直接转发给 Lyricon，无节流。
-        // positionStream 本身就是 ~200ms 周期（just_audio 默认），是天然节流。
-        // MethodChannel 是异步的，不阻塞 Dart UI；setPosition 是 fire-and-forget。
+        // Lyricon 位置推送：墙钟 1s 节流（原先随 ~200ms positionStream 逐拍发）。
+        // 原生 setPosition 走 Auto PlaybackState，SDK 在两次更新间按
+        // elapsedRealtime 插值平滑；切歌 / seek / 播放态翻转另有即时推送点，
+        // 这里只做 1s 兜底校正，省掉 80% 的 MethodChannel + Binder 调用。
         // 仅在播放中推送，暂停时跳过避免无意义 IPC。
         if (LyriconProviderService.instance.enabled && _isPlaying) {
-          try {
-            LyriconProviderService.instance.setPosition(
-              position.inMilliseconds,
-            );
-          } catch (_) {}
+          final now = DateTime.now();
+          if (shouldPushLyriconPosition(now, _lastLyriconPositionPushAt)) {
+            _lastLyriconPositionPushAt = now;
+            try {
+              LyriconProviderService.instance.setPosition(
+                position.inMilliseconds,
+              );
+            } catch (_) {}
+          }
         }
       }, onError: (e) {});
 
@@ -2785,6 +2833,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
               position: _position.inMilliseconds,
               speed: 1.0,
             );
+            // 原生刚拿到精确位置，刷新节流时间戳，避免下一拍再补一条。
+            _lastLyriconPositionPushAt = DateTime.now();
           } catch (_) {}
         }
       }, onError: (e) {});
@@ -3888,6 +3938,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     } catch (_) {}
     _automixPlan = null;
     _automixPlanSongId = null;
+    _automixHintLabel = null;
+    automixHintNotifier.value = null;
   }
 
   /// 保证「当前曲 + 下一曲」的分析就位。
@@ -3921,12 +3973,30 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         '(${next == null ? "-" : nextUrl == null ? "无地址" : "就绪"})');
 
     if (currentUrl != null) {
+      // 当前曲的实际播放时长（`_duration` 尚未就绪时退回曲目元数据）
+      final currentDur = _duration;
+      final currentDurationMs = (currentDur != null && currentDur > Duration.zero
+              ? currentDur
+              : current.duration)
+          .inMilliseconds;
       // ignore: discarded_futures
-      _analyzeAndApplyLoudness(analyzer, current, currentUrl);
+      _analyzeAndApplyLoudness(
+        analyzer,
+        current,
+        currentUrl,
+        // 曲尾窗口是 AutoMix 专属开销：只开音量均衡时不做（needsTail 由调用方传入）
+        durationMs: _automixEnabled && currentDurationMs > 0
+            ? currentDurationMs
+            : null,
+      );
     }
     if (next != null && nextUrl != null) {
-      // ignore: discarded_futures
-      analyzer.analyze(key: buildAutomixKey(songId: next.id), url: nextUrl);
+      final nextDurationMs = next.duration.inMilliseconds;
+      analyzer.analyze(
+        key: buildAutomixKey(songId: next.id),
+        url: nextUrl,
+        durationMs: nextDurationMs > 0 ? nextDurationMs : null,
+      );
     }
   }
 
@@ -3944,11 +4014,13 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _analyzeAndApplyLoudness(
     AutomixAnalyzer analyzer,
     Song song,
-    String url,
-  ) async {
+    String url, {
+    int? durationMs,
+  }) async {
     final analysis = await analyzer.analyze(
       key: buildAutomixKey(songId: song.id),
       url: url,
+      durationMs: durationMs,
     );
     if (analysis == null) return;
     if (_currentSong?.id != song.id) return;
@@ -4096,11 +4168,58 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       case CrossfadePhase.start:
         // AutoMix：吸附到拍点后再起淡。
         final plan = _activePlan;
-        if (plan != null && position < plan.fadeStartPosition) {
-          return; // 还没到拍点，等下一 tick
+        if (plan != null) {
+          if (position < plan.fadeStartPosition) {
+            return; // 还没到拍点，等下一 tick
+          }
+          // P0-4：起淡点已晚于计划（seek/卡顿）→ 按剩余时长压缩过渡或放弃参数
+          if (plan.strategy != AutomixStrategy.fallback) {
+            _shrinkAutomixPlanForLateStart(plan, position, total);
+          }
         }
         // ignore: discarded_futures
         _startCrossfade();
+    }
+  }
+
+  /// 起淡迟到处理（P0-4）：把过渡压缩到剩余时长能容纳的值；不够 3s 放弃
+  /// AutoMix 参数（退回普通 crossfade，与未开启 AutoMix 时行为一致）。
+  void _shrinkAutomixPlanForLateStart(
+    AutomixPlan plan,
+    Duration position,
+    Duration? total,
+  ) {
+    if (total == null || total <= Duration.zero) return;
+    final lateBy = position - plan.fadeStartPosition;
+    if (lateBy <= const Duration(milliseconds: 200)) return;
+    final remaining = total - position;
+    final fitted = fitAutomixFadeToRemaining(
+      remaining: remaining,
+      plannedFade: plan.fadeDuration,
+      outgoingRateEnd: plan.outgoingRateEnd,
+    );
+    if (fitted != null) {
+      _automixPlan = AutomixPlan(
+        strategy: plan.strategy,
+        fadeDuration: fitted,
+        fadeStartPosition: position,
+        incomingRate: plan.incomingRate,
+        outgoingRateEnd: plan.outgoingRateEnd,
+      );
+      // ignore: avoid_print
+      print('[Automix] 起淡迟到 ${lateBy.inMilliseconds}ms，过渡压缩 '
+          '${plan.fadeDuration.inMilliseconds}ms → ${fitted.inMilliseconds}ms');
+    } else {
+      _automixPlan = AutomixPlan(
+        strategy: AutomixStrategy.fallback,
+        fadeDuration: _crossfadeDuration,
+        fadeStartPosition: position,
+        incomingRate: 1.0,
+      );
+      _automixHintLabel = null;
+      // ignore: avoid_print
+      print('[Automix] 起淡迟到 ${lateBy.inMilliseconds}ms，剩余 '
+          '${remaining.inMilliseconds}ms 不足以压缩 → 放弃 AutoMix 参数');
     }
   }
 
@@ -4258,13 +4377,41 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     );
     _automixPlan = plan;
     _automixPlanSongId = current.id;
+    _automixHintLabel = _buildAutomixHintLabel(plan, out, incoming);
     // ignore: avoid_print
     print('[Automix] plan ${plan.strategy.name} '
-        'out=${out?.bpm.toStringAsFixed(1) ?? '-'} '
+        'out=${out?.endingBpm.toStringAsFixed(1) ?? '-'}'
+        '${out?.tailUsable == true ? '(tail)' : ''} '
         'in=${incoming?.bpm.toStringAsFixed(1) ?? '-'} '
         'fade=${plan.fadeDuration.inSeconds}s '
         'start=${plan.fadeStartPosition.inSeconds}s '
-        'rate=${plan.incomingRate.toStringAsFixed(3)}');
+        'rate=${plan.incomingRate.toStringAsFixed(3)}→1 '
+        'outRate=1→${plan.outgoingRateEnd.toStringAsFixed(3)} '
+        'cand=${plan.candidateCount} '
+        'score=${plan.score.toStringAsFixed(3)}');
+  }
+
+  /// AutoMix 过渡的提示文案（P2 pill）：对拍成功带两端 BPM，平滑过渡给固定文案，
+  /// fallback 返回 null（沿用「音频过渡中」）。
+  String? _buildAutomixHintLabel(
+    AutomixPlan plan,
+    AutomixAnalysis? out,
+    AutomixAnalysis? incoming,
+  ) {
+    if (plan.strategy == AutomixStrategy.beatmatch) {
+      if (out != null && incoming != null) {
+        final outBpm = out.endingBpm.round();
+        final inBpm = foldBpmTo(incoming.bpm, out.endingBpm).round();
+        if (outBpm > 0 && inBpm > 0) {
+          return outBpm == inBpm
+              ? 'AutoMix 对拍中 $outBpm BPM'
+              : 'AutoMix 对拍中 $outBpm→$inBpm BPM';
+        }
+      }
+      return 'AutoMix 对拍中';
+    }
+    if (plan.strategy == AutomixStrategy.gradualBlend) return 'AutoMix 平滑过渡';
+    return null;
   }
 
   /// 启动淡化并把"当前歌曲"账目切到新歌。
@@ -4298,11 +4445,26 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _fadeToken++;
       _clearReloadFadeGuard();
       final prevSong = _currentSong;
+      final plan = _activePlan;
+      final tempoAllowed = _speed == 1.0;
+      final showAutomixHint = _automixEnabled &&
+          plan != null &&
+          plan.strategy != AutomixStrategy.fallback;
+      automixHintNotifier.value = showAutomixHint ? _automixHintLabel : null;
       // 「当前歌曲」的账目推迟到交叉点（淡化中点）再切：一开始就切会让
       // 界面/歌词/通知栏写着下一首，而这几秒听到的主体还是正在淡出的上一首。
       final fade = _audioService?.startCrossfade(
-        duration: _activePlan?.fadeDuration ?? _crossfadeDuration,
+        duration: plan?.fadeDuration ?? _crossfadeDuration,
         targetVolume: _volume,
+        // P0-2：双路速率包络（out 1→outgoingRateEnd、in incomingRate→1），
+        // 用户本身在用倍速时不叠加变速（避免叠出意外速率）。
+        outgoingRateEnd:
+            tempoAllowed ? (plan?.outgoingRateEnd ?? 1.0) : 1.0,
+        incomingRateStart:
+            tempoAllowed ? (plan?.incomingRate ?? 1.0) : 1.0,
+        userSpeed: _speed,
+        // P1-2：AutoMix 生效时挂三频段 EQ（低频交接），fallback / 普通淡化不动 EQ
+        automixEq: showAutomixHint,
         onCrossover: () {
           if (runGeneration != _crossfadeRunGeneration ||
               queueRevision != _queueRevision ||
@@ -4336,6 +4498,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       // ignore: avoid_print
       print('[Crossfade] 启动失败: $e');
     } finally {
+      automixHintNotifier.value = null;
       if (runGeneration == _crossfadeRunGeneration) {
         _crossfadePreparedIndex = null;
         _crossfadePreparedSong = null;
@@ -5470,6 +5633,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       // 原子随身听/锁屏清空卡片。刻意不带 id：framework MEDIA_ID 须保持空串由
       // hook 补 title|artist 身份，与 lrc_change extras 的 meidia_id 匹配口径
       // 一致（实测数字 ID 不匹配，见 pushVivoAtomicExtras 注释）。
+      // v69：另带 songKey（= Song.id）作「当前 item 属于哪首歌」的身份锚点——fork 的
+      // 身份校验据此拒绝旧歌兜底封面注入（injectCover）砸到新歌 item 上；mediaId 仍
+      // 保持空串（vivo framework MEDIA_ID 约定不变），songKey 走独立键、不进 mediaId。
       final mediaTag = song == null
           ? null
           : {
@@ -5480,6 +5646,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
                   song.isOnline && song.artworkUri != null
                   ? song.artworkUri
                   : null,
+              'songKey': song.id,
             };
       // 硬解时机：换源本来就要重跑 sink.configure（Media3 必然重建 AudioSink），
       // 是恢复被挂起的硬解输出的零成本时机 —— 装载新源前先把挂起的决策冲刷下去。
@@ -5631,6 +5798,13 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   // 淡入淡出竞态 token：每次新的 fade 操作自增，旧 fade 循环检测到过期则中止
   int _fadeToken = 0;
+
+  /// 更新暂停淡出标记并通知监听者（仅状态变化时）。
+  void _setPauseFadingOut(bool active) {
+    if (_isPauseFadingOut == active) return;
+    _isPauseFadingOut = active;
+    if (!_isDisposed) notifyListeners();
+  }
   // resume→重载淡入专用代次：任何新播放请求自增，旧重载取消后不得再还原音量
   int _resumeReloadFadeToken = 0;
   // 是否处于重载淡入窗口（装载/起播/斜坡期间保护播放器低音量不被写满）
@@ -5677,47 +5851,54 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final fadeEnabled = await SettingsRepository().getPauseFadeEnabled();
     if (!_playbackRequestGate.isCurrent(pauseGeneration) || _isDisposed) return;
     if (fadeEnabled && _audioService != null) {
-      // 捕获播放器实例，不在循环里重新读 `player`。
-      // `player` 返回的是「当前活动播放器」，交叉淡化会在半途换掉它；
-      // 每次迭代重新取会把递减音量写到刚淡入的新歌上，收尾的
-      // setVolume(_volume) 再把它猛拉回正常音量——表现正是
-      // 「下一首不渐强反而减弱，到点后音量突然恢复」。
-      final target = _audioService!.player;
-      // 从播放器实际当前音量开始淡出（避免淡入未完成时音量跳变）
-      final currentVol = target.volume;
-      const steps = 10;
-      const stepMs = 50; // 10步 x 50ms = 500ms
-      // 淡出循环加 try-catch：若中途被切歌/清列表等竞态打断抛异常，
-      // 仍要确保最终 pause 执行，否则播放器继续播放、playingStream 不发
-      // false，WakeLock 无法释放（暂停后功耗降不下来）
+      // 淡出斜坡期间音频仍在出声：置标记让逐字歌词继续用平滑帧时钟推进，
+      // 而不是提前冻结后等 5Hz 位置硬跳；斜坡结束/被抢占时在 finally 清除。
+      _setPauseFadingOut(true);
       try {
-        for (int i = steps - 1; i >= 0; i--) {
-          // 被更新的 fade / 切歌抢占就停手，别再动音量
-          if (fadeToken != _fadeToken ||
-              !_playbackRequestGate.isCurrent(pauseGeneration)) {
-            break;
+        // 捕获播放器实例，不在循环里重新读 `player`。
+        // `player` 返回的是「当前活动播放器」，交叉淡化会在半途换掉它；
+        // 每次迭代重新取会把递减音量写到刚淡入的新歌上，收尾的
+        // setVolume(_volume) 再把它猛拉回正常音量——表现正是
+        // 「下一首不渐强反而减弱，到点后音量突然恢复」。
+        final target = _audioService!.player;
+        // 从播放器实际当前音量开始淡出（避免淡入未完成时音量跳变）
+        final currentVol = target.volume;
+        const steps = 10;
+        const stepMs = 50; // 10步 x 50ms = 500ms
+        // 淡出循环加 try-catch：若中途被切歌/清列表等竞态打断抛异常，
+        // 仍要确保最终 pause 执行，否则播放器继续播放、playingStream 不发
+        // false，WakeLock 无法释放（暂停后功耗降不下来）
+        try {
+          for (int i = steps - 1; i >= 0; i--) {
+            // 被更新的 fade / 切歌抢占就停手，别再动音量
+            if (fadeToken != _fadeToken ||
+                !_playbackRequestGate.isCurrent(pauseGeneration)) {
+              break;
+            }
+            target.setVolume(currentVol * i / steps);
+            await Future.delayed(const Duration(milliseconds: stepMs));
           }
-          target.setVolume(currentVol * i / steps);
-          await Future.delayed(const Duration(milliseconds: stepMs));
+        } catch (_) {}
+        if (!_playbackRequestGate.isCurrent(pauseGeneration) || _isDisposed) {
+          if (fadeToken == _fadeToken) target.setVolume(_originalTrackVolume);
+          return;
         }
-      } catch (_) {}
-      if (!_playbackRequestGate.isCurrent(pauseGeneration) || _isDisposed) {
+        await _audioService?.pause();
+        if (!_playbackRequestGate.isCurrent(pauseGeneration) || _isDisposed) {
+          await _restoreLatestPlaybackAfterStalePause();
+          return;
+        }
+        // 恢复音量设置（下次播放时使用）
+        // 取证：暂停淡出收尾会直接把音量拉回 _volume。若它发生在交叉淡化期间
+        // （未被 _fadeToken 拦住），听感正是「音量突然变大」。
+        // ignore: avoid_print
+        print('[VolAudit] 暂停淡出收尾 tokenOk=${fadeToken == _fadeToken} '
+            '目标=${_originalTrackVolume.toStringAsFixed(3)} '
+            '播放器当前=${target.volume.toStringAsFixed(3)}');
         if (fadeToken == _fadeToken) target.setVolume(_originalTrackVolume);
-        return;
+      } finally {
+        _setPauseFadingOut(false);
       }
-      await _audioService?.pause();
-      if (!_playbackRequestGate.isCurrent(pauseGeneration) || _isDisposed) {
-        await _restoreLatestPlaybackAfterStalePause();
-        return;
-      }
-      // 恢复音量设置（下次播放时使用）
-      // 取证：暂停淡出收尾会直接把音量拉回 _volume。若它发生在交叉淡化期间
-      // （未被 _fadeToken 拦住），听感正是「音量突然变大」。
-      // ignore: avoid_print
-      print('[VolAudit] 暂停淡出收尾 tokenOk=${fadeToken == _fadeToken} '
-          '目标=${_originalTrackVolume.toStringAsFixed(3)} '
-          '播放器当前=${target.volume.toStringAsFixed(3)}');
-      if (fadeToken == _fadeToken) target.setVolume(_originalTrackVolume);
     } else {
       if (!_playbackRequestGate.isCurrent(pauseGeneration) || _isDisposed) {
         return;
@@ -6247,6 +6428,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (LyriconProviderService.instance.enabled) {
       try {
         LyriconProviderService.instance.seekTo(position.inMilliseconds);
+        // seekTo 已即时推送落点，刷新周期推送节流时间戳。
+        _lastLyriconPositionPushAt = DateTime.now();
       } catch (_) {}
     }
     // seek 后立即同步通知/小组件进度（频率天然低），并重置节流时间戳，
@@ -8421,6 +8604,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _lyriconWasEnabled = true;
       _lastLyriconState = state;
       _lastLyriconSongSig = null;
+      _lastLyriconPositionPushAt = null;
       _handleLyriconSongChange();
     } else if (!enabled) {
       _lyriconWasEnabled = false;
@@ -8440,7 +8624,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 参考 [DesktopLyricService._onTick] / [_fetchLyricFor] 的模式：
   /// - 通过 appNavigatorKey.currentContext 拿 KugouProvider
   /// - 调 kugou.getLyric 拉 LRC（Task 15 双请求会同时拉 KRC）
-  /// - 用 LyricParserChain.parse 自动识别 KRC/LRC/纯文本
+  /// - 统一走 parseLyricOffMainThread（内部 LyricParserChain.parse 自动识别
+  ///   KRC/LRC/纯文本，超 32KB 移入 isolate）
   /// - 推送 LyriconProviderService.instance.onSongChanged
   ///
   /// 竞态处理：每次切歌自增 _lyriconFetchToken，异步结果过期则丢弃，
@@ -8498,7 +8683,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
               final translationText = lyric?.translatedContent;
               final romaText = lyric?.romaContent;
               if (text != null && text.isNotEmpty) {
-                lines = LyricParserChain.parse(
+                // 与本地内嵌歌词分支一致：统一走 parseLyricOffMainThread，
+                // 超长 KRC（含翻译/罗马音可达上百 KB）移入 isolate，避免切歌瞬间卡主线程。
+                lines = await parseLyricOffMainThread(
                   text,
                   translationText: translationText,
                   romaText: romaText,
@@ -8517,6 +8704,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         positionMs: _position.inMilliseconds,
         isPlaying: _isPlaying,
       );
+      // onSongChanged 已带当前位置，刷新周期推送节流时间戳。
+      _lastLyriconPositionPushAt = DateTime.now();
     } catch (_) {}
   }
 
@@ -8681,6 +8870,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     sleepTimerRemainingNotifier.dispose();
     positionNotifier.dispose();
     crossfadeActiveNotifier.dispose();
+    automixHintNotifier.dispose();
     accompanyActiveNotifier.dispose();
     accompanyLoadingNotifier.dispose();
     // 摘掉注册到 AudioService 的自动恢复回调，避免销毁后的 provider 被闭包钉住。
@@ -8796,6 +8986,19 @@ String? buildLyriconSongSignature(Song? song) {
   return '${song.id}\u0000${song.title}\u0000${song.artist}\u0000'
       '${song.artworkUri ?? ''}';
 }
+
+/// Lyricon 周期位置推送的墙钟节流判定：首次放行，之后满 1s 才放行。
+///
+/// 墙钟回拨（elapsed 为负）时也放行，避免系统校时后长时间不推送。
+/// 单独抽成纯函数便于单测锁住 1s 门限（2s 会让第三方歌词肉眼发涩，不要降）。
+bool shouldPushLyriconPosition(DateTime now, DateTime? lastPushAt) {
+  if (lastPushAt == null) return true;
+  final elapsed = now.difference(lastPushAt);
+  return elapsed.isNegative || elapsed >= kLyriconPositionPushInterval;
+}
+
+/// Lyricon 位置兜底校正周期：原生 Auto PlaybackState 会插值平滑，1s 足够。
+const Duration kLyriconPositionPushInterval = Duration(seconds: 1);
 
 /// 判定是否为 Windows 绝对路径（盘符 `C:\` / `C:/`，或 UNC `\\server\share`）。
 ///

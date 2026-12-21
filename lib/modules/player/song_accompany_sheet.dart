@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/build_flags.dart';
+import '../../core/utils/artwork_url.dart';
 import '../../data/models/song.dart';
 import '../../data/repositories/settings_repository.dart';
 import '../../widgets/glass/glass_sheet.dart';
@@ -160,7 +161,8 @@ class _SongAccompanyViewState extends State<SongAccompanyView> {
         img?['img_5'] ??
         img?['sizable_cover'];
     if (raw == null) return null;
-    final url = raw.toString().replaceAll('{size}', '400');
+    final url =
+        resolveArtworkUriForPlatform(raw.toString(), fallbackSize: 400);
     return url.isEmpty ? null : url;
   }
 

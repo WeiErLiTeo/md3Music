@@ -6,6 +6,7 @@ import 'package:m3e_core/m3e_core.dart';
 
 import '../../core/glass/glass_mode.dart';
 import '../../core/utils/app_toast.dart';
+import '../../core/utils/artwork_url.dart';
 import '../../core/utils/tab_snap_physics.dart';
 import '../../data/models/song.dart';
 import '../../providers/kugou_provider.dart';
@@ -772,7 +773,9 @@ class _IpDetailPageState extends State<IpDetailPage>
       'sizable_image_url',
     ]) {
       final v = m[key];
-      if (v is String && v.isNotEmpty) return v.replaceAll('{size}', '400');
+      if (v is String && v.isNotEmpty) {
+        return resolveArtworkUriForPlatform(v, fallbackSize: 400);
+      }
     }
     return null;
   }
