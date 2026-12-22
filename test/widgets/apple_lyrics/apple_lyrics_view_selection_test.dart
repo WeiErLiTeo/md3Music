@@ -24,6 +24,7 @@ void main() {
     WidgetTester tester, {
     List<LyricLine> testLines = const [],
     bool doubleTapToJump = false,
+    ValueChanged<List<LyricLine>>? onShareSelection,
   }) async {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(
@@ -38,6 +39,7 @@ void main() {
                 lines: testLines.isEmpty ? lines : testLines,
                 currentTimeMs: 0,
                 doubleTapToJump: doubleTapToJump,
+                onShareSelection: onShareSelection,
               ),
             ),
           ),
@@ -411,6 +413,93 @@ void main() {
       await tester.pump(const Duration(milliseconds: 1000));
 
       expect(clipboardText, 'Main line');
+    });
+  });
+
+  group('选择模式分享歌词', () {
+    String? toastText;
+
+    Future<void> pumpWithShare(
+      WidgetTester tester,
+      void Function(List<LyricLine>) onShare, {
+      List<LyricLine> testLines = const [],
+    }) async {
+      toastText = null;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('PonnamKarthik/fluttertoast'),
+        (call) async {
+          if (call.method == 'showToast') {
+            toastText = (call.arguments as Map)['msg'] as String?;
+          }
+          return true;
+        },
+      );
+      addTearDown(() {
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          const MethodChannel('PonnamKarthik/fluttertoast'),
+          null,
+        );
+      });
+      await pumpView(
+        tester,
+        testLines: testLines,
+        onShareSelection: onShare,
+      );
+    }
+
+    testWidgets('未传回调时不显示分享按钮', (tester) async {
+      await pumpView(tester);
+      expect(
+        find.byKey(const ValueKey<String>('lyrics_selection_share')),
+        findsNothing,
+      );
+    });
+
+    testWidgets('1–5 行：回调收到按行序排列的可见行且保持选择模式', (tester) async {
+      List<LyricLine>? shared;
+      await pumpWithShare(tester, (lines) => shared = lines);
+
+      await tester.longPressAt(lineZeroCenter(tester));
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(selectionOf(tester).isActive, isTrue);
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('lyrics_selection_share')),
+      );
+      await tester.pump(const Duration(milliseconds: 16));
+
+      expect(shared, isNotNull);
+      expect(shared!.length, 1);
+      expect(shared!.single.startTime, 0);
+      expect(shared!.single.text, '第1行歌词');
+      expect(selectionOf(tester).isActive, isTrue,
+          reason: '分享入口只回调，不主动退出选择模式');
+
+      await tester.pump(const Duration(milliseconds: 400));
+    });
+
+    testWidgets('超过 5 行：Toast 提示且不回调，保持选择模式', (tester) async {
+      List<LyricLine>? shared;
+      await pumpWithShare(tester, (lines) => shared = lines);
+
+      await tester.longPressAt(lineZeroCenter(tester));
+      await tester.pump(const Duration(milliseconds: 16));
+      await tester.tap(find.text('全选'));
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(selectionOf(tester).selectedCount, lines.length);
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('lyrics_selection_share')),
+      );
+      await tester.pump(const Duration(milliseconds: 16));
+
+      expect(shared, isNull);
+      expect(toastText, '最多可分享 5 行歌词');
+      expect(selectionOf(tester).isActive, isTrue);
+      expect(selectionOf(tester).selectedCount, lines.length);
+
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump(const Duration(seconds: 1));
     });
   });
 

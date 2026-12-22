@@ -41,6 +41,8 @@ IconData homeTabIcon(String tabId) {
       return Icons.landscape;
     case 'channel':
       return Icons.podcasts;
+    case 'radio':
+      return Icons.cell_tower;
     case 'sheet':
       return Icons.queue_music;
     case 'brush':

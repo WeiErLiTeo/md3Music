@@ -78,12 +78,16 @@ class AudioService {
   /// 焦点中断 duck 因子（Web 端恒为 1.0）。
   double get focusDuckFactor => 1.0;
 
+  /// 当前活动播放器应输出的有效音量（Web 端无音量均衡链路）。
+  double get activePlaybackVolumeTarget => 1.0;
+
   /// 与 io 端对齐：上层注册的自动恢复回调（Web 端无音频焦点，不会触发）。
   Future<void> Function()? autoResumeRequest;
 
   /// 与 io 端对齐：用户恢复淡入前的状态清理（Web 端无 duck 状态，空操作）。
   void prepareUserResumeFade() {}
-  void setUserResumeFadeVolumeGuard(bool active) {}
+  int beginUserResumeFadeVolumeGuard() => 1;
+  void endUserResumeFadeVolumeGuard(int token) {}
 
   /// Web 无原生斜坡能力，上层回退 Dart 逐步 setVolume。
   bool get supportsNativeResumeVolumeRamp => false;

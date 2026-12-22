@@ -157,6 +157,9 @@ class AppleLyricsView extends StatefulWidget {
   /// 底部操作栏重叠（真机验收反馈）。
   final ValueChanged<bool>? onSelectionActiveChanged;
 
+  /// 选择栏点击“分享”时回调，按行序传出可见歌词行（已去空、对唱清理）。
+  final ValueChanged<List<LyricLine>>? onShareSelection;
+
   const AppleLyricsView({
     super.key,
     required this.lines,
@@ -174,6 +177,7 @@ class AppleLyricsView extends StatefulWidget {
     this.positionListenable,
     this.adaptTimeMs,
     this.onSelectionActiveChanged,
+    this.onShareSelection,
   });
 
   /// 找到当前应高亮的行索引：最后一个 `startTime <= currentTimeMs` 的行。
@@ -5741,6 +5745,24 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
                 style: TextStyle(fontSize: 13),
               ),
             ),
+            if (widget.onShareSelection != null) ...[
+              const SizedBox(width: 4),
+              IconButton(
+                key: const ValueKey<String>('lyrics_selection_share'),
+                tooltip: '分享歌词',
+                onPressed: _selection.selectedCount > 0
+                    ? _shareSelectedLyrics
+                    : null,
+                color: Colors.white,
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints(
+                  minWidth: 36,
+                  minHeight: 36,
+                ),
+                padding: const EdgeInsets.all(6),
+                icon: const Icon(Icons.ios_share_rounded, size: 18),
+              ),
+            ],
             const SizedBox(width: 4),
             TextButton(
               onPressed: () {
@@ -5765,6 +5787,22 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
         ),
       ),
     );
+  }
+
+  /// 分享选中歌词：按行序传出可见行对象；最多 5 行，不退出选择模式。
+  void _shareSelectedLyrics() {
+    final indices = _selection.selected.toList()..sort();
+    final lines = <LyricLine>[
+      for (final i in indices)
+        if (i >= 0 && i < _cleanedLines.length) _cleanedLines[i],
+    ];
+    if (lines.isEmpty) return;
+    if (lines.length > 5) {
+      showToast('最多可分享 5 行歌词');
+      return;
+    }
+    AppHaptics.tick(HapticCategory.control);
+    widget.onShareSelection?.call(lines);
   }
 
   /// 复制选中歌词：主行 + 副行按行序拼接写入剪贴板，Toast 反馈后退出。

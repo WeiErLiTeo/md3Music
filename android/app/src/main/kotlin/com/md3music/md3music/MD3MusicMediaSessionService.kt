@@ -352,6 +352,8 @@ class MD3MusicMediaSessionService : MediaSessionService(), AudioPlayer.ActiveMed
             this.action = AudioPlaybackService.ACTION_MEDIA_BUTTON
             putExtra(AudioPlaybackService.EXTRA_MEDIA_COMMAND, "play")
             putExtra(AudioPlaybackService.EXTRA_WAKE_ORIGIN, "car")
+            // 2026-12-21：本 Intent 走 startForegroundService → 服务侧必须履约 startForeground
+            putExtra(AudioPlaybackService.EXTRA_FOREGROUND_START_REQUEST, true)
         }
         try {
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {

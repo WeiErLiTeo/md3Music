@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -154,6 +153,55 @@ void main() {
         throwsA(isA<ImageSaveException>()),
       );
       expect(calls, isEmpty);
+    });
+  });
+
+  group('saveImageBytesToGallery', () {
+    test('写临时文件并调用 saveImage 通道，返回原生路径', () async {
+      final saved = await ImageGallerySaver.saveImageBytesToGallery(
+        Uint8List.fromList([1, 2, 3, 4]),
+        fileName: 'MD3Music_分享.png',
+        tempDir: () async => tempDir,
+      );
+
+      expect(saved, 'content://media/external/images/media/42');
+      expect(calls, hasLength(1));
+      expect(calls.single.method, 'saveImage');
+      final args = Map<Object?, Object?>.from(calls.single.arguments as Map);
+      expect(args['fileName'], 'MD3Music_分享.png');
+      final tmp = File(args['path'] as String);
+      expect(tmp.existsSync(), isTrue);
+      expect(tmp.readAsBytesSync(), [1, 2, 3, 4]);
+    });
+
+    test('空字节或超过上限时拒绝且不调通道', () async {
+      await expectLater(
+        ImageGallerySaver.saveImageBytesToGallery(
+          Uint8List(0),
+          fileName: 'a.png',
+          tempDir: () async => tempDir,
+        ),
+        throwsA(isA<ImageSaveException>()),
+      );
+      await expectLater(
+        ImageGallerySaver.saveImageBytesToGallery(
+          Uint8List(ImageGallerySaver.maxBytes + 1),
+          fileName: 'a.png',
+          tempDir: () async => tempDir,
+        ),
+        throwsA(isA<ImageSaveException>()),
+      );
+      expect(calls, isEmpty);
+    });
+
+    test('空白文件名回退 MD3Music.png', () async {
+      await ImageGallerySaver.saveImageBytesToGallery(
+        Uint8List.fromList([7]),
+        fileName: '   ',
+        tempDir: () async => tempDir,
+      );
+      final args = Map<Object?, Object?>.from(calls.single.arguments as Map);
+      expect(args['fileName'], 'MD3Music.png');
     });
   });
 }

@@ -129,6 +129,11 @@ class AudioPlaybackService : Service() {
         const val ACTION_SEARCH_ITEM_PLAY = "com.md3music.md3music.ACTION_SEARCH_ITEM_PLAY"
         const val EXTRA_SEARCH_ITEM_PAYLOAD = "searchItemPayload"
         const val EXTRA_SEARCH_ITEM_EXPIRED = "searchItemExpired"
+        // 2026-12-21（方案 B）：调用方用 startForegroundService() 拉起本服务时写入。
+        // 带此标记的 onStartCommand 必须履行一次 startForeground()（见
+        // satisfyForegroundStartContract），否则系统按 ForegroundServiceDidNotStartInTime
+        // 拆服务并在主线程抛 RemoteServiceException（2026-12-21 当天 4 次闪退的根因）。
+        const val EXTRA_FOREGROUND_START_REQUEST = "md3ExtraForegroundStartRequest"
 
         /**
          * 车机下电暂停开关的 SharedPreferences key。
@@ -218,6 +223,12 @@ class AudioPlaybackService : Service() {
         // 省掉 startService(Intent) 的 AMS IPC；实例为空时调用方保留 Intent 兜底。
         @Volatile
         private var activeInstance: AudioPlaybackService? = null
+
+        /// 进程内是否已有存活的 AudioPlaybackService 实例（onCreate 置位、onDestroy 清空）。
+        /// MainActivity 据此决定通知更新走 startService（不制造新的 startForegroundService
+        /// 义务）还是 startForegroundService（需要真正拉起服务）。
+        @JvmStatic
+        fun hasActiveInstance(): Boolean = activeInstance != null
 
         /// Dart 已完成恢复的引擎身份；旧引擎迟到的 ready 不得放行新引擎命令。
         @Volatile
@@ -1604,6 +1615,11 @@ class AudioPlaybackService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // 2026-12-21（方案 B）：带标记的 startForegroundService 请求必须先履约
+        // startForeground()（无论后面走哪个 action 分支）。
+        if (intent?.getBooleanExtra(EXTRA_FOREGROUND_START_REQUEST, false) == true) {
+            satisfyForegroundStartContract()
+        }
         when (intent?.action) {
             ACTION_STOP -> {
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -2089,35 +2105,71 @@ class AudioPlaybackService : Service() {
         }
     }
 
+    /// 保活通知 Builder（渠道 KEEPALIVE_CHANNEL_ID，通知 id 固定 [NOTIFICATION_ID]）。
+    /// 渠道必须与 showNotification/refreshKeepaliveForeground 一致：旧的 md3music_audio_playback
+    /// 渠道曾发「准备播放」占位，随后保活通知换渠道发布，两个渠道的通知被
+    /// SystemUI 当成两条并存 —— 播放后「准备播放」仍滞留通知栏（issue #245）。
+    private fun buildKeepaliveNotification(): NotificationCompat.Builder =
+        NotificationCompat.Builder(this, KEEPALIVE_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
+            .setContentTitle("")
+            .setContentText(KEEPALIVE_NOTIFICATION_TEXT)
+            .setContentIntent(launchPendingIntent())
+            .setOngoing(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setSilent(true)
+
     /// 前台服务占位通知：唤醒场景下服务可能刚被 startForegroundService 拉起，
     /// 需要尽快进入前台。媒体3会话通知接管内容渲染（MD3MusicMediaSessionService
     /// 的 provider 链），本占位只负责在 5s 死线内完成 startForeground 登记并
     /// 在被系统拒绝时自停（startForegroundDetached 的 catch 崩溃防护依赖
     /// foregroundStarted 只在成功后置位）。
-    ///
-    /// 渠道必须与 showNotification/refreshKeepaliveForeground 一致用
-    /// KEEPALIVE_CHANNEL_ID（同一 ID 1002 覆盖更新）：旧的 md3music_audio_playback
-    /// 渠道曾发「准备播放」占位，随后保活通知换渠道发布，两个渠道的通知被
-    /// SystemUI 当成两条并存 —— 播放后「准备播放」仍滞留通知栏（issue #245）。
     private fun ensureForeground() {
         if (foregroundStarted) return
         // P0-3: 已有活跃 Media3 会话通知（1001）承载前台时，1002 保活通知冗余，
         // 不再 startForeground 发布；仅无媒体会话（桌面歌词常驻等）才走占位前台。
         if (AudioPlayer.hasActiveMediaNotification()) return
         try {
-            val builder = NotificationCompat.Builder(this, KEEPALIVE_CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_launcher_monochrome)
-                .setContentTitle("")
-                .setContentText(KEEPALIVE_NOTIFICATION_TEXT)
-                .setContentIntent(launchPendingIntent())
-                .setOngoing(true)
-                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-                .setPriority(NotificationCompat.PRIORITY_MIN)
-                .setOnlyAlertOnce(true)
-                .setShowWhen(false)
-                .setSilent(true)
-            startForegroundDetached(builder)
+            startForegroundDetached(buildKeepaliveNotification())
         } catch (_: Exception) {}
+    }
+
+    /// 2026-12-21（方案 B · 后台 startForegroundService 死线）：调用方用
+    /// startForegroundService() 拉起本服务时（Intent 带 [EXTRA_FOREGROUND_START_REQUEST]），
+    /// 本次 onStartCommand 必须留下一次 startForeground() 调用，否则系统按
+    /// ForegroundServiceDidNotStartInTime 拆服务，并在主线程抛 RemoteServiceException
+    /// 直接闪退（Android 17 / HyperOS 实测后台请求约 0.5 秒就结算）。
+    ///
+    /// - 已在保活前台（foregroundStarted）→ 同 id 重复 startForeground 幂等履约；
+    /// - 无 Media3 媒体通知 → 走 ensureForeground 正式登记 1002 保活前台；
+    /// - 已有 Media3 通知（1001）承载前台（P0-3 不并发布 1002）→ 先 startForeground
+    ///   履约，随即 stopForeground 摘除，不常驻、不与 1001 并存。
+    private fun satisfyForegroundStartContract() {
+        if (foregroundStarted) {
+            try {
+                startForeground(NOTIFICATION_ID, buildKeepaliveNotification().build())
+            } catch (_: Throwable) {}
+            return
+        }
+        if (!AudioPlayer.hasActiveMediaNotification()) {
+            ensureForeground()
+            return
+        }
+        try {
+            startForeground(NOTIFICATION_ID, buildKeepaliveNotification().build())
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            foregroundStarted = false
+            Log.d(TAG, "foreground start contract satisfied transiently (media notification active)")
+        } catch (e: Throwable) {
+            Log.w(TAG, "satisfyForegroundStartContract rejected: ${e.javaClass.simpleName}: ${e.message}")
+            // 未能进入前台（系统拒绝等）→ 自停，撤掉未履约的 fgRequired，避免死线二次崩溃。
+            if (!foregroundStarted) {
+                try { stopSelf() } catch (_: Throwable) {}
+            }
+        }
     }
 
     /// 桌面歌词关闭后立即确认播放服务仍处于保活前台。

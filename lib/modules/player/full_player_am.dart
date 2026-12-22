@@ -73,6 +73,8 @@ import 'audio_quality_dialog.dart';
 import 'sleep_timer_sheet.dart';
 import 'speed_picker_sheet.dart';
 import 'song_info_page.dart';
+import 'lyrics_share/lyrics_share_lines.dart';
+import 'lyrics_share/lyrics_share_page.dart';
 import 'lyric_source_sheet.dart';
 import 'am_artist_photo_cover.dart';
 import 'am_transport_controls.dart';
@@ -3184,6 +3186,7 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
                                   onSeek: _seekToLyric,
                                   // 选择模式激活时隐藏歌词角标按钮（与操作栏重叠）
                                   onSelectionActiveChanged: _onLyricSelectionActive,
+                                  onShareSelection: _openLyricsShareFromSelection,
                                 );
                               },
                             ),
@@ -3599,6 +3602,7 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
                                                   onSeek: _seekToLyric,
                                                   // 选择模式激活时隐藏歌词角标按钮（与操作栏重叠）
                                                   onSelectionActiveChanged: _onLyricSelectionActive,
+                                  onShareSelection: _openLyricsShareFromSelection,
                                                 ),
                                           ),
                                         ),
@@ -3982,6 +3986,7 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
                                                   onSeek: _seekToLyric,
                                                   // 选择模式激活时隐藏歌词角标按钮（与操作栏重叠）
                                                   onSelectionActiveChanged: _onLyricSelectionActive,
+                                  onShareSelection: _openLyricsShareFromSelection,
                                                 ),
                                           ),
                                         ),
@@ -5690,6 +5695,41 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
     ));
   }
 
+  /// 打开歌词分享：从菜单进入预选当前播放行，从选择栏进入使用长按选中的行。
+  void _openLyricsShare({List<LyricLine>? selected}) {
+    final player = context.read<PlayerProvider>();
+    final song = player.currentSong;
+    if (song == null) return;
+    if (_isLoadingLyrics) {
+      showToast('歌词加载中');
+      return;
+    }
+    if (_parsedLyrics.isEmpty) {
+      showToast('暂无歌词');
+      return;
+    }
+    int? initialIndex;
+    if (selected == null) {
+      final candidates = prepareLyricsShareLines(_parsedLyrics);
+      final current = lyricsShareCurrentIndex(
+        candidates,
+        _adjustedLyricTimeMs(player.positionNotifier.value),
+      );
+      if (current >= 0) initialIndex = current;
+    }
+    showLyricsSharePage(
+      context: context,
+      song: song,
+      lyrics: _parsedLyrics,
+      initialSelected: selected ?? const [],
+      initialIndex: initialIndex,
+    );
+  }
+
+  void _openLyricsShareFromSelection(List<LyricLine> lines) {
+    _openLyricsShare(selected: lines);
+  }
+
   void _showMoreMenu(BuildContext rootContext) {
     final song = context.read<PlayerProvider>().currentSong;
     if (song == null) return;
@@ -5768,6 +5808,14 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
                       showAddToPlaylistDialog(rootContext, song);
                     },
                   ),
+                ListTile(
+                  leading: const Icon(Icons.ios_share_rounded),
+                  title: const Text('分享歌词'),
+                  onTap: () {
+                    Navigator.pop(sheetContext);
+                    _openLyricsShare();
+                  },
+                ),
                 // 歌曲信息：安卓手机入口已移进「播放与输出」面板输出页的
                 // 「USB 独占」行（supportsUsbExclusive 门控，见
                 // playback_center_sheet.dart 的 UsbExclusiveTrayRow）；

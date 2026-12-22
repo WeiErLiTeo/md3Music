@@ -59,7 +59,7 @@ class CustomFontLoader {
     if (fontPath == null || fontPath.isEmpty) return null;
     final file = File(fontPath);
     if (!file.existsSync()) {
-      print('[CustomFontLoader] 字体文件不存在: $fontPath');
+      debugPrint('[CustomFontLoader] 字体文件不存在: $fontPath');
       return null;
     }
     try {
@@ -72,17 +72,20 @@ class CustomFontLoader {
       await loader.load();
       return familyName;
     } catch (e) {
-      print('[CustomFontLoader] 字体加载失败: $e');
+      debugPrint('[CustomFontLoader] 字体加载失败: $e');
       return null;
     }
   }
 
-  /// 打开 Android 原生文件选择器，让用户选择 TTF/OTF 字体文件。
+  /// 打开文件选择器，让用户选择 TTF/OTF 字体文件。
   ///
-  /// 原生端会通过 SAF 拿到 content URI，将文件流拷贝到
-  /// `filesDir/fonts/user_custom.ttf`，返回该文件绝对路径。
-  /// 用户取消返回 null。
-  static Future<String?> pickFontFile() async {
+  /// [fileName] 是 Android 端在 filesDir/fonts 下保存的文件名（Windows 端
+  /// 取其去掉扩展名后的前缀），用于把「歌词分享卡片字体」和全局自定义字体
+  /// 分开存放，避免互相覆盖。原生端会通过 SAF 拿到 content URI，将文件流
+  /// 拷贝到 filesDir/fonts 后返回绝对路径；用户取消返回 null。
+  static Future<String?> pickFontFile({
+    String fileName = 'user_custom.ttf',
+  }) async {
     try {
       if (Platform.isWindows) {
         final selected = await openFile(acceptedTypeGroups: const [
@@ -94,31 +97,39 @@ class CustomFontLoader {
             Directory('${support.path}${Platform.pathSeparator}fonts');
         await directory.create(recursive: true);
         final extension = selected.name.split('.').last.toLowerCase();
+        final prefix = fileName.replaceFirst(
+          RegExp(r'\.(ttf|otf)$', caseSensitive: false),
+          '',
+        );
         // 每次换字体都写**唯一文件名**（时间戳），并清掉上一份：
         // 固定名 `user_custom.ttf` 有两个问题——
         //   1) File.copy 到已存在的路径在部分平台直接抛 FileSystemException；
         //   2) 路径不变时 ThemeProvider 无法感知"内容已变"，新字体加载不上。
         final path = '${directory.path}${Platform.pathSeparator}'
-            'user_custom_${DateTime.now().microsecondsSinceEpoch}.$extension';
+            '${prefix}_${DateTime.now().microsecondsSinceEpoch}.$extension';
         await File(selected.path).copy(path);
-        await _removeOtherFontFiles(directory, keepPath: path);
+        await _removeOtherFontFiles(directory, keepPath: path, prefix: prefix);
         return path;
       }
       final channel = MethodChannel(_channel);
-      return await channel.invokeMethod<String>('pickFontFile');
+      return await channel.invokeMethod<String>('pickFontFile', {
+        'fileName': fileName,
+      });
     } catch (error) {
       debugPrint('[CustomFontLoader] 选择字体文件失败: $error');
       return null;
     }
   }
 
-  /// 删除字体目录下除 [keepPath] 外的旧字体文件。
+  /// 删除字体目录下除 [keepPath] 外、同前缀的旧字体文件。
   ///
-  /// 避免目录里堆积用户选过的每个字体（几十 MB 很正常）。
+  /// 避免目录里堆积用户选过的每个字体（几十 MB 很正常），也避免清理
+  /// 全局自定义字体时误删歌词分享卡片的字体文件。
   /// 删除失败静默忽略 —— 残留旧文件不影响功能，只是占空间。
   static Future<void> _removeOtherFontFiles(
     Directory directory, {
     required String keepPath,
+    String prefix = 'user_custom',
   }) async {
     final keepName = keepPath.split(Platform.pathSeparator).last;
     try {
@@ -127,7 +138,7 @@ class CustomFontLoader {
         if (entity.path.split(Platform.pathSeparator).last == keepName) {
           continue;
         }
-        if (!entity.path.toLowerCase().contains('user_custom')) continue;
+        if (!entity.path.toLowerCase().contains(prefix)) continue;
         try {
           await entity.delete();
         } catch (_) {

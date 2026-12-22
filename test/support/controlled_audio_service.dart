@@ -48,14 +48,35 @@ class ControlledAudioService {
   /// 焦点中断 duck 因子（测试可主动设为 0.5 模拟 duck 中恢复）。
   double focusDuckFactor = 1.0;
 
+  /// 当前活动播放器应输出的有效音量；测试可注入音量均衡衰减模拟响歌压低。
+  ///
+  /// 为 null 时按 `userVolume × originalVolumeScale × focusDuckFactor` 计算，
+  /// 与无音量均衡时的行为一致。
+  double? activePlaybackVolumeTargetOverride;
+  double userVolume = 1.0;
+  double get activePlaybackVolumeTarget =>
+      activePlaybackVolumeTargetOverride ??
+      userVolume * originalVolumeScale * focusDuckFactor;
+
   /// 记录 Provider 在恢复淡入前是否调用了状态清理。
   int prepareUserResumeFadeCalls = 0;
 
-  /// 与 AudioService 对齐：重载淡入窗口的音量保护开关（测试记录调用值）。
+  /// 与 AudioService 对齐：恢复淡入窗口的音量保护开关（测试记录调用值）。
   bool userResumeFadeVolumeGuard = false;
+  int _resumeFadeGuardToken = 0;
+  int _nextResumeFadeGuardToken = 0;
 
-  void setUserResumeFadeVolumeGuard(bool active) {
-    userResumeFadeVolumeGuard = active;
+  int beginUserResumeFadeVolumeGuard() {
+    final token = ++_nextResumeFadeGuardToken;
+    _resumeFadeGuardToken = token;
+    userResumeFadeVolumeGuard = true;
+    return token;
+  }
+
+  void endUserResumeFadeVolumeGuard(int token) {
+    if (_resumeFadeGuardToken != token) return;
+    _resumeFadeGuardToken = 0;
+    userResumeFadeVolumeGuard = false;
   }
 
   /// 与 AudioService 对齐：清掉 duck 标记（不写音量），使随后的目标读取为 1.0。
@@ -121,7 +142,8 @@ class ControlledAudioService {
   void setInterruptionMode(Object _) {}
   double? lastSetVolume;
   Future<void> setVolume(double v) async {
-    lastSetVolume = v;
+    userVolume = v.clamp(0.0, 1.0);
+    lastSetVolume = userVolume;
   }
   Future<void> pause() async {
     pauseCommandCount++;

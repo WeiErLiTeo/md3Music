@@ -83,6 +83,8 @@ import '../../services/kugou_api/comment_reply_target.dart';
 import 'comment_compose_sheet.dart';
 import 'comments_view.dart';
 import 'lyrics_view.dart';
+import 'lyrics_share/lyrics_share_lines.dart';
+import 'lyrics_share/lyrics_share_page.dart';
 import 'lyric_source_sheet.dart';
 import 'player_tab_layout.dart';
 import 'player_tab_pager.dart';
@@ -5041,6 +5043,33 @@ class _FullPlayerState extends State<FullPlayer>
     player.seek(lyricSeekPosition(timestamp, offsetMs: offset));
   }
 
+  /// 从“更多”菜单打开歌词分享，按当前播放位置预选歌词行。
+  void _openLyricsShare() {
+    final player = context.read<PlayerProvider>();
+    final song = player.currentSong;
+    if (song == null) return;
+    if (_isLoadingLyrics) {
+      showToast('歌词加载中');
+      return;
+    }
+    if (_lyricMetadata.isEmpty) {
+      showToast('暂无歌词');
+      return;
+    }
+    final candidates = prepareLyricsShareLines(_lyricMetadata);
+    final positionMs = _adjustedLyricPosition(
+      player.positionNotifier.value,
+      song,
+    ).inMilliseconds;
+    final current = lyricsShareCurrentIndex(candidates, positionMs);
+    showLyricsSharePage(
+      context: context,
+      song: song,
+      lyrics: _lyricMetadata,
+      initialIndex: current >= 0 ? current : null,
+    );
+  }
+
   void _showMoreMenu(BuildContext rootContext) {
     final song = context.read<PlayerProvider>().currentSong;
     if (song == null) return;
@@ -5119,6 +5148,14 @@ class _FullPlayerState extends State<FullPlayer>
                       showAddToPlaylistDialog(rootContext, song);
                     },
                   ),
+                ListTile(
+                  leading: const Icon(Icons.ios_share_rounded),
+                  title: const Text('分享歌词'),
+                  onTap: () {
+                    Navigator.pop(sheetContext);
+                    _openLyricsShare();
+                  },
+                ),
                 // 歌曲信息：安卓手机入口已移进「播放与输出」面板输出页的
                 // 「USB 独占」行（supportsUsbExclusive 门控，见
                 // playback_center_sheet.dart 的 UsbExclusiveTrayRow）；

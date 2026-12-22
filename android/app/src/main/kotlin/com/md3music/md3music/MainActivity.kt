@@ -73,6 +73,8 @@ class MainActivity : FlutterActivity() {
     private var pendingDesktopLyricAction: String? = null
     private var folderPickerResult: SafeReplyOnceResult? = null
     private var fontPickerResult: SafeReplyOnceResult? = null
+    // 字体选择器落盘文件名：全局字体用 user_custom.ttf，歌词分享卡片字体用单独名，避免互相覆盖。
+    private var fontPickerTargetName: String = "user_custom.ttf"
     private var backgroundPickerResult: SafeReplyOnceResult? = null
     // 悬浮窗识曲 channel：MediaProjection 授权结果等原生→Dart 回调
     private var recognitionChannel: MethodChannel? = null
@@ -962,7 +964,28 @@ class MainActivity : FlutterActivity() {
                     }
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         try {
-                            startForegroundService(intent)
+                            // 2026-12-21（方案 B）：服务还活着时只发普通 startService，不制造
+                            // 新的「startForegroundService 后必须 startForeground」义务；只有
+                            // 服务实例不在时才 startForegroundService 真正拉起，并打上
+                            // EXTRA_FOREGROUND_START_REQUEST 让服务侧保证履约 —— P0-3 下
+                            // hasActiveMediaNotification() 会短路 startForeground，旧写法在
+                            // 后台更新通知会触发 ForegroundServiceDidNotStartInTime 闪退。
+                            if (AudioPlaybackService.hasActiveInstance()) {
+                                try {
+                                    startService(intent)
+                                } catch (e: IllegalStateException) {
+                                    // 后台被禁起普通服务（无 FGS 兜底）→ 退回带标记的前台服务启动
+                                    intent.putExtra(
+                                        AudioPlaybackService.EXTRA_FOREGROUND_START_REQUEST, true
+                                    )
+                                    startForegroundService(intent)
+                                }
+                            } else {
+                                intent.putExtra(
+                                    AudioPlaybackService.EXTRA_FOREGROUND_START_REQUEST, true
+                                )
+                                startForegroundService(intent)
+                            }
                         } catch (e: Exception) {
                             // 阶段6修复：App 转后台（导航等夺焦点）时后台启动前台服务会被系统
                             // 拒绝（ForegroundServiceStartNotAllowedException）。吞掉避免崩溃，
@@ -1327,6 +1350,11 @@ class MainActivity : FlutterActivity() {
                 "pickFontFile" -> {
                     val safe = SafeReplyOnceResult(result, "font picker")
                     fontPickerResult = safe
+                    val requestedName = call.argument<String>("fileName")
+                    fontPickerTargetName =
+                        requestedName?.takeIf {
+                            it.matches(Regex("^[A-Za-z0-9_-]+\\.(ttf|otf)$"))
+                        } ?: "user_custom.ttf"
                     val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE)
                         // 主 MIME：font/ttf；EXTRA_MIME_TYPES 兼容 OTF 与未注册 MIME
@@ -1824,7 +1852,7 @@ class MainActivity : FlutterActivity() {
                 Thread {
                     try {
                         val targetDir = File(filesDir, "fonts").apply { mkdirs() }
-                        val targetFile = File(targetDir, "user_custom.ttf")
+                        val targetFile = File(targetDir, fontPickerTargetName)
                         contentResolver.openInputStream(uri).use { input ->
                             targetFile.outputStream().use { output ->
                                 input?.copyTo(output)
