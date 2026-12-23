@@ -5,6 +5,7 @@ import 'package:just_audio/just_audio.dart' as just_audio;
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:md3music/core/services/desktop_lyric_service.dart';
 import 'package:md3music/data/models/song.dart';
 import 'package:md3music/data/repositories/history_repository.dart';
 import 'package:md3music/providers/player_provider.dart';
@@ -14,6 +15,13 @@ import '../support/controlled_audio_service.dart';
 
 /// 队列面板的编辑 / 删除 / 排序：与歌单详情页同一套模型。
 void main() {
+  // DesktopLyricService 单例首次构造即起周期巡检 Timer；若在 fake async 用例
+  // 区内首次触发，结束时残留 Timer 会被框架销毁校验拦下。在区外预热（与
+  // panel_anchor_viewport_test 同法），后续用例访问到的是同一个单例。
+  setUpAll(() {
+    DesktopLyricService.instance;
+  });
+
   Song song(String id, String title, {int seconds = 60}) => Song(
     id: id,
     title: title,

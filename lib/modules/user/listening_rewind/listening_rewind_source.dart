@@ -245,6 +245,8 @@ class ListeningRewindSource {
         _DailyRow(
           day: day,
           trackKey: trackKey,
+          songId: songId.isEmpty ? null : songId,
+          mixsongid: mixsongid.isEmpty ? null : mixsongid,
           title: title,
           artist: artist,
           album: album,
@@ -346,6 +348,8 @@ class _DailyRow {
   const _DailyRow({
     required this.day,
     required this.trackKey,
+    required this.songId,
+    required this.mixsongid,
     required this.title,
     required this.artist,
     required this.album,
@@ -356,6 +360,8 @@ class _DailyRow {
 
   final String day;
   final String trackKey;
+  final String? songId;
+  final String? mixsongid;
   final String title;
   final String artist;
   final String album;
@@ -369,12 +375,16 @@ class _TrackAggregate {
       : title = row.title,
         artist = row.artist,
         album = row.album,
-        artwork = row.artwork;
+        artwork = row.artwork,
+        songId = row.songId,
+        mixsongid = row.mixsongid;
 
   String title;
   String artist;
   String album;
   String? artwork;
+  String? songId;
+  String? mixsongid;
   int milliseconds = 0;
   int plays = 0;
 
@@ -383,6 +393,8 @@ class _TrackAggregate {
     plays += row.plays;
     if (artist.isEmpty && row.artist.isNotEmpty) artist = row.artist;
     if (album.isEmpty && row.album.isNotEmpty) album = row.album;
+    if (songId == null && row.songId != null) songId = row.songId;
+    if (mixsongid == null && row.mixsongid != null) mixsongid = row.mixsongid;
     if ((artwork == null || artwork!.isEmpty) &&
         row.artwork != null &&
         row.artwork!.isNotEmpty) {
@@ -396,6 +408,8 @@ class _TrackAggregate {
         artist: artist,
         album: album,
         artwork: artwork,
+        songId: songId,
+        mixsongid: mixsongid,
       );
 }
 

@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:md3music/core/glass/glass_mode.dart';
 import 'package:md3music/core/layout/bottom_chrome_scope.dart';
 import 'package:md3music/core/layout/responsive_layout.dart';
+import 'package:md3music/core/services/desktop_lyric_service.dart';
 import 'package:md3music/data/models/song.dart';
 import 'package:md3music/modules/library/library_page.dart';
 import 'package:md3music/modules/player/secondary_mini_player.dart';
@@ -36,6 +39,11 @@ class _Player extends PlayerProvider {
 /// 主页场景下的 FAB 与悬浮胶囊几何：加号必须完整露在胶囊之上，
 /// 不被遮挡（玻璃开启、Dock 槽位高 94 的机型等效口径）。
 void main() {
+  // 桌面歌词按钮（PlayerBarLyricButton）在 build 时会取 DesktopLyricService
+  // 单例，其构造器启动周期巡检 Timer；在根 Zone 预热，避免 FakeAsync 区收尾
+  // 被判「A Timer is still pending」（同 secondary_mini_player_test）。
+  Zone.root.run<void>(() => DesktopLyricService.instance);
+
   setUp(() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
     installFakeSecureStorage();
@@ -131,10 +139,6 @@ void main() {
 
     final fab = tester.getRect(find.byTooltip('扫描本地音乐'));
     expect(find.byType(SecondaryMiniPlayer), findsWidgets);
-    // ignore: avoid_print
-    print('GEOMETRY fab=$fab');
-    // ignore: avoid_print
-    print('GEOMETRY capsule=${tester.getRect(find.byType(SecondaryMiniPlayer))}');
     // 加号底缘（距屏底）须 ≥ 胶囊抬高 + 本体高 64 + 间隙 8。
     // 悬浮胶囊坐在 Dock 顶之上：抬高 = glassDockSlotHeight(94)。
     const viewportBottom = 869.0;

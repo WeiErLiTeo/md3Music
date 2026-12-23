@@ -279,6 +279,21 @@ class ThemeProvider extends ChangeNotifier {
     _loadColorSchemeVariant();
   }
 
+  bool _disposed = false;
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+
+  @override
+  void notifyListeners() {
+    // 异步偏好加载晚于销毁完成时，不再回调已 dispose 的监听者。
+    if (_disposed) return;
+    super.notifyListeners();
+  }
+
   Future<void> _loadWindowsSettings() async {
     await Future.wait<void>([
       _loadThemeMode(), _loadDynamicColor(), _loadUseCoverSeedColor(),
@@ -741,8 +756,8 @@ class ThemeProvider extends ChangeNotifier {
   /// 设置自定义字体文件路径并立即尝试加载注册。
   /// 传 null 清除路径并卸载已加载的字体（实际效果降级到 system）。
   ///
-  /// **不能**用 `if (_customFontPath == path) return;` 短路：Windows 端选字体
-  /// 统一落到 `fonts/user_custom.<ext>` 这个**固定文件名**，用户连续换字体
+  /// **不能**用 `if (_customFontPath == path) return;` 短路：Windows 端每次选字体
+  /// 会生成带时间戳的新路径，但 Android 端同一功能落盘文件名固定，连续换字体
   /// 时新旧路径完全相同 → 短路命中后直接返回，新字体永远注册不上，
   /// 表现为"第二次选还是第一次那个字体"。故路径相同也强制重新加载注册。
   Future<void> setCustomFontPath(String? path) async {

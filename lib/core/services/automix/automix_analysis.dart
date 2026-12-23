@@ -1,7 +1,8 @@
 /// 分析管线版本。v2 = 增加曲尾窗口分析（[tailBpm] 等字段）；
-/// v3 = 增加能量曲线 / 淡出点 / 小节相位（P1 打分规划用）。
+/// v3 = 增加能量曲线 / 淡出点 / 小节相位（P1 打分规划用）；
+/// v4 = 增加不确定节拍的邻近窗口二次确认（[headConfirmed] / [tailConfirmed]）。
 /// 缓存条目版本低于此值时由 [AutomixAnalyzer] 惰性重算一次。
-const int kAutomixAnalysisVersion = 3;
+const int kAutomixAnalysisVersion = 4;
 
 /// AutoMix 的单曲分析结果（来自曲首 [windowMs] 的解码窗口）。
 ///
@@ -29,6 +30,8 @@ class AutomixAnalysis {
     this.tailConfidence,
     this.tailFirstBeatSec,
     this.tailChecked = false,
+    this.headConfirmed = false,
+    this.tailConfirmed = false,
     this.loudnessCurve,
     this.tailLoudnessCurve,
     this.tailCurveStartSec,
@@ -71,6 +74,10 @@ class AutomixAnalysis {
   /// 曲长（例如只开音量均衡时）→ 开启 AutoMix 后会重算一次补齐。
   final bool tailChecked;
 
+  /// 曲首/曲尾网格是否可信：高置信度直接算确认，或经邻近窗口二次确认。
+  final bool headConfirmed;
+  final bool tailConfirmed;
+
   /// 曲首窗口的短时能量曲线（dBFS，0.5s 步长，从 0s 起）。
   final List<double>? loudnessCurve;
 
@@ -93,14 +100,19 @@ class AutomixAnalysis {
   final int windowMs;
   final int analyzedAtMs;
 
-  /// 自相关峰值低于此值视为「没测出稳定节拍」，规划时回退。
-  static const double kMinConfidence = 0.35;
+  /// 高置信度：无需二次确认，直接可用于对拍。
+  static const double kReliableConfidence = 0.55;
+
+  /// 不确定节拍区间的下限：低于此值直接判为不可用；介于
+  /// [kUncertainMinConfidence] 与 [kReliableConfidence] 之间必须有二次确认。
+  static const double kUncertainMinConfidence = 0.25;
 
   bool get usable =>
       bpm > 0 &&
       bpm.isFinite &&
-      confidence >= kMinConfidence &&
-      firstBeatSec.isFinite;
+      firstBeatSec.isFinite &&
+      (confidence >= kReliableConfidence ||
+          (confidence >= kUncertainMinConfidence && headConfirmed));
 
   /// 曲尾字段是否可用（有稳定的尾部 BPM / 置信度 / 首拍）。
   bool get tailUsable =>
@@ -108,9 +120,10 @@ class AutomixAnalysis {
       tailBpm! > 0 &&
       tailBpm!.isFinite &&
       tailConfidence != null &&
-      tailConfidence! >= kMinConfidence &&
       tailFirstBeatSec != null &&
-      tailFirstBeatSec!.isFinite;
+      tailFirstBeatSec!.isFinite &&
+      (tailConfidence! >= kReliableConfidence ||
+          (tailConfidence! >= kUncertainMinConfidence && tailConfirmed));
 
   /// 过渡点（曲尾）应使用的节拍：尾部可用用尾部，否则回退曲首。
   double get endingBpm => tailUsable ? tailBpm! : bpm;
@@ -120,7 +133,13 @@ class AutomixAnalysis {
   /// outgoing 是否有可用的节拍信息（尾部或曲首任一可用即可）。
   bool get endingUsable => tailUsable || usable;
 
-  AutomixAnalysis copyWith({double? bpm, double? confidence, double? peakDbfs}) =>
+  AutomixAnalysis copyWith({
+    double? bpm,
+    double? confidence,
+    double? peakDbfs,
+    bool? headConfirmed,
+    bool? tailConfirmed,
+  }) =>
       AutomixAnalysis(
         key: key,
         bpm: bpm ?? this.bpm,
@@ -135,6 +154,8 @@ class AutomixAnalysis {
         tailConfidence: tailConfidence,
         tailFirstBeatSec: tailFirstBeatSec,
         tailChecked: tailChecked,
+        headConfirmed: headConfirmed ?? this.headConfirmed,
+        tailConfirmed: tailConfirmed ?? this.tailConfirmed,
         loudnessCurve: loudnessCurve,
         tailLoudnessCurve: tailLoudnessCurve,
         tailCurveStartSec: tailCurveStartSec,
@@ -159,6 +180,8 @@ class AutomixAnalysis {
         if (tailConfidence != null) 'tailConfidence': tailConfidence,
         if (tailFirstBeatSec != null) 'tailFirstBeatSec': tailFirstBeatSec,
         if (tailChecked) 'tailChecked': true,
+        'headConfirmed': headConfirmed,
+        'tailConfirmed': tailConfirmed,
         if (loudnessCurve != null) 'loudnessCurve': loudnessCurve,
         if (tailLoudnessCurve != null) 'tailLoudnessCurve': tailLoudnessCurve,
         if (tailCurveStartSec != null) 'tailCurveStartSec': tailCurveStartSec,
@@ -205,6 +228,8 @@ class AutomixAnalysis {
     final tailConf = d(json['tailConfidence']);
     final tailFirst = d(json['tailFirstBeatSec']);
     final tailChecked = json['tailChecked'] == true;
+    final headConfirmed = json['headConfirmed'] == true;
+    final tailConfirmed = json['tailConfirmed'] == true;
     final version = i(json['v']) ?? 1;
     return AutomixAnalysis(
       key: key, bpm: bpm, confidence: conf, firstBeatSec: first,
@@ -214,6 +239,8 @@ class AutomixAnalysis {
       tailConfidence: tailConf,
       tailFirstBeatSec: tailFirst,
       tailChecked: tailChecked,
+      headConfirmed: headConfirmed,
+      tailConfirmed: tailConfirmed,
       loudnessCurve: _parseCurve(json['loudnessCurve']),
       tailLoudnessCurve: _parseCurve(json['tailLoudnessCurve']),
       tailCurveStartSec: d(json['tailCurveStartSec']),

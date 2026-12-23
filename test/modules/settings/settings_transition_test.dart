@@ -1,5 +1,4 @@
-import 'dart:io';
-
+import '../../test_helpers/filesystem.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:md3music/modules/settings/settings_page.dart';
@@ -9,24 +8,14 @@ import 'package:md3music/providers/theme_provider.dart';
 import 'package:md3music/providers/tab_config_provider.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-// path_provider 的平台测试接口，用于隔离设置页初始化时的原生缓存目录查询。
-// ignore: depend_on_referenced_packages
-import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:md3music/core/services/desktop_lyric_service.dart';
-
-class _TestPaths extends PathProviderPlatform {
-  @override
-  Future<String?> getExternalStoragePath() async =>
-      Directory('tmp/settings-transition-cache').absolute.path;
-}
 
 void main() {
     for (final width in [400.0, 900.0]) {
     testWidgets('设置三级导航进入与返回方向正确（宽 $width）', (tester) async {
     DesktopLyricService.instance.cancelNativeSyncProbeForTesting();
-      final paths = PathProviderPlatform.instance;
-      PathProviderPlatform.instance = _TestPaths();
-      addTearDown(() => PathProviderPlatform.instance = paths);
+
+      useTestPathProvider('settings_transition');
       SharedPreferences.setMockInitialValues({});
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = Size(width, 900);

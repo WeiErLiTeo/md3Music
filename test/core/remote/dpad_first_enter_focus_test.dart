@@ -89,7 +89,6 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    debugPrint('PROBE: tabAHasFocus=${tabA.hasFocus} tabBHasFocus=${tabB.hasFocus}');
 
     // 实测（2026-10-04）：Flutter 的 ExcludeFocus 只是**不转发事件**，
     // 节点仍保持 hasFocus=true。所以焦点不是"丢失"，而是**冻结在被排除的

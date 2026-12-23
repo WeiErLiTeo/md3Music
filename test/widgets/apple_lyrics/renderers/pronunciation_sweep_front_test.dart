@@ -139,9 +139,6 @@ void main() {
   test('S2. 刚开唱时整条带几乎全暗；唱完后整条带几乎全亮', () async {
     final (double leftEarly, double rightEarly) = await renderAt(0);
     final (double leftLate, double rightLate) = await renderAt(1900);
-    // ignore: avoid_print
-    print('[sweep] early=($leftEarly, $rightEarly) '
-        'late=($leftLate, $rightLate)');
 
     // 开唱：两段都暗（未播色），差值不应大到「一半亮一半暗」
     expect(

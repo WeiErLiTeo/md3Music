@@ -20,6 +20,7 @@ import '../../../widgets/player_artwork_image.dart';
 import '../../share/share_card_export.dart';
 import '../../share/share_card_visuals.dart';
 import 'listening_rewind.dart';
+import 'listening_rewind_artwork.dart';
 import 'listening_rewind_source.dart';
 
 part 'listening_rewind_story.dart';
@@ -59,6 +60,7 @@ Future<void> showListeningRewind(
   BuildContext context, {
   ListenStatsDb? db,
   DateTime? now,
+  ListeningRewindArtworkResolver? artworkResolver,
 }) async {
   final nowValue = now ?? DateTime.now();
   final resolvedDb = db ?? ListenStatsDb.instance;
@@ -96,6 +98,7 @@ Future<void> showListeningRewind(
       builder: (_) => ListeningRewindPage(
         db: db,
         now: now,
+        artworkResolver: artworkResolver,
         initialPeriod: choice!.period,
         initialYear: choice.year,
       ),
@@ -232,6 +235,7 @@ class ListeningRewindPage extends StatefulWidget {
     super.key,
     this.db,
     this.now,
+    this.artworkResolver,
     this.initialPeriod = ListeningRewindPeriod.year,
     this.initialYear,
   });
@@ -241,6 +245,9 @@ class ListeningRewindPage extends StatefulWidget {
 
   /// 测试注入的“当前时间”；缺省 [DateTime.now]。
   final DateTime? now;
+
+  /// 测试注入的封面补全器；缺省从播放历史与在线歌曲详情补全。
+  final ListeningRewindArtworkResolver? artworkResolver;
 
   /// 从入口弹层带入的时间段；默认自然年。
   final ListeningRewindPeriod initialPeriod;
@@ -255,6 +262,7 @@ class ListeningRewindPage extends StatefulWidget {
 class _ListeningRewindPageState extends State<ListeningRewindPage> {
   late final ListenStatsDb _db;
   late final ListeningRewindSource _source;
+  late final ListeningRewindArtworkResolver _artworkResolver;
   late ListeningRewindPeriod _period;
 
   bool _loading = true;
@@ -268,6 +276,8 @@ class _ListeningRewindPageState extends State<ListeningRewindPage> {
     super.initState();
     _db = widget.db ?? ListenStatsDb.instance;
     _source = ListeningRewindSource(_db);
+    _artworkResolver =
+        widget.artworkResolver ?? ListeningRewindArtworkResolver();
     _period = widget.initialPeriod;
     unawaited(
       ListenStatsRecordService.instance.syncRecordingEnabledFromPrefs(),
@@ -307,6 +317,7 @@ class _ListeningRewindPageState extends State<ListeningRewindPage> {
         _rewind = rewind;
         _loading = false;
       });
+      unawaited(_enrichArtwork(rewind));
     } catch (_) {
       if (!mounted) return;
       setState(() {
@@ -314,6 +325,16 @@ class _ListeningRewindPageState extends State<ListeningRewindPage> {
         _error = true;
         _rewind = null;
       });
+    }
+  }
+
+  Future<void> _enrichArtwork(ListeningRewind rewind) async {
+    try {
+      final enriched = await _artworkResolver.enrich(rewind);
+      if (!mounted || !identical(_rewind, rewind)) return;
+      setState(() => _rewind = enriched);
+    } catch (_) {
+      // 封面补全失败不影响回顾浏览，继续显示已有数据/占位图。
     }
   }
 

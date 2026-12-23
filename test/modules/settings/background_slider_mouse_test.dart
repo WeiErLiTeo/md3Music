@@ -1,6 +1,6 @@
+import '../../test_helpers/filesystem.dart';
 import 'package:flutter/gestures.dart';
 import 'package:m3e_core/m3e_core.dart';
-import 'dart:io';
 import 'package:md3music/core/services/desktop_lyric_service.dart';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -12,15 +12,6 @@ import 'package:md3music/providers/theme_provider.dart';
 import 'package:md3music/providers/tab_config_provider.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-// path_provider 的平台测试接口，用于隔离设置页初始化时的原生缓存目录查询。
-// ignore: depend_on_referenced_packages
-import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
-
-class _TestPaths extends PathProviderPlatform {
-  @override
-  Future<String?> getExternalStoragePath() async =>
-      Directory('tmp/settings-transition-cache').absolute.path;
-}
 
 void main() {
   // 全局服务在假时钟外初始化，避免其 Windows 周期探针遗留测试计时器。
@@ -28,9 +19,8 @@ void main() {
     DesktopLyricService.instance;
   });
   testWidgets('Windows 背景模糊鼠标长按拖动并持久化', (tester) async {
-    final paths = PathProviderPlatform.instance;
-    PathProviderPlatform.instance = _TestPaths();
-    addTearDown(() => PathProviderPlatform.instance = paths);
+
+    useTestPathProvider('background_slider_mouse');
     SharedPreferences.setMockInitialValues({});
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1600, 1000);

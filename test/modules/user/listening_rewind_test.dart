@@ -317,6 +317,13 @@ void main() {
             .artwork,
         'art/sunny',
       );
+      expect(
+        rewind.summary.tracks
+            .firstWhere((t) => t.track.title == '晴天')
+            .track
+            .songId,
+        'a1',
+      );
       expect(rewind.topAlbums.first.album, '叶惠美');
       // 晴天 1/2 单日循环 3 次，达到「单曲循环」展示门槛
       expect(rewind.replay?.track.title, '晴天');

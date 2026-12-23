@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 ///
 /// **背景**：Windows 上用户反馈"不能像安卓一样持久化文件夹"。
 /// 实查SharedPreferences 发现**其实存住了**：
+// test-hygiene: allow-local-path: 仅记录持久化输入样例，测试从不访问该磁盘路径
 /// `local_music_scan_folders = ['C:\Users\Administrator\Music']`。
 /// 真正的缺口在 UI —— 「添加扫描文件夹」只有添加入口、没有列表，
 /// 加完看不到加了哪些、也无法移除，于是"看不见"被当成"没存住"。
@@ -13,7 +14,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// 本测试锁住持久化本身（防止将来被误改），UI 可见性由
 /// `test/modules/library/` 侧的结构测试覆盖。
 void main() {
+  // test-hygiene: allow-local-path: 仅验证平台路径字符串的持久化，不访问磁盘
   const winFolder = r'C:\Users\Administrator\Music';
+  // test-hygiene: allow-local-path: 仅验证平台路径字符串的持久化，不访问磁盘
   const winFolder2 = r'D:\Audio\Jazz';
   const androidFolder = '/storage/emulated/0/Music/md3Music';
 

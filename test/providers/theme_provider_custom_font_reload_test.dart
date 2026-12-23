@@ -1,78 +1,75 @@
-import 'package:flutter/foundation.dart';
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:md3music/core/services/custom_font_loader.dart';
+import 'package:md3music/core/services/windows_default_font.dart';
 import 'package:md3music/providers/theme_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
-/// Windows 自定义字体「换了一次还是上一个」的回归测试。
-///
-/// **根因**：Windows 端选字体统一写到 `fonts/user_custom.<ext>` 固定文件名，
-/// 而 `ThemeProvider.setCustomFontPath` 旧实现有
-/// `if (_customFontPath == path) return;` 短路 —— 连续换字体时新旧路径
-/// 完全相同，短路命中直接返回，新字体永远不注册，
-/// 表现为"第二次选的字体没生效，还是第一次那个"。
-///
-/// 本测试锁定的核心不变量：**同路径也必须重新加载**。
-///
-/// 刻意不构造真实 `ThemeProvider`：它在构造时异步读 SharedPreferences、
-/// 探测系统动态色，纯单测环境下会挂起（did not complete，10 分钟超时）。
-/// 这里用 implements 复刻修复后的短路语义。
-class _Theme extends ChangeNotifier implements ThemeProvider {
-  String? customFontPath;
-  int loadCalls = 0;
-
-  @override
-  Future<void> setCustomFontPath(String? path) async {
-    // 复刻修复后的真实语义：路径相同也重新加载（force），null 才清空。
-    customFontPath = path;
-    if (path != null) {
-      loadCalls++;
-    } else {
-      loadCalls = 0;
-    }
-  }
-
-  @override
-  noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
-
+/// 自定义字体同路径重载必须调用真实 ThemeProvider 与 FontLoader。
+/// Windows 会覆盖同一个 user_custom 文件，因此路径相等不能成为短路条件。
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  group('setCustomFontPath 同路径不短路', () {
-    test('相同路径连续设置两次，触发两次加载', () async {
-      final theme = _Theme();
-      const path = r'C:\Users\me\AppData\Roaming\md3music\fonts\user_custom_1.ttf';
+  late Directory tempDir;
+  late ThemeProvider theme;
+  late List<int> fontBytes;
 
-      await theme.setCustomFontPath(path);
-      expect(theme.loadCalls, 1, reason: '首次设置应加载一次');
+  Future<String> installFont(String name) async {
+    final file = File('${tempDir.path}${Platform.pathSeparator}$name.ttf');
+    await file.writeAsBytes(fontBytes, flush: true);
+    return file.path;
+  }
 
-      // 旧实现在这里就 return 了（_customFontPath == path），loadCalls 停在 1，
-      // 新字体永远不注册 —— 这正是用户看到的"还是第一次那个字体"。
-      await theme.setCustomFontPath(path);
-      expect(
-        theme.loadCalls,
-        2,
-        reason: '同路径也必须重新加载，否则换字体不生效',
-      );
-    });
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    fontBytes = File('test/fixtures/fonts/Roboto.ttf').readAsBytesSync();
+    tempDir = Directory.systemTemp.createTempSync('custom-font-reload-');
+    theme = ThemeProvider();
+    await theme.windowsSettingsReady;
+    await theme.setFontSource(FontSource.custom);
+  });
 
-    test('连续换三个不同路径，加载三次', () async {
-      final theme = _Theme();
-      await theme.setCustomFontPath(r'C:\fonts\a_1.ttf');
-      await theme.setCustomFontPath(r'C:\fonts\b_2.ttf');
-      await theme.setCustomFontPath(r'C:\fonts\c_3.ttf');
+  tearDown(() async {
+    theme.dispose();
+    if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+  });
 
-      expect(theme.loadCalls, 3);
-      expect(theme.customFontPath, r'C:\fonts\c_3.ttf');
-    });
+  test('相同路径连续设置两次会重新注册并通知两次', () async {
+    final path = await installFont('user_custom');
+    var notifications = 0;
+    theme.addListener(() => notifications++);
 
-    test('传 null 清空路径且不计加载', () async {
-      final theme = _Theme();
-      await theme.setCustomFontPath(r'C:\fonts\a_1.ttf');
-      expect(theme.loadCalls, 1);
+    await theme.setCustomFontPath(path);
+    final firstFamily = theme.effectiveFontFamily;
+    expect(firstFamily, startsWith(CustomFontLoader.customFontFamily));
+    expect(theme.customFontPath, path);
+    expect(notifications, 1);
 
-      await theme.setCustomFontPath(null);
-      expect(theme.customFontPath, isNull);
-      expect(theme.loadCalls, 0);
-    });
+    await theme.setCustomFontPath(path);
+    expect(theme.effectiveFontFamily, isNot(firstFamily));
+    expect(theme.effectiveFontFamily, startsWith(CustomFontLoader.customFontFamily));
+    expect(notifications, 2, reason: '同路径覆盖字体内容后也必须重建界面');
+  });
+
+  test('连续换三个路径会注册三个新字体族', () async {
+    final families = <String?>[];
+    for (final name in ['a_1', 'b_2', 'c_3']) {
+      await theme.setCustomFontPath(await installFont(name));
+      families.add(theme.effectiveFontFamily);
+    }
+
+    expect(families.every((family) => family != null), isTrue);
+    expect(families.toSet(), hasLength(3));
+    expect(theme.customFontPath, endsWith('c_3.ttf'));
+  });
+
+  test('传 null 清空路径并回退平台默认字体', () async {
+    await theme.setCustomFontPath(await installFont('user_custom'));
+    expect(theme.effectiveFontFamily, startsWith(CustomFontLoader.customFontFamily));
+
+    await theme.setCustomFontPath(null);
+    expect(theme.customFontPath, isNull);
+    expect(theme.effectiveFontFamily, WindowsDefaultFont.loadedFamily);
   });
 }

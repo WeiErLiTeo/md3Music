@@ -68,12 +68,6 @@ void main() {
     await tester.pumpAndSettle();
 
     final primary = tester.binding.focusManager.primaryFocus;
-    debugPrint(
-      'PROBE: primaryFocus=${primary?.debugLabel} '
-      'isScope=${primary is FocusScopeNode} '
-      'isMaster=${identical(primary, masterNode)} '
-      'detailHasFocus=${detailNode.hasFocus}',
-    );
 
     // 实测事实：**被 push 路由的节点存活时**，pop 后框架会把焦点交回下层的
     // master 节点（本用例即此情形）。所以"pop 必然丢焦点"不成立——真机上丢焦点

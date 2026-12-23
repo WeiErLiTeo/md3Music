@@ -193,7 +193,7 @@ void main() {
       tester,
     ) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.windows;
-      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      try {
       const artwork =
           'https://imge.kugou.com/stdmusic/400/20250619/a.jpg';
       const hdArtwork =
@@ -233,13 +233,16 @@ void main() {
       artwork400OnlyEnabled.value = false;
       await tester.pump();
       expect(image().imageUrl, hdArtwork);
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
     });
 
     testWidgets('缩略图 SmartArtworkImage：Windows 直接请求 1440，Android 仍 400', (
       tester,
     ) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.windows;
-      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      try {
       await tester.pumpWidget(
         Directionality(
           textDirection: TextDirection.ltr,
@@ -266,6 +269,9 @@ void main() {
         ),
       );
       expect(networkOf().url, low);
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
     });
   });
 

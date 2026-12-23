@@ -1,4 +1,5 @@
 import 'dart:convert';
+import '../../test_helpers/filesystem.dart';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -54,10 +55,7 @@ void main() {
   });
 
   test('真实扫描入口读取合成 MP3 帧，码率单位为 bps', () {
-    final root = Directory('tmp/local-audio-quality/fixtures')
-      ..createSync(recursive: true);
-    final dir = root.createTempSync('mp3-');
-    addTearDown(() => dir.deleteSync(recursive: true));
+    final dir = createTestTempDir('local-audio-quality');
     // MPEG1 Layer III，128kbps / 44.1kHz；仅用合成帧验证元数据，不含音乐内容。
     final file = File('${dir.path}/standard.mp3');
     final frame = List<int>.filled(417, 0);

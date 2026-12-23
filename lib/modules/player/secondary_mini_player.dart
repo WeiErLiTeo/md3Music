@@ -255,9 +255,13 @@ class _SecondaryMiniPlayerHostState extends State<SecondaryMiniPlayerHost> {
     // 否则列表最后几项会被悬浮栏遮挡（见改版计划补充四）。
     // 通过注入 MediaQuery 底部 padding 让子树里按 MediaQuery.padding.bottom
     // 计算内边距的列表/ SafeArea 自动预留空间，无需逐页改。
-    // 仅在有正在播放的歌曲时预留（无歌曲时悬浮栏不显示）。
+    // 非玻璃仅在有歌曲时显示悬浮栏；玻璃态无歌曲时显示占位胶囊（上划下沉后
+    // 中间不能留空档），同样预留底部空间。
     final hasSong = context.select<PlayerProvider, bool>(
       (p) => p.currentSong != null,
+    );
+    final stateSettled = context.select<PlayerProvider, bool>(
+      (p) => p.initialStateSettled,
     );
     final carMode = context.select<CarModeProvider, bool>((p) => p.enabled);
     // 键盘弹出期间悬浮条被 ImeCollapse 收没，预留高度同步归零，否则列表底部
@@ -337,7 +341,7 @@ class _SecondaryMiniPlayerHostState extends State<SecondaryMiniPlayerHost> {
           // 判据用 [GlassCapsuleSlot.wide]（而非 `row`）：收起进度到 1 时几何
           // 仍由槽位完整接管，预留口径不该在末帧翻牌。
           final reserve =
-              (hasSong &&
+              ((hasSong || (glassShell && stateSettled)) &&
                   !carMode &&
                   !isImeVisible(context) &&
                   !slot.wide)
@@ -1274,7 +1278,15 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
     if (song == null) {
       _setShouldSpin(0.0, false);
       _haltProgress();
-      return const SizedBox.shrink();
+      final bool glass =
+          kLiquidGlassSupported && kLiquidGlassEnabled.value;
+      // 冷启动恢复尚未结束时 currentSong 暂为 null，不能先闪占位胶囊。
+      if (!glass ||
+          !player.initialStateSettled ||
+          context.watch<CarModeProvider>().enabled) {
+        return const SizedBox.shrink();
+      }
+      return _buildEmptyPlaceholder(context);
     }
     // 车机模式：播放器常驻侧边面板，任何界面都不显示悬浮播放器（沿用现有规则）。
     if (context.watch<CarModeProvider>().enabled) {
@@ -1385,6 +1397,43 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
                 },
               );
             },
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 玻璃态无播放歌曲时的占位胶囊：与展开态胶囊同高、同一玻璃表面与底距，
+  /// 上划下沉后内收到两颗圆钮之间显示「未播放歌曲」，不留空档。
+  Widget _buildEmptyPlaceholder(BuildContext context) {
+    final bool rowMode = glassWideRowActive(MediaQuery.sizeOf(context));
+    final TextStyle? titleStyle = playerBarTextStyles(context).title;
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: rowMode
+            ? EdgeInsets.zero
+            : const EdgeInsets.fromLTRB(0, 0, 0, 12),
+        child: prismThemed(
+          context,
+          prism.LiquidGlass(
+            style: glassPillStyleOf(context),
+            borderRadius: BorderRadius.circular(_disc / 2),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(_disc / 2),
+              child: SizedBox(
+                height: _disc,
+                child: Center(
+                  child: Text(
+                    '未播放歌曲',
+                    key: const ValueKey('secondary-player-empty-placeholder'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: titleStyle,
+                  ),
+                ),
+              ),
+            ),
           ),
         ),
       ),

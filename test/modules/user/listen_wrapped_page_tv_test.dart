@@ -22,6 +22,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:md3music/core/build_flags.dart';
 import 'package:md3music/data/db/listen_stats_db.dart';
 import 'package:md3music/modules/user/listen_wrapped_page.dart';
+import 'package:md3music/modules/user/listening_rewind/listening_rewind_artwork.dart';
 import 'package:md3music/services/kugou_api/kugou_api_client.dart';
 
 import '../../test_helpers/fake_secure_storage.dart';
@@ -34,6 +35,7 @@ void main() {
   late Directory tmpDir;
   late String dbPath;
   late ListenStatsDb db;
+  late ListeningRewindArtworkResolver artworkResolver;
 
   final now = DateTime.now();
   final year = now.year;
@@ -46,6 +48,10 @@ void main() {
     tmpDir = await Directory.systemTemp.createTemp('wrapped_page_tv_test');
     dbPath = '${tmpDir.path}${Platform.pathSeparator}listen_stats.db';
     db = ListenStatsDb(dbPath: dbPath);
+    artworkResolver = ListeningRewindArtworkResolver(
+      historyLoader: () async => const [],
+      onlineEnabled: () => false,
+    );
   });
 
   tearDown(() async {
@@ -98,7 +104,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         builder: Dpad.wrap(theme: const DpadThemeData()),
-        home: ListenWrappedPage(db: db),
+        home: ListenWrappedPage(db: db, artworkResolver: artworkResolver),
       ),
     );
     await tester.pump();

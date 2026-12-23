@@ -1,3 +1,4 @@
+import '../../test_helpers/filesystem.dart';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -93,12 +94,9 @@ void main() {
       final trak = _box('trak', mdia);
       final moov = _box('moov', trak);
       final ftyp = _box('ftyp', [...'isom'.codeUnits, ..._be32(512)]);
-      final file = File('tmp/wallpaper_codec_${codec}_probe.mp4');
-      file.parent.createSync(recursive: true);
-      file.writeAsBytesSync([...ftyp, ...moov]);
-      addTearDown(() {
-        if (file.existsSync()) file.deleteSync();
-      });
+      final directory = createTestTempDir('wallpaper-codec');
+      final file = File('${directory.path}/$codec.mp4')
+        ..writeAsBytesSync([...ftyp, ...moov]);
       return file;
     }
 
@@ -118,12 +116,9 @@ void main() {
     });
 
     test('非 mp4 / 损坏文件返回 null（不误杀）', () {
-      final f = File('tmp/wallpaper_codec_broken.mp4');
-      f.parent.createSync(recursive: true);
-      f.writeAsBytesSync([1, 2, 3, 4, 5]);
-      addTearDown(() {
-        if (f.existsSync()) f.deleteSync();
-      });
+      final directory = createTestTempDir('wallpaper-codec-broken');
+      final f = File('${directory.path}/broken.mp4')
+        ..writeAsBytesSync([1, 2, 3, 4, 5]);
       expect(WallpaperVideo.readMp4VideoCodec(f.path), isNull);
       expect(WallpaperVideo.readMp4VideoCodec('/no/such/file.mp4'), isNull);
     });

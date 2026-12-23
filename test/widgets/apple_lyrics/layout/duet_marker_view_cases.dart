@@ -10,7 +10,7 @@ import 'package:md3music/widgets/apple_lyrics/layout/duet_layout.dart';
 import 'package:md3music/widgets/apple_lyrics/layout/lyric_preferences.dart';
 import 'package:md3music/widgets/apple_lyrics/models/lyric_line.dart';
 
-void main() {
+void registerDuetMarkerViewTests() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() {

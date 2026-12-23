@@ -20,7 +20,7 @@ import 'package:md3music/widgets/apple_lyrics/models/lyric_line.dart';
 import 'package:md3music/widgets/apple_lyrics/utils/lyric_line_color.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-void main() {
+void registerVisualEntryAboveColorTests() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   const Color accent = Color(0xFF3366CC);

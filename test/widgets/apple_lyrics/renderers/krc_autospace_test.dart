@@ -1,10 +1,4 @@
-/// P2-3 KRC（逐字）自动间距的**量化探针**。
-///
-/// 目的：在不动产品代码的前提下，先量化「若给逐字行加自动间距」的字落点变化，
-/// 供决策是否值得实施。断言的是**现状基线** + 打印预测值，不改实现。
-///
-/// 运行：
-///   flutter test test/widgets/apple_lyrics/renderers/krc_autospace_probe_test.dart
+/// KRC 逐字行自动间距与换行计划的共享宽度契约。
 library;
 
 import 'dart:ui' as ui;
@@ -72,10 +66,6 @@ void main() {
     await LyricPreferences.instance.setAutoSpace(false);
     final List<double> starts = await wordStartsOf(tester, line, fs);
 
-    // ignore: avoid_print
-    print('PROBE baseline wordStartXs = '
-        '${starts.map((d) => d.toStringAsFixed(1)).toList()}');
-
     expect(starts, hasLength(3));
     expect(starts.first, 0);
     // 关闭间距时落点应为纯字宽累加：[0, 50, 250]
@@ -99,12 +89,6 @@ void main() {
     // 开启间距
     await prefs.setAutoSpace(true);
     final List<double> spaced = await wordStartsOf(tester, line, fs);
-
-    // ignore: avoid_print
-    print('PROBE actual baseline = ${base.map((d) => d.toStringAsFixed(1)).toList()}');
-    // ignore: avoid_print
-    print('PROBE actual spaced   = '
-        '${spaced.map((d) => d.toStringAsFixed(1)).toList()}');
 
     expect(base.first, 0);
     expect(spaced.first, 0, reason: '第 1 字落点不受影响');
@@ -155,8 +139,6 @@ void main() {
     final List<double> starts = await wordStartsOf(tester, line, fs);
 
     // 计划行宽应 ≈ 末字落点 + 末字宽（无间距时两者都含同一份间距增量）
-    // ignore: avoid_print
-    print('PROBE plan.rowWidths=${plan.rowWidths} wordStarts=$starts');
     expect(plan.rowTexts.join(), isNot(contains(kAutospaceGapChar)),
         reason: '逐字模式的行文本不应插入空格字符（间距已并入 word 宽度）');
     // 末字之后的累计宽度不应小于末字落点

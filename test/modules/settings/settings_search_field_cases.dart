@@ -1,5 +1,4 @@
-import 'dart:io';
-
+import '../../test_helpers/filesystem.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:md3music/modules/settings/settings_page.dart';
@@ -10,9 +9,6 @@ import 'package:md3music/providers/theme_provider.dart';
 import 'package:md3music/providers/tab_config_provider.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-// path_provider 的平台测试接口，用于隔离设置页初始化时的原生缓存目录查询。
-// ignore: depend_on_referenced_packages
-import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:md3music/core/services/desktop_lyric_service.dart';
 
 /// 桌面布局下设置页搜索框的显隐回归。
@@ -21,21 +17,14 @@ import 'package:md3music/core/services/desktop_lyric_service.dart';
 /// 门控改动都没验证过实际效果 —— 靠截图反复猜测，方向多次跑偏。
 /// 本测试把「桌面模式开关 → 搜索框显隐」这条链路直接断言掉，
 /// 改坏了 CI 就能发现，不必再靠人肉看图。
-class _TestPaths extends PathProviderPlatform {
-  @override
-  Future<String?> getExternalStoragePath() async =>
-      Directory('tmp/settings-desktop-search-test').absolute.path;
-}
-
-void main() {
+void registerSettingsSearchFieldVisibilityTests() {
     Future<void> pumpSettings(
     WidgetTester tester, {
     required bool desktopMode,
     required double width,
   }) async {
-    final paths = PathProviderPlatform.instance;
-    PathProviderPlatform.instance = _TestPaths();
-    addTearDown(() => PathProviderPlatform.instance = paths);
+
+    useTestPathProvider('settings_desktop_search_field');
 
     SharedPreferences.setMockInitialValues({
       'flutter.settings_desktop_mode_enabled': desktopMode,

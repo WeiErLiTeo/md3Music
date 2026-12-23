@@ -45,6 +45,13 @@ import 'playlist_cover_morph.dart';
 import 'widgets/offline_banner.dart';
 import '../../widgets/scroll_aware_app_bar.dart';
 
+/// 毛玻璃态收藏页页签条高度（`Tab(height: 52)` 的 Material 页签条）。
+///
+/// 与 `GlassTabBar.preferredSize`（非玻璃 kTextTabBarHeight = 48）不同：
+/// 实际 Material TabBar 的 tab 高度是 52，放进 `AppBar.bottom` 必须按真实
+/// 高度给 `PreferredSize` 并同步到内容顶部内衬，否则页签条与列表对不齐。
+const double _kFavoritesTabBarHeight = 52;
+
 class FavoritesPage extends StatefulWidget {
   const FavoritesPage({super.key});
 
@@ -98,7 +105,10 @@ class _FavoritesPageState extends State<FavoritesPage>
   int _reorderingGroup = 0;
 
   // 拖拽产生的顺序尚未同步到云端（`/playlist/sort`）。退出排序模式时消费一次。
-  bool _listSortDirty = false;
+  // 两组各自独立置脏/消费：分组排序是逐组退出的，全局脏标记会让后退出的一组
+  // 被先退出的一组连带吞掉（云端停在旧顺序）。
+  bool _createdSortDirty = false;
+  bool _collectedSortDirty = false;
 
   // 歌单访问排序：歌单 ID → 最后访问时间戳（毫秒）
   // 点击歌单后记录时间，列表按最近访问排序（最近访问的排最前）
@@ -191,9 +201,13 @@ class _FavoritesPageState extends State<FavoritesPage>
     // 排序模式下直接离开页面（返回/切 tab）时补一次云端同步：
     // 否则用户拖完顺序就退出，云端永远停在旧顺序，下次启动又会拉回来覆盖本地。
     // 不 await（dispose 不能异步），失败路径已由 mounted 守卫挡住 toast。
-    if (_listSortDirty && _reorderingGroup != 0) {
+    // 卸载页面时兜底补发尚未同步的组（当前仍在排序模式的那组）。
+    if (_reorderingGroup == 1 && _createdSortDirty) {
       // ignore: discarded_futures
-      _syncPlaylistOrderToCloud(_reorderingGroup);
+      _syncPlaylistOrderToCloud(1);
+    } else if (_reorderingGroup == 2 && _collectedSortDirty) {
+      // ignore: discarded_futures
+      _syncPlaylistOrderToCloud(2);
     }
     _networkProbeTimer?.cancel();
     _previewTimer?.cancel();
@@ -519,10 +533,11 @@ class _FavoritesPageState extends State<FavoritesPage>
     setState(() {
       if (group == 1) {
         _createdManualOrder = order;
+        _createdSortDirty = true;
       } else {
         _collectedManualOrder = order;
+        _collectedSortDirty = true;
       }
-      _listSortDirty = true;
     });
     if (group == 1) {
       _settingsRepository.setCreatedPlaylistOrder(order);
@@ -549,7 +564,8 @@ class _FavoritesPageState extends State<FavoritesPage>
   ///
   /// 失败不撤回本地顺序：本地顺序才是用户刚操作过的意图，云端下次同步会再提交一次。
   Future<void> _syncPlaylistOrderToCloud(int group) async {
-    if (!_listSortDirty) return;
+    final dirty = group == 1 ? _createdSortDirty : _collectedSortDirty;
+    if (!dirty) return;
     final api = KugouApiClient();
     if (!api.isLoggedIn) return;
 
@@ -558,8 +574,12 @@ class _FavoritesPageState extends State<FavoritesPage>
     final data = buildListSortData(entries);
     if (data.isEmpty) return;
 
-    // 消费脏标记：本次是「退出排序模式」这次机会，后续无改动不必重复提交
-    _listSortDirty = false;
+    // 消费本组脏标记：本次是「退出排序模式」这次机会，后续无改动不必重复提交
+    if (group == 1) {
+      _createdSortDirty = false;
+    } else {
+      _collectedSortDirty = false;
+    }
 
     final result = await api.sortPlaylists(
       data,
@@ -1107,6 +1127,9 @@ class _FavoritesPageState extends State<FavoritesPage>
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final bool glass = glassAppBarFloats();
+    final bool frost = !glass && frostAppBarFloats(context);
+    final bool floats = glass || frost;
     // 批量管理模式下拦截系统返回：退出管理模式而非退出 App
     return PopScope(
       canPop: !_isManaging,
@@ -1115,20 +1138,28 @@ class _FavoritesPageState extends State<FavoritesPage>
         _exitManageMode();
       },
       child: Scaffold(
-        // 玻璃模式：body 延伸到顶栏下，页签后面的列表内容才能透出玻璃。
-        extendBodyBehindAppBar: glassAppBarFloats(),
-        // 五件套统一走 [glassAppBar]。本页顶栏有页签（bottom），遮罩只能
-        // 盖到「状态栏 + 工具栏」，否则页签被糊住、透不出下方内容。
+        // 玻璃 / 毛玻璃模式：body 延伸到顶栏下，页签后面的列表内容才能透出
+        // 玻璃 / 被毛玻璃栏采样。
+        extendBodyBehindAppBar: floats,
+        // 五件套统一走 [glassAppBar]。
         appBar: glassAppBar(
           context,
           leading: glassBackLeading(context),
-          maskHeight: glassAppBarMaskHeight(context),
+          maskHeight: glass ? glassAppBarMaskHeight(context) : null,
           // 统一对齐规则：作为底部导航栏一级页面时左对齐，被 push 成二级页面时居中
           centerTitle: centerPageTitle(context, tabId: 'favorites'),
           title: Text(
             '我的收藏',
             style: textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w600),
           ),
+          // 毛玻璃态页签条进顶栏（AppBar.bottom），整条页签连指示器一起坐在
+          // 顶栏的模糊背景上——不再像液态玻璃那样把透明页签浮在列表上方。
+          bottom: frost
+              ? PreferredSize(
+                  preferredSize: const Size.fromHeight(_kFavoritesTabBarHeight),
+                  child: _buildTabStrip(textTheme),
+                )
+              : null,
           actions: [
             // 新建/导入/排序等常规操作已收敛到歌单分组头右侧的 ⋯ 弹层，
             // 这里只在批量管理模式下保留删除按钮。
@@ -1146,10 +1177,12 @@ class _FavoritesPageState extends State<FavoritesPage>
         body: NotificationListener<ScrollNotification>(
           // 只看纵向滚动：TabBarView 横滑切 tab 的 PageView 滚动要放过。
           onNotification: _onVerticalScroll,
-          // 玻璃态把页签/离线横幅改成**浮层头部**，列表铺满整页从它背后滚过；
-          // 非玻璃态仍是原来的「占位头部 + Expanded 列表」，逐像素不变。
-          child: glassAppBarFloats()
+          // 液态玻璃态：可折叠页签与离线横幅做浮层头部；毛玻璃态：页签已进
+          // 顶栏，浮层只留离线横幅；其余态保持原「占位头部 + Expanded 列表」。
+          child: glass
               ? _buildGlassBody(textTheme)
+              : frost
+              ? _buildFrostBody(textTheme)
               : _buildMaterialBody(textTheme),
         ),
       ),
@@ -1194,6 +1227,35 @@ class _FavoritesPageState extends State<FavoritesPage>
             // 让位值来自组件写进 MediaQuery.padding.top 的「内衬 + 实测头部高」。
             // **必须显式读**：三处列表都自带 padding（底部要叠系统净空与胶囊
             // 避让），ScrollView 一旦收到非 null padding 就不再消费 MediaQuery。
+            final double top = MediaQuery.paddingOf(inner).top;
+            return TabBarView(
+              controller: _tabController,
+              physics: const TabSnapPhysics(),
+              children: [
+                _buildPlaylistsTab(top),
+                _buildAlbumsTab(top),
+                _buildArtistsTab(top),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  /// 毛玻璃态 body：页签条已进顶栏（`AppBar.bottom`），这里只剩可能出现的离线
+/// 横幅做浮层头部；列表顶部内衬 = 状态栏 + 工具栏 + 页签条高（由顶栏的
+/// 毛玻璃背景整块覆盖），滚动时内容从整条毛玻璃顶栏背后穿过。
+  Widget _buildFrostBody(TextTheme textTheme) {
+    return ContentWidth(
+      child: GlassFloatingHeader(
+        topInset: glassTopContentInset(
+          context,
+          bottomBarHeight: _kFavoritesTabBarHeight,
+        ),
+        header: _buildOfflineBanner(),
+        child: Builder(
+          builder: (inner) {
             final double top = MediaQuery.paddingOf(inner).top;
             return TabBarView(
               controller: _tabController,

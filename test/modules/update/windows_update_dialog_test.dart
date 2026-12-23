@@ -60,7 +60,6 @@ void main() {
       final last = tester.getRect(find.widgetWithText(M3EFilledButton, label));
       final content = tester.getRect(find.text('MD3Music v6.1.0'));
       final offset = (first.left + last.right) / 2 - content.center.dx;
-      debugPrint('ACTION_CENTER $label offset=${offset.toStringAsFixed(2)}px');
       expect(offset.abs(), lessThan(1), reason: '按钮组应与弹窗内容水平中心对齐');
       if (label == '下载更新') {
         await tester.tap(find.text(label));

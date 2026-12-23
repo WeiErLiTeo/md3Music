@@ -645,7 +645,7 @@ class _DiscoverPageState extends State<DiscoverPage>
       },
       child: Scaffold(
       // 液态玻璃：内容滚到顶栏下，顶栏渐变遮罩才有内容可透出。
-      extendBodyBehindAppBar: glassAppBarFloats(),
+      extendBodyBehindAppBar: appBarFloats(context),
       appBar: ScrollAwareAppBar(
         title: '发现',
         tabId: 'discover',
@@ -1798,7 +1798,7 @@ class _DailyRecommendDetailPageState extends State<DailyRecommendDetailPage> {
       builder: (context, _) {
         final glass = glassAppBarFloats();
         return Scaffold(
-          extendBodyBehindAppBar: glass,
+          extendBodyBehindAppBar: glass || frostAppBarFloats(context),
           // 与听书页同款 ScrollAwareAppBar：玻璃态透明栏体 + alpha 渐变遮罩
           // （关掉 elevation 边界，遮罩无断层），返回键自动走玻璃圆钮；
           // 非玻璃态恒不透明 surface。播放全部在右上角，空数据不渲染。
@@ -2127,7 +2127,7 @@ class _HomeDiscoverDetailPageState extends State<HomeDiscoverDetailPage> {
       builder: (context, _) {
         final glass = glassAppBarFloats();
         return Scaffold(
-          extendBodyBehindAppBar: glass,
+          extendBodyBehindAppBar: glass || frostAppBarFloats(context),
           // 与听书页同款 ScrollAwareAppBar（遮罩无断层，返回键自动玻璃化）。
           appBar: ScrollAwareAppBar(
             title: '刷歌推荐',
@@ -2380,7 +2380,7 @@ class _NewSongDetailPageState extends State<NewSongDetailPage> {
       builder: (context, _) {
         final glass = glassAppBarFloats();
         return Scaffold(
-          extendBodyBehindAppBar: glass,
+          extendBodyBehindAppBar: glass || frostAppBarFloats(context),
           // 与听书页同款 ScrollAwareAppBar（遮罩无断层，返回键自动玻璃化）。
           appBar: ScrollAwareAppBar(
             title: '新歌速递',
@@ -2634,7 +2634,7 @@ class _ConceptNewSongDetailPageState extends State<ConceptNewSongDetailPage> {
       builder: (context, _) {
         final glass = glassAppBarFloats();
         return Scaffold(
-          extendBodyBehindAppBar: glass,
+          extendBodyBehindAppBar: glass || frostAppBarFloats(context),
           appBar: ScrollAwareAppBar(
             title: '概念新歌速递',
             opaque: true,
@@ -2798,7 +2798,7 @@ class _DiscoverCardDetailPageState extends State<DiscoverCardDetailPage> {
       builder: (context, _) {
         final glass = glassAppBarFloats();
         return Scaffold(
-          extendBodyBehindAppBar: glass,
+          extendBodyBehindAppBar: glass || frostAppBarFloats(context),
           appBar: ScrollAwareAppBar(
             title: detailTitle,
             opaque: true,

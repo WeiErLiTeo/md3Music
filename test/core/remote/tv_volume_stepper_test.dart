@@ -3,7 +3,7 @@
 // 这个类**不带** kTvBuild 门控（理由见 lib/core/remote/tv_volume_stepper.dart 的
 // 类注释），普通构建树同样编译得到，所以步进/夹取/debounce 能被普通 flutter test
 // 钉住；控件侧的 DpadFocusable 接线在普通构建里会被树摇剔除，不在本文件覆盖范围
-// （那条约定由 test/widgets/player_volume_bar_tv_test.dart 钉）。
+// （那条约定由 test/widgets/player_volume_bar_build_isolation_test.dart 钉）。
 //
 // 全部用 testWidgets + tester.pump(Duration) 推进 fake time：debounce 是普通
 // Timer，需要 fake async 时钟才能确定性触发。

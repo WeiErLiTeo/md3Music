@@ -28,6 +28,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:md3music/core/layout/page_title_alignment.dart';
 import 'package:md3music/core/layout/responsive_layout.dart';
 import 'package:md3music/core/layout/responsive_shell.dart';
+import 'package:md3music/core/services/desktop_lyric_service.dart';
 import 'package:md3music/core/services/player_frame_driver.dart';
 import 'package:md3music/core/theme/motion_constants.dart';
 import 'package:md3music/data/models/song.dart';
@@ -453,6 +454,9 @@ void main() {
 
   setUp(() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
+    // 条体文字按钮会取 `DesktopLyricService.instance`，其构造器启动的周期巡检
+    // 定时器不参与用例收尾的 pending 检查；走测试专用 API 取消并禁止重启。
+    DesktopLyricService.instance.cancelNativeSyncProbeForTesting();
     kBottomBarFormProgress.value = 0.0;
     kSecondaryPlayerEnabled.value = true;
     kSecondaryPlayerOnPrimaryPages.value = false;
@@ -542,7 +546,6 @@ void main() {
 
     expect(values.every((v) => v == 0.0), isTrue,
         reason: '静止态进度被写成非端点值：$values');
-    debugPrint('[O3-a] 静止 60 帧：值恒为端点 0.0，通知次数=$notifications');
     expect(notifications, 0,
         reason: '静止态仍有进度通知（$notifications 次）——静止零帧成本的前提被破坏');
 
@@ -594,7 +597,6 @@ void main() {
         reason: 'push 后订阅者数逐轮漂移：$pushCounts（单调增长即泄漏）');
     expect(popCounts.toSet().length, 1,
         reason: 'pop 后订阅者数逐轮漂移：$popCounts');
-    debugPrint('[O3-b] 订阅者基线=$baseline push计数=$pushCounts pop计数=$popCounts');
 
     // 端到端行为判据：卸载后对 notifier 写一个不同值，不得有任何已卸载订阅者
     // 抛错（`setState() called after dispose()` 之类会在这里现形）。
@@ -685,7 +687,6 @@ void main() {
     await tester.pump(const Duration(milliseconds: 16));
     final double? s1 = discSin();
     expect(s1, isNotNull);
-    debugPrint('[O3-c] 圆盘旋转矩阵 m10(sin)：交棒后 $s0 → 4 拍后 $s1');
     expect((s1! - s0!).abs(), greaterThan(1e-3),
         reason: '共享节拍未推进圆盘角度（$s0 → $s1）：订阅在但没在转');
 

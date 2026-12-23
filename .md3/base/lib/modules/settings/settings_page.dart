@@ -58,6 +58,7 @@ import '../../core/services/startup_auto_play.dart';
 import '../../core/services/wakelock_service.dart';
 import '../../core/services/diagnostic_exporter.dart';
 import '../../core/services/render_engine_info.dart';
+import '../../core/layout/bottom_chrome_frost.dart';
 import '../../core/layout/responsive_layout.dart';
 import '../../core/navigation/back_coordinator.dart';
 import '../../core/navigation/back_intent.dart';
@@ -1605,7 +1606,7 @@ class _SettingsPageState extends State<SettingsPage>
     return Scaffold(
       // 液态玻璃：顶栏浮在内容之上，alpha 渐变遮罩平滑渐隐；
       // body 从 y=0 起，顶部内衬见 _buildSinglePaneBody / _buildTwoPaneBody。
-      extendBodyBehindAppBar: glassAppBarFloats(),
+      extendBodyBehindAppBar: appBarFloats(context),
       appBar: glassAppBar(
         context,
         // 玻璃模式：总览页的返回键也走正圆玻璃（此前交给 Material 自动
@@ -1745,8 +1746,8 @@ class _SettingsPageState extends State<SettingsPage>
     );
     return Center(
       child: ContentWidth(
-        child: glassAppBarFloats()
-            // 玻璃态：搜索框浮在列表上方（[GlassFloatingHeader] 实测头部高度
+        child: appBarFloats(context)
+            // 玻璃 / 毛玻璃态：搜索框浮在列表上方（[GlassFloatingHeader] 实测头部高度
             // 并让位），列表从胶囊背后滚过。
             ? GlassFloatingHeader(
                 // 内衬在**页面 context** 算好传进去：组件在 body 内读
@@ -1786,7 +1787,7 @@ class _SettingsPageState extends State<SettingsPage>
         const Gap(AppSpacing.xxl),
       ],
     );
-    return glassAppBarFloats()
+    return appBarFloats(context)
         ? GlassFloatingHeader(
             topInset: glassTopContentInset(context),
             header: showSearch
@@ -1818,7 +1819,7 @@ class _SettingsPageState extends State<SettingsPage>
         : ListView(
             key: _sectionListKey(level),
             padding: EdgeInsets.only(
-              top: glassAppBarFloats()
+              top: appBarFloats(context)
                   ? glassTopContentInset(context)
                   : glassTopContentInsetWithMask(context),
             ),
@@ -4061,6 +4062,39 @@ class _SettingsPageState extends State<SettingsPage>
               },
             ),
           ),
+          // 毛玻璃模糊（默认关闭）：底部导航栏 + 常驻 MiniPlayer 合成一条模糊栏，
+          // 各页顶栏也换成同参数的毛玻璃背景，内容从栏下穿过时被真实模糊。
+          // 只在非液态玻璃 / 非常驻悬浮播放器 / 非桌面外壳 / 非 TV 下生效
+          // （见 bottom_chrome_frost.dart）。
+          ValueListenableBuilder<bool>(
+            valueListenable: kBottomChromeBlurEnabled,
+            builder: (context, blurEnabled, _) => ValueListenableBuilder<bool>(
+              valueListenable: kLiquidGlassEnabled,
+              builder: (context, glassEnabled, _) =>
+                  ValueListenableBuilder<bool>(
+                    valueListenable: kSecondaryPlayerEnabled,
+                    builder: (context, floatingEnabled, _) {
+                      final bool blocked =
+                          (kLiquidGlassSupported && glassEnabled) ||
+                          floatingEnabled;
+                      // search: 毛玻璃 模糊 背景模糊 底栏模糊 顶栏模糊 导航栏模糊 标题栏模糊 迷你播放器模糊 appbar miniplayer blur frost
+                      return AppSwitchTile(
+                        title: const Text('底栏、顶栏与迷你播放器模糊'),
+                        subtitle: Text(
+                          blocked
+                              ? '当前为液态玻璃 / 悬浮播放器形态，退回常驻底栏后生效'
+                              : '底栏、页面顶栏与常驻迷你播放器使用毛玻璃背景，内容从栏下穿过时被模糊',
+                        ),
+                        value: blurEnabled,
+                        onChanged: (value) {
+                          kBottomChromeBlurEnabled.value = value;
+                          _settingsRepository.setBottomChromeBlurEnabled(value);
+                        },
+                      );
+                    },
+                  ),
+            ),
+          ),
           // search: 液态玻璃质量 质量 标准 极致 自定义 高画质 折射 性能 liquid glass quality ultra custom
           // 三档切换：标准 / 极致（prism 两档预设）与自定义（全部参数可调，见下方入口）。
           ValueListenableBuilder<GlassTier>(
@@ -5600,6 +5634,7 @@ class _SettingsPageState extends State<SettingsPage>
                       child: !kTvBuild && _widePaneMarginEditing
                           ? TextField(
                               controller: _widePaneMarginController,
+                              contextMenuBuilder: buildAppTextContextMenu,
                               autofocus: true,
                               // 数字键盘 + 小数点，匹配 0–48、最多 1 位小数的口径
                               keyboardType: const TextInputType.numberWithOptions(
@@ -6731,7 +6766,9 @@ class _SettingsPageState extends State<SettingsPage>
   /// 失败处理：用户取消（path=null）→ 不切换，弹提示；
   /// 加载失败 → effectiveFontFamily 自动降级为 null（system 行为），弹错误提示。
   Future<void> _pickAndApplyCustomFont(ThemeProvider themeProvider) async {
-    final path = await CustomFontLoader.pickFontFile();
+    final path = await CustomFontLoader.pickFontFile(
+      fileName: CustomFontLoader.appUiFontFileName,
+    );
     if (path == null) {
       // 用户取消
       if (!mounted) return;
@@ -7015,6 +7052,8 @@ class _SettingsPageState extends State<SettingsPage>
                 _settingsRepository.setVolumeNormalizationEnabled(value);
                 // 开关变化即时对当前曲目重算并应用增益
                 AudioService().setVolumeNormalization(enabled: value);
+                // 开启时若当前曲目缺少上游响度，需立即补触发实测分析（AutoMix 可关）
+                context.read<PlayerProvider>().refreshAutomixSettings();
               },
             ),
             // 参考响度只在均衡开启时才有意义
@@ -8337,6 +8376,7 @@ class _SettingsPageState extends State<SettingsPage>
             title: const Text('设备能力与当前阈值'),
             subtitle: Text(
               '${MusicHapticsService.instance.nativeAvailable ? (MusicHapticsService.instance.hasAmplitudeControl ? '马达可用，支持振幅控制（平滑波形可用）' : '马达可用，不支持振幅控制（平滑波形置灰）') : '未检测到可用马达，本功能不会生效'}'
+              '\n动态触感 ${MusicHapticsService.instance.hasPrimitiveHaptics ? '支持（THUD/CLICK，清脆档随力度变化）' : '不支持（清脆档回退系统预定义触感）'}'
               '\n低频阈值 ${MusicHapticsService.instance.kickThreshold.toStringAsFixed(4)}'
               ' / 高频阈值 ${MusicHapticsService.instance.snareThreshold.toStringAsFixed(4)}',
             ),

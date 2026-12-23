@@ -1,3 +1,4 @@
+import '../../test_helpers/filesystem.dart';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -14,39 +15,31 @@ void main() {
   });
 
   test('后台枚举去重重叠根目录，跳过排除目录与不可访问根，保留健康兄弟目录', () async {
-    final temp = await Directory('tmp').absolute.create(recursive: true);
-    final root = await temp.createTemp('md3_scan_test_');
-    try {
-      final good = await Directory('${root.path}/good').create();
-      final excluded = await Directory('${root.path}/excluded').create();
-      await File('${good.path}/one.mp3').writeAsBytes([0]);
-      await File('${good.path}/two.FLAC').writeAsBytes([0]);
-      await File('${good.path}/not_music.txt').writeAsBytes([0]);
-      await File('${excluded.path}/hidden.mp3').writeAsBytes([0]);
-      final files = await compute(collectAudioFilesInIsolate, {
-        'roots': [root.path, good.path, '${root.path}/missing'],
-        'excluded': [excluded.path],
-      });
-      expect(files.toSet(), {'${good.path}${Platform.pathSeparator}one.mp3',
-        '${good.path}${Platform.pathSeparator}two.FLAC'});
-      expect(files.length, 2);
-    } finally {
-      assert(root.absolute.path.startsWith(temp.path + Platform.pathSeparator));
-      await root.delete(recursive: true);
-    }
+    final root = createTestTempDir('scan');
+    final good = await Directory('${root.path}/good').create();
+    final excluded = await Directory('${root.path}/excluded').create();
+    await File('${good.path}/one.mp3').writeAsBytes([0]);
+    await File('${good.path}/two.FLAC').writeAsBytes([0]);
+    await File('${good.path}/not_music.txt').writeAsBytes([0]);
+    await File('${excluded.path}/hidden.mp3').writeAsBytes([0]);
+    final files = await compute(collectAudioFilesInIsolate, {
+      'roots': [root.path, good.path, '${root.path}/missing'],
+      'excluded': [excluded.path],
+    });
+    expect(files.toSet(), {
+      '${good.path}${Platform.pathSeparator}one.mp3',
+      '${good.path}${Platform.pathSeparator}two.FLAC',
+    });
+    expect(files.length, 2);
   });
 
   test('损坏音频和失效文件不会让整个 metadata 批次抛异常', () async {
-    final temp = await Directory('tmp').absolute.create(recursive: true);
-    final root = await temp.createTemp('md3_bad_audio_');
-    try {
-      final bad = await File('${root.path}/bad.mp3').writeAsBytes([0, 1, 2]);
-      final result = await compute(scanAudioFilesInIsolate,
-          [bad.path, '${root.path}/missing.mp3']);
-      expect(result, isEmpty);
-    } finally {
-      assert(root.absolute.path.startsWith(temp.path + Platform.pathSeparator));
-      await root.delete(recursive: true);
-    }
+    final root = createTestTempDir('bad-audio');
+    final bad = await File('${root.path}/bad.mp3').writeAsBytes([0, 1, 2]);
+    final result = await compute(
+      scanAudioFilesInIsolate,
+      [bad.path, '${root.path}/missing.mp3'],
+    );
+    expect(result, isEmpty);
   });
 }

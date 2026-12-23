@@ -11,6 +11,7 @@ import 'diagnostic_logger.dart';
 import '../../services/kugou_api/kugou_models.dart'
     show loudnessForUrl, warmLoudnessCache;
 import 'automix/automix_planner.dart';
+import 'automix/automix_phase_lock.dart';
 import 'accompany_mix.dart';
 import 'stem_separation_service.dart';
 import 'playback_command_dispatcher.dart';
@@ -347,8 +348,8 @@ enum CrossfadePhase {
   start,
 }
 
-/// 预加载提前量：真正开始淡化之前多留这么久用于解析链接 + 缓冲。
-const Duration kCrossfadePrepareLead = Duration(seconds: 3);
+/// 预加载提前量：真正开始淡化之前多留这么久用于解析链接 + 缓冲 + 入场 seek。
+const Duration kCrossfadePrepareLead = Duration(seconds: 10);
 
 /// 曲子短于 `crossfadeDuration * 2 + kCrossfadeMinTailroom` 时不做叠加
 /// （否则淡化会吃掉大半首歌）。
@@ -2369,10 +2370,15 @@ class AudioService {
   /// 手动切歌时仍由上层调 [resetAutomixRate] 兜底。
   double _preparedAutomixRate = 1.0;
 
+  /// 备用播放器实际准备好的入场位置（对拍时为 incoming 首拍）。
+  Duration _preparedCrossfadeStart = Duration.zero;
+
   /// 过渡内速率包络与收尾使用的用户倍速基准（prepare 时记录）。
   double _crossfadeUserSpeed = 1.0;
 
   double get preparedAutomixRate => _preparedAutomixRate;
+
+  Duration get preparedCrossfadeStart => _preparedCrossfadeStart;
 
   /// abortCrossfade 里 fire-and-forget 的 retire 链（pause→seek0→恢复音量）。
   /// prepareCrossfade 复用同一播放器前必须先等它收尾：否则迟到的
@@ -2416,8 +2422,10 @@ class AudioService {
     double? loudnessLufs,
     double? loudnessPeakDb,
     double automixRate = 1.0,
+    Duration incomingStart = Duration.zero,
   }) async {
     _preparedAutomixRate = automixRate;
+    _preparedCrossfadeStart = Duration.zero;
     _crossfadeUserSpeed = speed;
     final generation = ++_crossfadePrepareGeneration;
     final previous = _crossfadePrepareTail;
@@ -2501,6 +2509,26 @@ class AudioService {
         await _releaseStaleCrossfadePreparation(standby);
         return false;
       }
+      // 对拍入场相位：起播前（0 音量、未播放）把下一首定位到首拍。
+      // 失败时回到 0s 并记录实际起点，由上层把计划降级为平滑过渡。
+      if (incomingStart > Duration.zero) {
+        try {
+          await standby.seek(incomingStart);
+          if (generation != _crossfadePrepareGeneration) {
+            await _releaseStaleCrossfadePreparation(standby);
+            return false;
+          }
+          final pos = standby.position;
+          _preparedCrossfadeStart = pos > Duration.zero ? pos : Duration.zero;
+        } catch (e) {
+          // ignore: avoid_print
+          print('[Crossfade] incoming 入场 seek 失败，回退 0s: $e');
+          _preparedCrossfadeStart = Duration.zero;
+          try {
+            await standby.seek(Duration.zero);
+          } catch (_) {}
+        }
+      }
       _preparedPlayer = standby;
       // ignore: avoid_print
       print('[Crossfade] 预加载完成 dur=${loaded?.inSeconds}s');
@@ -2531,6 +2559,7 @@ class AudioService {
   void discardPreparedCrossfade() {
     _crossfadePrepareGeneration++;
     _preparedPlayer = null;
+    _preparedCrossfadeStart = Duration.zero;
   }
 
   /// 把活动播放器速率复位到用户速度（手动切歌 / 上一首 / 关闭 automix 时调用）。
@@ -2562,6 +2591,7 @@ class AudioService {
     double incomingRateStart = 1.0,
     double userSpeed = 1.0,
     bool automixEq = false,
+    bool phaseLockEnabled = false,
     void Function()? onCrossover,
   }) async {
     final incoming = _preparedPlayer;
@@ -2578,7 +2608,8 @@ class AudioService {
     _fadingInPlayer = incoming;
     final tempoActive =
         (outgoingRateEnd - 1.0).abs() >= kAutomixRateEpsilon ||
-            (incomingRateStart - 1.0).abs() >= kAutomixRateEpsilon;
+            (incomingRateStart - 1.0).abs() >= kAutomixRateEpsilon ||
+            phaseLockEnabled;
     final tempoNote = tempoActive
         ? ' tempo out→${outgoingRateEnd.toStringAsFixed(3)}'
             ' in←${incomingRateStart.toStringAsFixed(3)}'
@@ -2644,6 +2675,8 @@ class AudioService {
       var tempoBroken = false;
       var lastEqP = -1.0;
       var abnormal = '';
+      final phaseLock =
+          phaseLockEnabled ? AutomixPhaseLock() : null;
 
       void writeEq(double p) {
         if (!automixEq) return;
@@ -2681,16 +2714,25 @@ class AudioService {
         }
       }
 
-      void writeRates(double p, {bool force = false}) {
+      void writeRates(double p, {bool force = false, DateTime? at}) {
         if (!tempoActive || tempoBroken) return;
-        final now = DateTime.now();
+        final now = at ?? DateTime.now();
         if (!force && now.difference(lastRateWriteAt).inMilliseconds < 160) {
           return;
         }
+        final elapsed = Duration(
+          milliseconds: now.difference(started).inMilliseconds,
+        );
         final outRate =
             automixRateAt(p, startRate: 1.0, endRate: outgoingRateEnd);
-        final inRate =
+        final nominalInRate =
             automixRateAt(p, startRate: incomingRateStart, endRate: 1.0);
+        final inRate = phaseLock?.rateAt(
+              nominalRate: nominalInRate,
+              progress: p,
+              at: elapsed,
+            ) ??
+            nominalInRate;
         var wrote = false;
         if (force || (outRate - sentOutRate).abs() >= kAutomixRateEpsilon) {
           sentOutRate = outRate;
@@ -2747,6 +2789,18 @@ class AudioService {
           lastAdvanceAt = now;
         }
         final wallMs = now.difference(started).inMilliseconds;
+        if (phaseLock != null && pOut > 0.01 && pIn > 0.01) {
+          final expectedInElapsed = automixContent(
+            fadeSec,
+            pOut,
+            startRate: incomingRateStart,
+            endRate: 1.0,
+          );
+          phaseLock.update(
+            errorSec: inElapsedSec - expectedInElapsed,
+            at: Duration(milliseconds: wallMs),
+          );
+        }
         final stalled = now.difference(lastAdvanceAt).inMilliseconds > 900;
         final timedOut = totalMs > 0 && wallMs > totalMs + 1500;
         final leadEndedEarly =
@@ -2774,7 +2828,7 @@ class AudioService {
         outgoing.setVolume(rampOut);
         // ignore: discarded_futures
         incoming.setVolume(rampIn);
-        writeRates(t);
+        writeRates(t, at: now);
         writeEq(t);
         final quartile = (t * 8).floor();
         if (quartile != loggedQuartile) {
@@ -2800,11 +2854,16 @@ class AudioService {
               ? ' rateOut=${sentOutRate.toStringAsFixed(3)}'
                   ' rateIn=${sentInRate.toStringAsFixed(3)}'
               : '';
+          final phaseNote = phaseLock != null
+              ? ' phaseErr=${phaseLock.lastErrorSec.toStringAsFixed(3)}'
+                  ' lock=${phaseLock.trusted ? "on" : "off"}'
+              : '';
           // ignore: avoid_print
           print(
             '[Crossfade] t=${t.toStringAsFixed(3)} '
             '$outLabel(out)=${expectedOut.toStringAsFixed(2)} '
-            '$inLabel(in)=${expectedIn.toStringAsFixed(2)}$rateNote$driftNote',
+            '$inLabel(in)=${expectedIn.toStringAsFixed(2)}'
+            '$rateNote$phaseNote$driftNote',
           );
         }
         if (t >= 1.0) break;

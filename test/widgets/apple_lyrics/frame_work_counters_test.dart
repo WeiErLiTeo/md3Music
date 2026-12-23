@@ -6,6 +6,7 @@
 /// 3. 计数器默认关闭（null）时视图行为不变。
 library;
 
+import 'frame_work_counter_cases.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:md3music/widgets/apple_lyrics/apple_lyrics_view.dart';
@@ -151,4 +152,6 @@ void main() {
     );
     expect(find.byType(AppleLyricsView), findsOneWidget);
   });
+
+  registerFrameWorkCounterTests();
 }

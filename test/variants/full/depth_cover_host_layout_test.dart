@@ -6,12 +6,11 @@
 // 封面形变层离屏取用时，`LayoutBuilder` 出现「没 layout 就被 paint」→ 框架每帧
 // 重试 → 整窗卡死。修法：`MouseRegion.onHover` 里用本 State 的 RenderBox 尺寸。
 //
-// 需要 `--dart-define=ENABLE_DEPTH_3D=true` 才会真正走到 3D 分支
-// （`kDepthCoverAvailable` 是编译期常量）。运行方式：
-//   flutter test test/widgets/depth_cover_host_layout_test.dart --dart-define=ENABLE_DEPTH_3D=true
-// 没有该 define 时整组跳过（不把失败留给普通的 `flutter test` 全量跑）。
+// 需要 Full 编译期旗标才会真正走到 3D 分支（`kDepthCoverAvailable` 是常量）。
+// 运行方式：统一发现器的 Full 变体
+//   dart run scripts/tools/test_suites.dart run --variant=full
+// 默认套件不包含本目录，避免未带 define 时静默跳过。
 import 'dart:io';
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:crypto/crypto.dart';
@@ -61,9 +60,9 @@ Future<void> _writePng(String path, int w, int h, Color color) async {
 
 void main() {
   if (!kDepthCoverAvailable) {
-    // 未带 --dart-define=ENABLE_DEPTH_3D=true：3D 分支在编译期被整段剔除，
-    // 这里没有可测行为，直接跳过（而不是让普通 `flutter test` 变红）。
-    return;
+    throw StateError(
+      'depth_cover_host_layout_test 必须通过 Full/Variants 套件运行（带 MD3_FULL=true）',
+    );
   }
 
   late Directory tmpRoot;

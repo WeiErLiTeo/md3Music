@@ -8,13 +8,16 @@ library;
 import 'package:material_ui/material_ui.dart';
 
 import '../../data/db/listen_stats_db.dart';
+import 'listening_rewind/listening_rewind_artwork.dart';
 import 'listening_rewind/listening_rewind_page.dart';
 
 class ListenWrappedPage extends StatelessWidget {
-  const ListenWrappedPage({super.key, this.db});
+  const ListenWrappedPage({super.key, this.db, this.artworkResolver});
 
   final ListenStatsDb? db;
+  final ListeningRewindArtworkResolver? artworkResolver;
 
   @override
-  Widget build(BuildContext context) => ListeningRewindPage(db: db);
+  Widget build(BuildContext context) =>
+      ListeningRewindPage(db: db, artworkResolver: artworkResolver);
 }

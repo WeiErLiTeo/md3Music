@@ -32,6 +32,16 @@ class CustomFontLoader {
   static const String customFontFamily = 'UserCustomFont';
   static int _loadCounter = 0;
 
+  /// 各功能自定义字体的落盘文件名。
+  ///
+  /// 必须彼此不同，且去掉扩展名后的前缀互不为前缀：Windows 端按前缀清理
+  /// 旧字体，共用前缀会误删另一功能正在使用的字体；Android 端共用文件名
+  /// 则会在选择新字体时互相覆盖，导致重启后有一方字体丢失。
+  static const String appUiFontFileName = 'app_ui_font.ttf';
+  static const String lyricFontFileName = 'lyric_font.ttf';
+  static const String md3LyricFontFileName = 'md3_lyric_font.ttf';
+  static const String lyricsShareFontFileName = 'lyrics_share_font.ttf';
+
   static const String _channel = 'com.md3music.md3music/font_picker';
 
   /// 从持久化的字符串名还原 [FontSource]，无效时回退到 [FontSource.system]
@@ -84,7 +94,7 @@ class CustomFontLoader {
   /// 分开存放，避免互相覆盖。原生端会通过 SAF 拿到 content URI，将文件流
   /// 拷贝到 filesDir/fonts 后返回绝对路径；用户取消返回 null。
   static Future<String?> pickFontFile({
-    String fileName = 'user_custom.ttf',
+    String fileName = appUiFontFileName,
   }) async {
     try {
       if (Platform.isWindows) {
@@ -129,16 +139,20 @@ class CustomFontLoader {
   static Future<void> _removeOtherFontFiles(
     Directory directory, {
     required String keepPath,
-    String prefix = 'user_custom',
+    String prefix = 'app_ui_font',
   }) async {
-    final keepName = keepPath.split(Platform.pathSeparator).last;
+    final keepName =
+        keepPath.split(Platform.pathSeparator).last.toLowerCase();
+    final lowerPrefix = prefix.toLowerCase();
     try {
       await for (final entity in directory.list()) {
         if (entity is! File) continue;
-        if (entity.path.split(Platform.pathSeparator).last == keepName) {
-          continue;
-        }
-        if (!entity.path.toLowerCase().contains(prefix)) continue;
+        final name =
+            entity.path.split(Platform.pathSeparator).last.toLowerCase();
+        if (name == keepName) continue;
+        // 只按文件名前缀匹配，避免路径中恰好包含前缀或 A 前缀吞掉 B 前缀
+        // （如 lyric_font 与 md3_lyric_font）时误删其它功能的字体。
+        if (!name.startsWith(lowerPrefix)) continue;
         try {
           await entity.delete();
         } catch (_) {

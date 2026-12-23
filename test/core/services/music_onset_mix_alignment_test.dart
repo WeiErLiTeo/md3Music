@@ -1,7 +1,6 @@
-// [MH-PROBE] 临时诊断测试（验证完删除）：用合成"现代流行"混音复刻原生特征管线
-// （44.1kHz / 1024 Hann 窗 / 45ms 跳步 / 频带均值），把 low/high 喂给真实的
-// MusicOnsetDetector，对照已知鼓点时间统计触发对齐率 —— 用于定位
-// "震动跟鼓点关系不大" 的根因。
+// 合成现代流行混音经过 44.1kHz / 1024 Hann 窗 / 45ms 跳步的原生特征管线，
+// 验证真实 MusicOnsetDetector 的鼓点对齐率、检测延迟和无声段稳定性。
+// 这是 DSP 特征管线与检测器的集成契约，与 detector 纯状态单元测试互补。
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -10,7 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:md3music/core/services/music_onset_detector.dart';
 
 void main() {
-  test('PROBE: realistic mix → onset alignment', () {
+  test('现代流行混音的鼓点对齐、延迟和无声段保持稳定', () {
     const sr = 44100;
     const durSec = 30.0;
     final n = (sr * durSec).toInt();
@@ -18,8 +17,6 @@ void main() {
     final rng = math.Random(7);
 
     final kicks = <double>[];
-    final snares = <double>[];
-    final bassNotes = <double>[];
 
     // ── 合成 ──────────────────────────────────────────────
     // 底鼓：每拍（0.5s），110→50Hz 扫频 + 指数衰减
@@ -38,7 +35,6 @@ void main() {
     }
     // 军鼓：2/4 拍（+0.25s 偏移），带通噪声感 + 200Hz 鼓身
     for (var t = 0.25; t < durSec; t += 0.5) {
-      snares.add(t);
       final start = (t * sr).toInt();
       final len = (0.18 * sr).toInt();
       for (var i = 0; i < len && start + i < n; i++) {
@@ -53,7 +49,6 @@ void main() {
     const bassScale = [55.0, 55.0, 82.41, 55.0, 73.42, 55.0, 82.41, 98.0];
     var noteIdx = 0;
     for (var t = 0.0; t < durSec; t += 0.25) {
-      bassNotes.add(t);
       final f = bassScale[noteIdx++ % bassScale.length];
       final start = (t * sr).toInt();
       final len = (0.24 * sr).toInt();
@@ -101,7 +96,6 @@ void main() {
 
     // ── 特征提取（复刻 SpectrumFft.magnitudesFrom + SpectrumFeatures 频带均值）──
     const fftSize = 1024;
-    const hzPerBin = sr / fftSize;
     final hann = Float64List(fftSize);
     for (var i = 0; i < fftSize; i++) {
       hann[i] = 0.5 * (1 - math.cos(2 * math.pi * i / (fftSize - 1)));
@@ -131,9 +125,8 @@ void main() {
       cooldown: const Duration(milliseconds: 160),
       noiseGate: 0.008,
     );
-    final triggerLog = <String>[]; // [MH-PROBE] 触发记录
-    final lows = <double>[];
-    final clockMs = <int>[];
+    final kickTriggers = <double>[];
+    final snareTriggers = <double>[];
 
     for (var start = 0; start + fftSize <= n; start += hop) {
       for (var i = 0; i < fftSize; i++) {
@@ -151,79 +144,28 @@ void main() {
       final high = highSum / highBins.length;
 
       final tMs = (start / sr * 1000).round();
-      lows.add(low);
-      clockMs.add(tMs);
       final t = Duration(milliseconds: tMs);
-      if (kickDet.process(low, t)) {
-        triggerLog.add('KICK t=${(tMs / 1000).toStringAsFixed(2)}');
-      }
-      if (snareDet.process(high, t)) {
-        triggerLog.add('SNARE t=${(tMs / 1000).toStringAsFixed(2)}');
-      }
+      if (kickDet.process(low, t)) kickTriggers.add(tMs.toDouble());
+      if (snareDet.process(high, t)) snareTriggers.add(tMs.toDouble());
     }
 
-    // ── 统计 ──────────────────────────────────────────────
-    lows.sort();
-    double pct(double p) => lows[(p * (lows.length - 1)).round()];
-    // ignore: avoid_print
-    print('[PROBE] low 能量分布: p10=${pct(0.1).toStringAsFixed(1)} '
-        'p50=${pct(0.5).toStringAsFixed(1)} p90=${pct(0.9).toStringAsFixed(1)} '
-        'p99=${pct(0.99).toStringAsFixed(1)}');
-
-    var kickAligned = 0, kickOnBassOnly = 0;
-    final kickTriggers = <double>[];
-    for (final line in triggerLog) {
-      if (!line.startsWith('KICK')) continue;
-      final t = double.parse(line.split('t=')[1]) * 1000; // ms
-      kickTriggers.add(t);
-      final nearestKick = _nearest(kicks, t);
-      final nearestBass = _nearest(bassNotes, t);
-      if (nearestKick.$2 <= 90) {
-        kickAligned++;
-      } else if (nearestBass.$2 <= 90) {
-        kickOnBassOnly++;
-      }
-      // ignore: avoid_print
-      print('[PROBE] $line 最近Kick=${nearestKick.$2}ms 最近Bass=${nearestBass.$2}ms');
+    var kickAligned = 0;
+    for (final t in kickTriggers) {
+      if (_nearest(kicks, t).$2 <= 90) kickAligned++;
     }
-    var snareAligned = 0, snareTotal = 0;
-    for (final line in triggerLog) {
-      if (!line.startsWith('SNARE')) continue;
-      snareTotal++;
-      final t = double.parse(line.split('t=')[1]) * 1000;
-      if (_nearest(snares, t).$2 <= 90) snareAligned++;
-      // ignore: avoid_print
-      print('[PROBE] $line 最近Snare=${_nearest(snares, t).$2}ms');
-    }
-    // ignore: avoid_print
-    print('[PROBE] kick触发=${kickTriggers.length} 踩中Kick=$kickAligned '
-        '只踩中Bass=$kickOnBassOnly | snare触发=$snareTotal 踩中=$snareAligned');
-    // ignore: avoid_print
-    print('[PROBE] 触发序列: $triggerLog');
 
-    // ── 回归门 ──
-    expect(kickTriggers, isNotEmpty, reason: '探针至少要触发一次才有诊断意义');
+    expect(kickTriggers, isNotEmpty, reason: '混合信号必须产生有效鼓点触发');
 
-    // 无声段零触发（R2 噪声触发回归锁）
-    final silentHits = triggerLog.where((l) {
-      final t = double.parse(l.split('t=')[1]);
-      return t >= 24.0 && t < 26.0;
-    });
+    final silentHits = [...kickTriggers, ...snareTriggers]
+        .where((t) => t >= 24000 && t < 26000)
+        .toList();
     expect(silentHits, isEmpty, reason: '无声段（仅底噪）不得有任何触发：$silentHits');
 
-    // kick 对齐率：上升沿 + 23ms hop 下应 ≥ 75%（探针改造前 39/47 ≈ 83%，含真峰延迟）
-    final alignedRatio = kickTriggers.isEmpty
-        ? 0.0
-        : kickAligned / kickTriggers.length;
+    final alignedRatio = kickAligned / kickTriggers.length;
     expect(alignedRatio, greaterThanOrEqualTo(0.75),
         reason: 'kick 对齐率 ${(alignedRatio * 100).toStringAsFixed(1)}% 低于 75% 门限');
 
-    // 检测延迟：上升沿触发后 |Δ| ≤ 70ms 的比例应 ≥ 60%（改造前中位 Δ≈50-70ms）
-    final deltas = <double>[];
-    for (final t in kickTriggers) {
-      deltas.add(_nearest(kicks, t).$2);
-    }
-    deltas.sort();
+    final deltas = [for (final t in kickTriggers) _nearest(kicks, t).$2]..sort();
     final medianDelta = deltas[deltas.length ~/ 2];
     expect(medianDelta, lessThanOrEqualTo(70),
         reason: 'kick 检测延迟中位数 ${medianDelta.toStringAsFixed(0)}ms 超过 70ms');

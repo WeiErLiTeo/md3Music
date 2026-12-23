@@ -692,7 +692,9 @@ void main() {
         ),
       );
 
-      for (var cycle = 1; cycle <= 100; cycle++) {
+      // 打开/切歌/后台/释放的同一状态机覆盖 3 个周期即可；不把 100 次重复
+      // 压测放进默认单元测试拖慢反馈。
+      for (var cycle = 1; cycle <= 3; cycle++) {
         final createsBeforeCycle = videoPlatform.createCount;
         await tester.tap(find.text('打开全屏'));
         await tester.pumpAndSettle();

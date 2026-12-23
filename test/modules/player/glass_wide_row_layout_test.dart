@@ -9,6 +9,7 @@ import 'package:md3music/core/layout/bottom_chrome_dimens.dart';
 import 'package:md3music/core/layout/bottom_chrome_sink.dart';
 import 'package:md3music/core/layout/glass_wide_row.dart';
 import 'package:md3music/core/layout/responsive_layout.dart';
+import 'package:md3music/core/services/desktop_lyric_service.dart';
 import 'package:md3music/data/models/song.dart';
 import 'package:md3music/modules/player/secondary_mini_player.dart';
 import 'package:md3music/providers/car_mode_provider.dart';
@@ -52,6 +53,9 @@ void main() {
 
   setUp(() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
+    // 胶囊文字按钮会取 `DesktopLyricService.instance`，其构造器启动的周期巡检
+    // 定时器不参与用例收尾的 pending 检查；走测试专用 API 取消并禁止重启。
+    DesktopLyricService.instance.cancelNativeSyncProbeForTesting();
     kLiquidGlassEnabled.value = true;
     kSecondaryPlayerEnabled.value = true;
     kSecondaryPlayerOnPrimaryPages.value = true;

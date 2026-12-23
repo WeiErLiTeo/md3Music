@@ -4,7 +4,7 @@
 // 1. **TV 接线不参与手机包**：`kTvBuild` 在普通构建是 `const false`，
 //    `if (kTvBuild) return DpadFocusable(...)` 整段被 AOT 树摇剔除，普通
 //    `flutter test` 的树上根本不该出现 DpadFocusable（与
-//    test/widgets/player_seek_bar_tv_test.dart、
+//    test/widgets/player_seek_bar_build_isolation_test.dart、
 //    test/core/remote/tv_scroll_region_test.dart 同一约定）。方向键的步进/夹取
 //    判断在 TvVolumeStepper 里，由 test/core/remote/tv_volume_stepper_test.dart 钉。
 // 2. **触屏行为零变化**：音量行是「喇叭键切静音 + 轨道横拖」，改动只是把这一行

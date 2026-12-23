@@ -513,6 +513,23 @@ class SettingsRepository {
     await prefs.setBool(navBarScrollCollapsePreferenceKey, enabled);
   }
 
+  /// 底部导航栏与常驻 MiniPlayer 的毛玻璃模糊开关（**默认 false = 关闭**）。
+  ///
+  /// 开启后仅在紧凑布局（底部导航栏形态，非液态玻璃 / 非常驻悬浮播放器 /
+  /// 非桌面外壳 / 非 TV）生效，见 `lib/core/layout/bottom_chrome_frost.dart`。
+  static const String bottomChromeBlurPreferenceKey =
+      'settings_bottom_chrome_blur';
+
+  Future<bool> getBottomChromeBlurEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(bottomChromeBlurPreferenceKey) ?? false;
+  }
+
+  Future<void> setBottomChromeBlurEnabled(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(bottomChromeBlurPreferenceKey, enabled);
+  }
+
   /// 主界面纵向滚动时播放条是否**下沉为悬浮胶囊**。**默认 true（开启）**。
   ///
   /// 与 [navBarScrollCollapsePreferenceKey] **互斥**：两者任一为真都会启用导航栏

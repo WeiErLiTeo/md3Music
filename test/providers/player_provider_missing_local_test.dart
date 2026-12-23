@@ -1,3 +1,4 @@
+import '../test_helpers/filesystem.dart';
 import 'dart:io';
 import 'dart:convert';
 
@@ -42,7 +43,7 @@ void main() {
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     PlayerStateRepository.debugCursorFileOverride = () async => null;
-    directory = await Directory('tmp').createTemp('missing-local-');
+    directory = createTestTempDir('missing-local');
     audio = _Audio();
     AudioServiceLoader.setTestOverride(() async => audio);
     player = PlayerProvider();
@@ -54,7 +55,6 @@ void main() {
     await audio.dispose();
     AudioServiceLoader.setTestOverride(null);
     PlayerStateRepository.debugCursorFileOverride = null;
-    await directory.delete(recursive: true);
   });
 
   test('已删除本地文件从队列移除并继续有效歌曲，随机还原也不会复活', () async {

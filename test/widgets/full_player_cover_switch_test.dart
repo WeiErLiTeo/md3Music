@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' as services;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:md3music/core/services/desktop_lyric_service.dart';
 import 'package:md3music/data/models/song.dart';
 import 'package:md3music/data/repositories/history_repository.dart';
 import 'package:md3music/data/repositories/settings_repository.dart';
@@ -89,6 +90,9 @@ void main() {
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
+    // 播放页 initState 会取 `DesktopLyricService.instance`，其构造器启动的周期
+    // 巡检定时器不参与用例收尾的 pending 检查；走测试专用 API 取消并禁止重启。
+    DesktopLyricService.instance.cancelNativeSyncProbeForTesting();
     _mockPlatformChannels();
     // 本地 API 服务置为启动失败：曲目链接/歌词的兜底请求会立即被拒绝，
     // 不会挂在「等本地服务就绪」的 8s 计时器上（widget 测试里没有 Rust 服务）。

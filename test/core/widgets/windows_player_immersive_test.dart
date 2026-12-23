@@ -38,7 +38,6 @@ void main() {
       expect(tester.getRect(body).bottom, normal.bottom);
       expect(tester.element(body), same(element));
       expect(tester.takeException(), isNull);
-      debugPrint('PLAYER progress=$progress titlebar=hidden bodyTop=0');
     }
     PlayerPanelSignal.expansion.value = 0;
     await tester.pumpAndSettle();
@@ -52,6 +51,5 @@ void main() {
     expect(tester.getRect(body), normal);
     expect(tester.element(body), same(element));
     expect(tester.takeException(), isNull);
-    debugPrint('PLAYER progress=0 titlebar=restored bodyTop=32');
   }, skip: !Platform.isWindows);
 }

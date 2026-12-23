@@ -4,7 +4,7 @@
 // 下 3D 封面与端侧分离必须整体为 false：APK 里既没有推理运行时，也没有相关 UI。
 //
 // 断言 full 语义时用：
-//   flutter test --dart-define=MD3_FULL=true test/core/build_flags_variant_test.dart
+//   flutter test --dart-define=MD3_FULL=true test/variants/full/build_flags_variant_test.dart
 // （apply 前的 dart-define 只在编译期生效，运行期无法覆盖，故用 skip 区分两组）。
 import 'package:flutter_test/flutter_test.dart';
 

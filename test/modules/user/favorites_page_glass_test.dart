@@ -27,13 +27,16 @@ import 'package:md3music/core/glass/glass_layer.dart';
 import 'package:md3music/core/glass/glass_localizations.dart';
 import 'package:md3music/core/glass/glass_mode.dart';
 import 'package:md3music/core/glass/glass_style.dart';
+import 'package:md3music/core/layout/bottom_chrome_frost.dart';
 import 'package:md3music/modules/user/favorites_page.dart';
 import 'package:md3music/providers/playlist_collection_notifier.dart';
 import 'package:md3music/providers/player_provider.dart';
 import 'package:md3music/providers/tab_config_provider.dart';
+import 'package:md3music/providers/theme_provider.dart';
 import 'package:md3music/services/kugou_api/kugou_api_client.dart';
 import 'package:md3music/widgets/glass/glass_tab_bar.dart';
 import 'package:md3music/widgets/glass/glass_top_mask.dart';
+import 'package:md3music/widgets/glass/top_bar_frost.dart';
 import 'package:md3music/widgets/glass_floating_header.dart';
 
 import '../../test_helpers/fake_secure_storage.dart';
@@ -109,6 +112,7 @@ void main() {
     KugouApiClient().dio.httpClientAdapter = previousAdapter;
     uninstallFakeSecureStorage();
     kLiquidGlassEnabled.value = false;
+    kBottomChromeBlurEnabled.value = false;
     kGlassStyleOverrides.value = const GlassStyleOverrides();
   });
 
@@ -122,9 +126,11 @@ void main() {
   Future<void> pumpPage(
     WidgetTester tester, {
     required bool glass,
+    bool frost = false,
     int playlistCount = 2,
   }) async {
     kLiquidGlassEnabled.value = glass;
+    kBottomChromeBlurEnabled.value = frost;
     KugouApiClient().dio.httpClientAdapter = _FavoritesAdapter(
       playlistCount: playlistCount,
     );
@@ -158,6 +164,7 @@ void main() {
           ),
           ChangeNotifierProvider<TabConfigProvider>.value(value: tabConfig),
           ChangeNotifierProvider<PlayerProvider>.value(value: player),
+          ChangeNotifierProvider<ThemeProvider>(create: (_) => ThemeProvider()),
         ],
         child: MaterialApp(
           localizationsDelegates: const [GlassUiLocalizations.delegate],
@@ -169,7 +176,10 @@ void main() {
               child: child!,
             ),
           ),
-          home: const Scaffold(body: FavoritesPage()),
+          home: BottomChromeFrostScope(
+            active: frost,
+            child: const Scaffold(body: FavoritesPage()),
+          ),
         ),
       ),
     );
@@ -263,6 +273,47 @@ void main() {
     kLiquidGlassEnabled.value = false;
     await pumpFrames(tester);
     expect(find.byType(GlassFloatingHeader), findsNothing);
+  });
+
+  testWidgets('毛玻璃开：页签条进顶栏共享模糊底，列表仍在栏下滚动', (tester) async {
+    await pumpPage(tester, glass: false, frost: true);
+
+    expect(
+      tester.widget<Scaffold>(find.byType(Scaffold).last).extendBodyBehindAppBar,
+      isTrue,
+    );
+    expect(find.byType(TopBarFrostLayer), findsOneWidget);
+    // 页签条不再是浮在列表上的独立透明层，而是坐在顶栏（含模糊背景层）里。
+    expect(
+      find.descendant(
+        of: find.byType(AppBar),
+        matching: find.byType(GlassTabBar),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: find.byType(AppBar),
+        matching: find.byType(BackdropFilter),
+      ),
+      findsWidgets,
+      reason: '顶栏与页签条必须由 TopBarFrostLayer 的模糊底托住，不能透明裸浮',
+    );
+    final Rect appBarRect = tester.getRect(find.byType(AppBar));
+    final Rect tabRect = tester.getRect(find.byType(TabBar));
+    expect(
+      appBarRect.height,
+      greaterThanOrEqualTo(24 + kToolbarHeight + 52),
+      reason: '顶栏高度要含状态栏 + 工具栏 + 页签条',
+    );
+    expect(tabRect.bottom, lessThanOrEqualTo(appBarRect.bottom + 0.5));
+    expect(
+      firstPlaylistRowTopOf(tester),
+      greaterThanOrEqualTo(appBarRect.bottom - 0.5),
+      reason: '首个歌单行不能被顶栏压住',
+    );
+    expect(tester.getRect(find.byType(ListView).first).top, 0);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('上滑收起页签后让位收缩，回顶后页签与首行位置恢复', (tester) async {

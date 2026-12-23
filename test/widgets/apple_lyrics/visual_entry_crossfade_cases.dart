@@ -20,7 +20,7 @@ import 'package:md3music/widgets/apple_lyrics/layout/lyric_preferences.dart';
 import 'package:md3music/widgets/apple_lyrics/models/lyric_line.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-void main() {
+void registerVisualEntryCrossfadeTests() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   // 行 0: [0,1000)，行 1: [4000,1000)，行 2: [8000,1000)

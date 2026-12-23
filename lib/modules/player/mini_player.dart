@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/build_flags.dart';
 import '../../core/layout/bottom_chrome_dimens.dart';
+import '../../core/layout/bottom_chrome_frost.dart';
 import '../../core/layout/bottom_chrome_scope.dart';
 import '../../core/layout/bottom_chrome_sink.dart';
 import '../../core/layout/display_space.dart';
@@ -755,6 +756,19 @@ class _MiniPlayerState extends State<MiniPlayer>
       colorScheme,
       useBackgroundImage: useBackgroundImage,
     );
+    // 毛玻璃底栏形态（`bottom_chrome_frost.dart`）：本条已被 `app.dart` 移进
+    // 底栏的 bottomNavigationBar，与导航栏同处一条 `BottomChromeFrostBar` ——
+    // 底色由那条栏统一画「模糊 + 半透明着色」，本条让出自身底色（→ 透明），
+    // 否则不透明 surface 会把模糊底整块盖掉。入场遮罩仍画毛玻璃着色，避免
+    // 放大出一块纯色块与落定后的磨砂观感对不上。非毛玻璃形态逐值不变。
+    final bool frost = BottomChromeFrostScope.of(context);
+    final Color barBackground = frost ? Colors.transparent : background;
+    final Color entranceMaskColor = frost
+        ? resolveBottomChromeFrostTint(
+            colorScheme,
+            useBackgroundImage: useBackgroundImage,
+          )
+        : background;
 
     // 可交互本体：滑动切歌开关 + 上滑展开手势 + 点击展开 + 内容。
     // 留白层（背景 + 底部净空）放在 Listener/GestureDetector **之内**，命中区域
@@ -828,7 +842,8 @@ class _MiniPlayerState extends State<MiniPlayer>
                 // 底色画在这一层（含底部净空区）：净空带与条体同色，不露白边。
                 // 取值与展开面板的过渡态底色同源（resolveMiniPlayerBackground），
                 // p=0 时面板窗口恰好压在本条上，颜色一致才看不出「起点色差」。
-                decoration: BoxDecoration(color: background),
+                // 毛玻璃底栏形态下透明（底色由 BottomChromeFrostBar 统一绘制）。
+                decoration: BoxDecoration(color: barBackground),
                 child: Padding(
                   // 底部净空：自身即屏幕最底部时（二级路由 / 横屏侧栏 /
                   // 导航栏隐藏），同时防住屏幕圆角裁切与系统手势条；下方还压着
@@ -883,7 +898,7 @@ class _MiniPlayerState extends State<MiniPlayer>
                       child: Opacity(
                         opacity: (1.0 - t).clamp(0.0, 1.0),
                         child: ColoredBox(
-                          color: background,
+                          color: entranceMaskColor,
                         ),
                       ),
                     ),

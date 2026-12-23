@@ -1,5 +1,4 @@
-import 'dart:io';
-
+import '../../test_helpers/filesystem.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:md3music/core/layout/responsive_layout.dart';
@@ -14,25 +13,15 @@ import 'package:md3music/providers/theme_provider.dart';
 import 'package:md3music/providers/tab_config_provider.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-// path_provider 的平台测试接口，用于隔离设置页初始化时的原生缓存目录查询。
-// ignore: depend_on_referenced_packages
-import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:md3music/core/services/desktop_lyric_service.dart';
 
 import '../../support/back_gesture.dart';
 
-class _TestPaths extends PathProviderPlatform {
-  @override
-  Future<String?> getExternalStoragePath() async =>
-      Directory('tmp/settings-predictive-back-cache').absolute.path;
-}
-
 void main() {
   testWidgets('设置二/三级页可跟手预览、取消回位、提交返回上一级', (tester) async {
     DesktopLyricService.instance.cancelNativeSyncProbeForTesting();
-    final paths = PathProviderPlatform.instance;
-    PathProviderPlatform.instance = _TestPaths();
-    addTearDown(() => PathProviderPlatform.instance = paths);
+
+    useTestPathProvider('settings_predictive_back');
     SharedPreferences.setMockInitialValues({});
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(400, 900);
@@ -127,9 +116,8 @@ void main() {
 
   testWidgets('Pad 双列：预测手势只预览右栏上一级内容', (tester) async {
     DesktopLyricService.instance.cancelNativeSyncProbeForTesting();
-    final paths = PathProviderPlatform.instance;
-    PathProviderPlatform.instance = _TestPaths();
-    addTearDown(() => PathProviderPlatform.instance = paths);
+
+    useTestPathProvider('settings_predictive_back');
     SharedPreferences.setMockInitialValues({});
     kWindowsTwoPaneEnabled.value = true;
     addTearDown(() => kWindowsTwoPaneEnabled.value = false);
@@ -195,9 +183,8 @@ void main() {
 
   testWidgets('开启预测性返回后界面背景开关与选图入口被禁用', (tester) async {
     DesktopLyricService.instance.cancelNativeSyncProbeForTesting();
-    final paths = PathProviderPlatform.instance;
-    PathProviderPlatform.instance = _TestPaths();
-    addTearDown(() => PathProviderPlatform.instance = paths);
+
+    useTestPathProvider('settings_predictive_back');
     SharedPreferences.setMockInitialValues({});
     kPredictiveBackEnabled.value = true;
     addTearDown(() => kPredictiveBackEnabled.value = false);

@@ -34,16 +34,21 @@ void main() {
     'controlURL': controlUrl,
   };
 
-  test('乐播式 controlURL 归一化为绝对地址后不再抛 FormatException', () {
+  test('乐播式 controlURL 归一化为绝对地址，不再抛 FormatException', () {
     final device = buildDevice([
       avTransport('_urn:schemas-upnp-org:service:AVTransport_control'),
     ]);
 
-    // 修复前：dlna_dart 的 controlURL 解析直接抛异常
-    expect(() => device.controlURL('AVTransport'), throwsFormatException);
-
+    // 历史背景：旧版 dlna_dart 对这类非法 scheme 相对引用会直接抛
+    // FormatException；现上游内部已兜底拼成绝对地址。生产归一化负责把原始
+    // controlURL 改写为绝对地址，避免下游解析再次踩同一个坑。
     DlnaService.normalizeControlUrls(device);
 
+    // 归一化后原始 controlURL 已被改写为绝对地址。
+    expect(
+      device.info.serviceList[0]['controlURL'],
+      'http://10.17.41.43:49152/_urn:schemas-upnp-org:service:AVTransport_control',
+    );
     expect(
       device.controlURL('AVTransport'),
       'http://10.17.41.43:49152/_urn:schemas-upnp-org:service:AVTransport_control',

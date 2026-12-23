@@ -131,12 +131,16 @@ void main() {
     });
 
     test('进入"淡化时长 + 预加载提前量"窗口后开始预加载', () {
-      // 剩余 9s = fade(6s) + lead(3s) 的边界
+      // 剩余 16s = fade(6s) + lead(10s) 的边界
       expect(
         phaseAt(songLength - (fade + kCrossfadePrepareLead)),
         CrossfadePhase.prepare,
       );
-      // 剩余 10s，还没进窗口
+      expect(
+        phaseAt(songLength - (fade + const Duration(seconds: 10))),
+        CrossfadePhase.prepare,
+      );
+      // 剩余再多 1s，还没进窗口
       expect(
         phaseAt(songLength -
             (fade + kCrossfadePrepareLead + const Duration(seconds: 1))),

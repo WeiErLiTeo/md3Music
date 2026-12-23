@@ -50,6 +50,12 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
+        // 标题栏左侧应用图标为异步资源图片，先等待其解码完成，避免首帧占位图
+        // 在悬停前后像素对比中被误计为越界反馈。
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 200)),
+        );
+        await tester.pumpAndSettle();
         Future<List<int>> pixels() async => (await tester.runAsync(() async {
           final image =
               await (tester.renderObject(find.byKey(capture))
@@ -113,9 +119,6 @@ void main() {
                 .round();
             expect(after[sample + channel], closeTo(expected, 2));
           }
-          debugPrint(
-            'HOVER $action dark=$dark scale=$scale inside=$inside outside=$outside',
-          );
           expect(outside, 0);
         }
         await mouse.removePointer();

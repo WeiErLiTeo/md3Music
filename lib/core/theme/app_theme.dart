@@ -368,8 +368,8 @@ class AppTheme {
         // 显式传 height（44/64，见其 _buildCompactLayout），主题值永远被覆盖。
         backgroundColor: colorScheme.surface,
         // 关闭原生 NavigationIndicator：胶囊由 responsive_layout 的
-        // _CapsuleBounce 自定义绘制（外观与原一致），以支持点击后胶囊
-        // 水平超出回弹动画；背景图模式下 _CapsuleBounce 隐藏胶囊。
+        // _CapsuleBounce 自定义绘制（外观与原一致），以支持 M3E 风格的
+        // 弹簧展开 / 按压回弹动画；背景图模式下 _CapsuleBounce 隐藏胶囊。
         indicatorColor: Colors.transparent,
         surfaceTintColor: colorScheme.surfaceTint,
         elevation: 0,

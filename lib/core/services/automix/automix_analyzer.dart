@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
@@ -14,6 +15,66 @@ const int kAutomixWindowMs = 25000;
 /// 曲尾窗口只在「曲长明显大于一个窗口」时才有意义（否则与曲首窗口大段重合，
 /// 纯浪费一次解码）。
 const int kAutomixTailMinExtraMs = 10000;
+
+/// v4 二次确认：模糊窗口向后/向前平移候选（最多 2 次），候选至少要有这么长
+/// 音频才值得解码；曲长不够就跳过确认，按低置信度不可用处理。
+const int kAutomixConfirmShiftsMs = 6000;
+const int kAutomixConfirmMinAudioMs = 12000;
+const double kAutomixConfirmTempoTolerance = 0.02;
+const double kAutomixConfirmPhaseToleranceSec = 0.040;
+
+/// 两套节拍网格在重叠区是否一致：BPM 相差 ≤2%，且重叠区首尾取样点相位误差
+/// 均 ≤40ms。首尾都查是为了识别「BPM 接近但相位缓慢漂移」的假一致。
+bool automixGridAgrees({
+  required double firstBpm,
+  required double firstBeatSec,
+  required double otherBpm,
+  required double otherBeatSec,
+  required double overlapStartSec,
+  required double overlapEndSec,
+  double tempoTolerance = kAutomixConfirmTempoTolerance,
+  double phaseToleranceSec = kAutomixConfirmPhaseToleranceSec,
+}) {
+  if (!firstBpm.isFinite ||
+      !otherBpm.isFinite ||
+      firstBpm <= 0 ||
+      otherBpm <= 0 ||
+      !firstBeatSec.isFinite ||
+      !otherBeatSec.isFinite) {
+    return false;
+  }
+  if ((otherBpm - firstBpm).abs() / firstBpm > tempoTolerance) return false;
+  if (overlapEndSec <= overlapStartSec) return false;
+  final periodFirst = 60.0 / firstBpm;
+  final periodOther = 60.0 / otherBpm;
+  final refPeriod = (periodFirst + periodOther) / 2;
+  double phaseOffset(double t, double beatSec, double period) {
+    var d = (t - beatSec) % period;
+    if (d < 0) d += period;
+    if (d > period / 2) d -= period;
+    return d;
+  }
+
+  double wrapSigned(double x) {
+    var r = x % refPeriod;
+    if (r >= refPeriod / 2) r -= refPeriod;
+    if (r < -refPeriod / 2) r += refPeriod;
+    return r;
+  }
+
+  double errorAt(double t) => wrapSigned(
+        phaseOffset(t, firstBeatSec, periodFirst) -
+            phaseOffset(t, otherBeatSec, periodOther),
+      ).abs();
+  // 取样点避开重叠区边界（边界正好是 onset 可能不完整的位置），向内侧移一拍。
+  final sampleStart = overlapStartSec + refPeriod;
+  final sampleEnd = overlapEndSec - refPeriod;
+  if (sampleEnd <= sampleStart) {
+    return errorAt((overlapStartSec + overlapEndSec) / 2) <= phaseToleranceSec;
+  }
+  return errorAt(sampleStart) <= phaseToleranceSec &&
+      errorAt(sampleEnd) <= phaseToleranceSec;
+}
 
 /// AutoMix 分析编排：缓存 → 原生解码 → DSP → 写回缓存。
 ///
@@ -146,7 +207,7 @@ class AutomixAnalyzer {
         }
       }
       final seconds = window.pcm.length / window.sampleRate;
-      final firstBeatSec = firstOnsetSec(env, frameRate);
+      var firstBeatSec = firstOnsetSec(env, frameRate);
       // —— v3：能量曲线 / 小节相位（P1 打分规划用）——
       final headCurve = loudnessCurve(window.pcm, sampleRate: window.sampleRate);
       final barPhaseValue = estimateBarPhase(
@@ -155,6 +216,38 @@ class AutomixAnalyzer {
         firstBeatSec: firstBeatSec,
         bpm: detected.bpm,
       );
+
+      // —— v4：曲首低/中置信度节拍用 +6s/+12s 邻近窗口二次确认 ——
+      // 置信度 ≥0.55 直接可用；[0.25, 0.55) 必须确认；确认冲突或所有候选
+      // 都越界就保持未确认（usable=false，规划回退长淡化）。
+      var outBpm = detected.bpm;
+      var outConfidence = detected.confidence;
+      var outBarPhase = barPhaseValue;
+      var headConfirmed =
+          outConfidence >= AutomixAnalysis.kReliableConfidence;
+      if (!headConfirmed &&
+          outConfidence >= AutomixAnalysis.kUncertainMinConfidence &&
+          durationMs != null &&
+          durationMs > 0) {
+        final headStartSec = window.startMs / 1000.0;
+        final headEndSec = headStartSec + window.pcm.length / window.sampleRate;
+        final confirmed = await _confirmHeadGrid(
+          url: url,
+          windowMs: windowMs,
+          durationMs: durationMs,
+          headStartSec: headStartSec,
+          headEndSec: headEndSec,
+          headBpm: outBpm,
+          headFirstBeatSec: headStartSec + firstBeatSec,
+        );
+        if (confirmed != null) {
+          outBpm = confirmed.bpm;
+          outConfidence = confirmed.confidence;
+          firstBeatSec = confirmed.firstBeatSec;
+          outBarPhase = confirmed.barPhase ?? outBarPhase;
+          headConfirmed = true;
+        }
+      }
 
       // —— 曲尾窗口（v2）：过渡发生在曲尾，用尾部局部节拍作为 outgoing 基准 ——
       // 尾部解码失败/没测出拍子都让 tail* 保持 null（版本号仍写 2，表示尝试过，
@@ -167,6 +260,7 @@ class AutomixAnalyzer {
       double? tailCurveStartValue;
       double? fadeOutStartValue;
       int? tailBarPhaseValue;
+      var tailConfirmed = false;
       if (tailChecked &&
           durationMs > windowMs + kAutomixTailMinExtraMs) {
         final tailStartMs = durationMs - windowMs;
@@ -186,17 +280,47 @@ class AutomixAnalyzer {
             tailCurveValue = tailCurve.isEmpty ? null : tailCurve;
             tailCurveStartValue = tail.startMs / 1000.0;
             if (tailDetected.bpm > 0) {
-              tailBpmValue = tailDetected.bpm;
-              tailConfValue = tailDetected.confidence;
-              // 窗口内首拍相对 PCM 起点；加上解码锚点得到整曲绝对秒。
+              var tailBpm = tailDetected.bpm;
+              var tailConf = tailDetected.confidence;
+              final tailStartSec = tail.startMs / 1000.0;
+              final tailEndSec =
+                  tailStartSec + tail.pcm.length / tail.sampleRate;
               final tailFirstOnset = firstOnsetSec(tailEnv, tailFrameRate);
-              tailFirstBeatValue = tail.startMs / 1000.0 + tailFirstOnset;
-              tailBarPhaseValue = estimateBarPhase(
+              var tailFirstAbs = tailStartSec + tailFirstOnset;
+              var tailBar = estimateBarPhase(
                 tailEnv,
                 frameRate: tailFrameRate,
                 firstBeatSec: tailFirstOnset,
-                bpm: tailDetected.bpm,
+                bpm: tailBpm,
               );
+              var tailConfirmedLocal =
+                  tailConf >= AutomixAnalysis.kReliableConfidence;
+              if (!tailConfirmedLocal &&
+                  tailConf >= AutomixAnalysis.kUncertainMinConfidence) {
+                final confirmed = await _confirmTailGrid(
+                  url: url,
+                  windowMs: windowMs,
+                  durationMs: durationMs,
+                  tailStartMs: tailStartMs,
+                  tailStartSec: tailStartSec,
+                  tailEndSec: tailEndSec,
+                  tailBpm: tailBpm,
+                  tailFirstBeatSec: tailFirstAbs,
+                );
+                if (confirmed != null) {
+                  tailBpm = confirmed.bpm;
+                  tailConf = confirmed.confidence;
+                  tailFirstAbs = confirmed.firstBeatSec;
+                  tailBar = confirmed.barPhase ?? tailBar;
+                  tailConfirmedLocal = true;
+                }
+              }
+              tailBpmValue = tailBpm;
+              tailConfValue = tailConf;
+              // 窗口内首拍相对 PCM 起点；加上解码锚点得到整曲绝对秒。
+              tailFirstBeatValue = tailFirstAbs;
+              tailBarPhaseValue = tailBar;
+              tailConfirmed = tailConfirmedLocal;
             }
             if (tailCurveValue != null) {
               fadeOutStartValue = fadeOutStartSec(
@@ -212,8 +336,8 @@ class AutomixAnalyzer {
 
       final analysis = AutomixAnalysis(
         key: key,
-        bpm: detected.bpm,
-        confidence: detected.confidence,
+        bpm: outBpm,
+        confidence: outConfidence,
         firstBeatSec: firstBeatSec,
         rhythmDensity: rhythmDensity(peaks, seconds),
         loudnessDbfs: loudnessDbfs(window.pcm),
@@ -224,11 +348,13 @@ class AutomixAnalyzer {
         tailConfidence: tailConfValue,
         tailFirstBeatSec: tailFirstBeatValue,
         tailChecked: tailChecked,
+        headConfirmed: headConfirmed,
+        tailConfirmed: tailConfirmed,
         loudnessCurve: headCurve.isEmpty ? null : headCurve,
         tailLoudnessCurve: tailCurveValue,
         tailCurveStartSec: tailCurveStartValue,
         fadeOutStartSec: fadeOutStartValue,
-        barPhase: barPhaseValue,
+        barPhase: outBarPhase,
         tailBarPhase: tailBarPhaseValue,
         windowMs: windowMs,
         analyzedAtMs: DateTime.now().millisecondsSinceEpoch,
@@ -245,6 +371,7 @@ class AutomixAnalyzer {
           '响度=${analysis.loudnessDbfs.toStringAsFixed(1)}dB '
           '峰值=${analysis.peakDbfs?.toStringAsFixed(1) ?? '--'}dBFS '
           '可用=${analysis.usable} '
+          '首确认=$headConfirmed 尾确认=$tailConfirmed '
           '样本=${window.pcm.length} sr=${window.sampleRate} '
           '耗时=${stopwatch.elapsedMilliseconds}ms');
       await _store.write(analysis);
@@ -255,6 +382,164 @@ class AutomixAnalyzer {
       print('[Automix] 分析异常 $key: $e 耗时=${stopwatch.elapsedMilliseconds}ms');
       return null;
     }
+  }
+
+  /// 曲首网格二次确认：向后再解一个窗口（优先 +6s，冲突再试 +12s），
+  /// 用与原网格一致的结果回推整曲 0 点相位，避免把长前奏/噪声当首拍。
+  Future<({double bpm, double confidence, double firstBeatSec, int? barPhase})?>
+      _confirmHeadGrid({
+    required String url,
+    required int windowMs,
+    required int durationMs,
+    required double headStartSec,
+    required double headEndSec,
+    required double headBpm,
+    required double headFirstBeatSec,
+  }) async {
+    final minAudioMs = math.min(kAutomixConfirmMinAudioMs, windowMs);
+    for (final shiftMs in const [
+      kAutomixConfirmShiftsMs,
+      kAutomixConfirmShiftsMs * 2,
+    ]) {
+      if (durationMs - shiftMs < minAudioMs) continue;
+      try {
+        final cand = await _decodeHead(
+          url: url,
+          windowMs: windowMs,
+          startMs: shiftMs,
+        );
+        if (cand == null || cand.pcm.isEmpty) continue;
+        final candEnv = onsetEnvelope(cand.pcm, sampleRate: cand.sampleRate);
+        final candRate = envFrameRate(sampleRate: cand.sampleRate);
+        final candDet = detectBpm(candEnv, frameRate: candRate);
+        if (candDet.bpm <= 0 ||
+            candDet.confidence < AutomixAnalysis.kUncertainMinConfidence) {
+          continue;
+        }
+        final candOnset = firstOnsetSec(candEnv, candRate);
+        final candStartSec = cand.startMs / 1000.0;
+        final candEndSec = candStartSec + cand.pcm.length / cand.sampleRate;
+        final candFirstAbs = candStartSec + candOnset;
+        final overlapStart = math.max(headStartSec, candStartSec);
+        final overlapEnd = math.min(headEndSec, candEndSec);
+        if (!automixGridAgrees(
+          firstBpm: headBpm,
+          firstBeatSec: headFirstBeatSec,
+          otherBpm: candDet.bpm,
+          otherBeatSec: candFirstAbs,
+          overlapStartSec: overlapStart,
+          overlapEndSec: overlapEnd,
+        )) {
+          // ignore: avoid_print
+          print('[Automix] 曲首二次确认冲突 shift=${shiftMs}ms '
+              'bpm=${candDet.bpm.toStringAsFixed(1)} '
+              'conf=${candDet.confidence.toStringAsFixed(2)}');
+          continue;
+        }
+        final period = 60.0 / candDet.bpm;
+        var phaseAtZero = candFirstAbs % period;
+        if (period - phaseAtZero < 0.001) phaseAtZero = 0;
+        final skippedBeats = ((candFirstAbs - phaseAtZero) / period).round();
+        final candBar = estimateBarPhase(
+          candEnv,
+          frameRate: candRate,
+          firstBeatSec: candOnset,
+          bpm: candDet.bpm,
+        );
+        // 新首拍锚点较候选锚点提前 skippedBeats 拍，小节相位同步回移。
+        final shiftedBar =
+            candBar == null ? null : (candBar + skippedBeats) % 4;
+        // ignore: avoid_print
+        print('[Automix] 曲首二次确认通过 shift=${shiftMs}ms '
+            'bpm=${candDet.bpm.toStringAsFixed(1)} '
+            'first=${phaseAtZero.toStringAsFixed(3)}s');
+        return (
+          bpm: candDet.bpm,
+          confidence: candDet.confidence,
+          firstBeatSec: phaseAtZero,
+          barPhase: shiftedBar,
+        );
+      } catch (_) {
+        // 单个候选解码失败，继续尝试下一个平移量。
+      }
+    }
+    return null;
+  }
+
+  /// 曲尾网格二次确认：向前平移一个窗口（-6s，冲突再试 -12s），确认后采用
+  /// 候选网格（锚点允许落在曲尾窗口之前，节拍网格向后外推即可）。
+  Future<({double bpm, double confidence, double firstBeatSec, int? barPhase})?>
+      _confirmTailGrid({
+    required String url,
+    required int windowMs,
+    required int durationMs,
+    required int tailStartMs,
+    required double tailStartSec,
+    required double tailEndSec,
+    required double tailBpm,
+    required double tailFirstBeatSec,
+  }) async {
+    final minAudioMs = math.min(kAutomixConfirmMinAudioMs, windowMs);
+    for (final shiftMs in [
+      tailStartMs - kAutomixConfirmShiftsMs,
+      tailStartMs - kAutomixConfirmShiftsMs * 2,
+    ]) {
+      if (shiftMs < 0 || durationMs - shiftMs < minAudioMs) continue;
+      try {
+        final cand = await _decodeHead(
+          url: url,
+          windowMs: windowMs,
+          startMs: shiftMs,
+        );
+        if (cand == null || cand.pcm.isEmpty) continue;
+        final candEnv = onsetEnvelope(cand.pcm, sampleRate: cand.sampleRate);
+        final candRate = envFrameRate(sampleRate: cand.sampleRate);
+        final candDet = detectBpm(candEnv, frameRate: candRate);
+        if (candDet.bpm <= 0 ||
+            candDet.confidence < AutomixAnalysis.kUncertainMinConfidence) {
+          continue;
+        }
+        final candOnset = firstOnsetSec(candEnv, candRate);
+        final candStartSec = cand.startMs / 1000.0;
+        final candEndSec = candStartSec + cand.pcm.length / cand.sampleRate;
+        final candFirstAbs = candStartSec + candOnset;
+        final overlapStart = math.max(tailStartSec, candStartSec);
+        final overlapEnd = math.min(tailEndSec, candEndSec);
+        if (!automixGridAgrees(
+          firstBpm: tailBpm,
+          firstBeatSec: tailFirstBeatSec,
+          otherBpm: candDet.bpm,
+          otherBeatSec: candFirstAbs,
+          overlapStartSec: overlapStart,
+          overlapEndSec: overlapEnd,
+        )) {
+          // ignore: avoid_print
+          print('[Automix] 曲尾二次确认冲突 shift=${shiftMs}ms '
+              'bpm=${candDet.bpm.toStringAsFixed(1)} '
+              'conf=${candDet.confidence.toStringAsFixed(2)}');
+          continue;
+        }
+        final candBar = estimateBarPhase(
+          candEnv,
+          frameRate: candRate,
+          firstBeatSec: candOnset,
+          bpm: candDet.bpm,
+        );
+        // ignore: avoid_print
+        print('[Automix] 曲尾二次确认通过 shift=${shiftMs}ms '
+            'bpm=${candDet.bpm.toStringAsFixed(1)} '
+            'first=${candFirstAbs.toStringAsFixed(3)}s');
+        return (
+          bpm: candDet.bpm,
+          confidence: candDet.confidence,
+          firstBeatSec: candFirstAbs,
+          barPhase: candBar,
+        );
+      } catch (_) {
+        // 单个候选解码失败，继续尝试下一个平移量。
+      }
+    }
+    return null;
   }
 
   /// 解码曲首 PCM（单声道 Int16），供其它分析（如伴唱自动对齐）复用。

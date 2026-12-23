@@ -1,9 +1,24 @@
-"""VS x64 开发环境运行：编译实际 MethodChannel 分支，核验 Win32 调用参数。"""
+"""VS x64：按分支编译实际窗口控制代码，核验 Win32 调用参数。
+
+只抽取被测的 if 分支，不再把后续所有 MethodChannel 分支拼进探针。
+"""
 
 import argparse
 from pathlib import Path
 import subprocess
 import sys
+
+
+def block(source, marker):
+    start = source.index(marker)
+    opening = source.index("{", start)
+    depth = 1
+    end = opening + 1
+    while depth:
+        depth += (source[end] == "{") - (source[end] == "}")
+        end += 1
+    extracted = source[start:end]
+    return extracted.replace("else if", "if", 1) if extracted.startswith("else if") else extracted
 
 
 def main():
@@ -15,12 +30,15 @@ def main():
     out = (args.out or root / "tmp/window-controls-test").resolve()
     out.mkdir(parents=True, exist_ok=True)
     source = (root / "windows/runner/flutter_window.cpp").read_text(encoding="utf-8")
-    if 'if (method == "minimize")' in source:
-        start = source.index('if (method == "minimize")')
-        end = source.index(';', source.index('result->Success', start)) + 1
-        controls = source[start:end]
-    else:
-        controls = 'result->NotImplemented();'
+    controls = "\n".join(
+        block(source, marker)
+        for marker in [
+            'if (method == "minimize")',
+            'else if (method == "toggleMaximize")',
+            'else if (method == "closeWindow")',
+            'else if (method == "startDrag")',
+        ]
+    )
     harness = r'''
 #include <windows.h>
 #include <iostream>
@@ -51,11 +69,13 @@ struct Result {
 #define SendMessageW FakeSend
 class Probe {
  public:
+  bool fullscreen_=false;
   HWND GetHandle() {return reinterpret_cast<HWND>(1);}
+  void ToggleMaximize() {ShowWindow(GetHandle(), IsZoomed(GetHandle()) ? SW_RESTORE : SW_MAXIMIZE);}
   void Control(const std::string& method) {
     Result response; auto* result=&response;
-    (void)method;
     {{CONTROLS}}
+    result->Success(flutter::EncodableValue(IsZoomed(GetHandle()) != FALSE));
   }
 };
 int main() {

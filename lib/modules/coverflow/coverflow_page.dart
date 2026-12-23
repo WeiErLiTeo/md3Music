@@ -222,7 +222,7 @@ class _CoverFlowPageState extends State<CoverFlowPage> {
       // 真实内容可采样（与 discover/launchpad 等一级页同款）。横屏沉浸态本就
       // 没有顶栏，此开关无副作用。
       // 关闭玻璃时为 false，body 从栏底开始，逐像素与改动前一致。
-      extendBodyBehindAppBar: glass,
+      extendBodyBehindAppBar: glass || frostAppBarFloats(context),
       // 横屏沉浸模式：隐藏顶栏。
       // chrome 必须显式 always：本页只有横向 PageView，纵向滚动通知恒缺席，
       // auto 会让遮罩永远不出现；而封面本来就铺到栏下，遮罩是有用的衬底。

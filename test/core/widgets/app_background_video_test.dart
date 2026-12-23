@@ -1,3 +1,4 @@
+import '../../test_helpers/filesystem.dart';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -59,12 +60,9 @@ void main() {
   });
 
   testWidgets('图片路径不渲染视频层', (tester) async {
-    final file = File('tmp/wallpaper_holder_test.jpg');
-    file.parent.createSync(recursive: true);
-    file.writeAsBytesSync([0xFF, 0xD8, 0xFF, 0xE0]);
-    addTearDown(() {
-      if (file.existsSync()) file.deleteSync();
-    });
+    final directory = createTestTempDir('wallpaper-holder');
+    final file = File('${directory.path}/holder.jpg')
+      ..writeAsBytesSync([0xFF, 0xD8, 0xFF, 0xE0]);
 
     await pumpBackground(tester, path: file.path);
 

@@ -6,6 +6,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:md3music/core/theme/app_dimens.dart';
 import 'package:md3music/data/models/song.dart';
 import 'package:md3music/modules/library/library_page.dart';
 import 'package:md3music/modules/personal_fm/personal_fm_page.dart';
@@ -106,20 +107,23 @@ void main() {
   final phase = baseline ? 'baseline' : 'modified';
   setUpAll(() async {
     if (!capture) return;
+    final flutterRoot = Platform.environment['FLUTTER_ROOT'];
+    if (flutterRoot == null || flutterRoot.isEmpty) {
+      throw StateError('视觉采集需要 FLUTTER_ROOT 提供 MaterialIcons');
+    }
+    final separator = Platform.pathSeparator;
     final icons = File(
-      r'D:\dev\flutter\bin\cache\artifacts\material_fonts\materialicons-regular.otf',
+      '$flutterRoot${separator}bin${separator}cache${separator}artifacts'
+      '${separator}material_fonts${separator}materialicons-regular.otf',
     );
-    if (icons.existsSync()) {
-      final iconLoader = FontLoader('MaterialIcons')
-        ..addFont(Future.value(ByteData.sublistView(icons.readAsBytesSync())));
-      await iconLoader.load();
-    }
-    final font = File(r'C:\Windows\Fonts\msyh.ttc');
-    if (font.existsSync()) {
-      final loader = FontLoader('VisualTest')
-        ..addFont(Future.value(ByteData.sublistView(font.readAsBytesSync())));
-      await loader.load();
-    }
+    final iconLoader = FontLoader('MaterialIcons')
+      ..addFont(Future.value(ByteData.sublistView(icons.readAsBytesSync())));
+    await iconLoader.load();
+    // 使用随仓库分发的 OFL 字体，视觉采集不再依赖微软雅黑。
+    final font = File('windows/runner/fonts/MD3MusicSans.ttf');
+    final loader = FontLoader('VisualTest')
+      ..addFont(Future.value(ByteData.sublistView(font.readAsBytesSync())));
+    await loader.load();
   });
 
   for (final scenario in const [
@@ -222,40 +226,52 @@ void main() {
       final queue = tester.getRect(
         find.byKey(const ValueKey('fm-upcoming-queue')),
       );
-      debugPrint(
-        jsonEncode({
-          'phase': phase,
-          'size': '${size.width}x${size.height}',
-          'searchLeft': search.left,
-          'heroLeft': hero.left,
-          'heroWidth': hero.width,
-          'tabsY': tabs.center.dy,
-          'searchY': search.center.dy,
-          'switchLeft': switches.left,
-          'queueLeft': queue.left,
-          'queueTop': queue.top,
-          'heroBottom': hero.bottom,
-        }),
-      );
+      if (capture) {
+        // test-hygiene: allow-print: 仅显式 VISUAL_CAPTURE 时输出人工视觉对照数据
+        debugPrint(
+          jsonEncode({
+            'phase': phase,
+            'size': '${size.width}x${size.height}',
+            'searchLeft': search.left,
+            'heroLeft': hero.left,
+            'heroWidth': hero.width,
+            'tabsY': tabs.center.dy,
+            'searchY': search.center.dy,
+            'switchLeft': switches.left,
+            'queueLeft': queue.left,
+            'queueTop': queue.top,
+            'heroBottom': hero.bottom,
+          }),
+        );
+      }
       if (!baseline) {
         final width = size.width - scenario.safe * 2;
-        final left = scenario.safe + (width > 840 ? (width - 840) / 2 : 0) + 16;
+        final contentWidth = AppLayout.contentWidthFor(width);
+        final gutter = (width - contentWidth) / 2;
+        final left = scenario.safe + gutter + 16;
         expect(search.left, closeTo(left, .1));
-        expect(hero.left, closeTo(left, .1));
+        // FM 卡片在宽屏以 900 上限居中，窄于上限时撑满内容宽度；
+        // hero / 推荐选项 / 即将播放三行共用同一左右边界。
+        final inner = contentWidth - 32;
+        final cardW = inner > 900 ? 900 : inner;
+        final heroLeft = scenario.safe + gutter + 16 + (inner - cardW) / 2;
+        final heroRight = heroLeft + cardW;
+        expect(hero.left, closeTo(heroLeft, .1));
+        expect(hero.right, closeTo(heroRight, .1));
+        expect(hero.width, lessThanOrEqualTo(900));
+
         if (size.width > size.height && width >= 600) {
+          // 宽屏横屏：搜索框与分类页签排在同一行。
           expect(tabs.center.dy, closeTo(search.center.dy, .1));
-          expect(switches.left, greaterThan(hero.right));
-          expect(switches.top, closeTo(hero.top, .1));
-          expect(queue.left, closeTo(hero.left, .1));
-          expect(queue.right, closeTo(hero.right, .1));
-          expect(queue.top, closeTo(hero.bottom + 16, .1));
         } else {
           expect(tabs.top, greaterThanOrEqualTo(search.bottom));
-          expect(switches.left, closeTo(hero.left, .1));
-          expect(switches.right, closeTo(hero.right, .1));
-          expect(switches.top, greaterThan(hero.bottom));
-          expect(queue.top, greaterThan(switches.bottom));
         }
+        expect(switches.left, closeTo(hero.left, .1));
+        expect(switches.right, closeTo(hero.right, .1));
+        expect(switches.top, greaterThan(hero.bottom));
+        expect(queue.left, closeTo(hero.left, .1));
+        expect(queue.right, closeTo(hero.right, .1));
+        expect(queue.top, greaterThan(switches.bottom));
         final modes = [
           for (final value in ['normal', 'small', 'peak', 'radio'])
             tester.getRect(find.byKey(ValueKey('fm-mode-$value'))),

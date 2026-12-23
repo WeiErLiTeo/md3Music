@@ -131,15 +131,6 @@ void main() {
     expect(buttons, findsNWidgets(2), reason: '播放 + 收藏');
     final w0 = tester.getSize(buttons.at(0)).width;
     final w1 = tester.getSize(buttons.at(1)).width;
-    // 打印诊断（便于定位窄卡场景）
-    // ignore: avoid_print
-    print('btn widths: $w0 / $w1');
-    final cards = find.byType(DiscoverSongCard);
-    for (var i = 0; i < cards.evaluate().length; i++) {
-      final r = tester.getRect(cards.at(i));
-      // ignore: avoid_print
-      print('card[$i] l=${r.left.toStringAsFixed(0)} w=${r.width.toStringAsFixed(0)} h=${r.height.toStringAsFixed(0)}');
-    }
     expect(w0, closeTo(w1, 0.5), reason: '两段必须等宽');
     expect(w0, greaterThan(40), reason: '不是箭头宽的小钮');
   });
@@ -226,8 +217,6 @@ void main() {
       for (var i = 0; i < cards.evaluate().length; i++)
         tester.getSize(cards.at(i)).width,
     ];
-    // ignore: avoid_print
-    print('cold-start widths=$widths');
     expect(widths.length, greaterThanOrEqualTo(2),
         reason: '冷启动应至少布局 2 项');
     final maxW = widths.reduce((a, b) => a > b ? a : b);

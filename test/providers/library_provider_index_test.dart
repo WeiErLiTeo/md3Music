@@ -1,3 +1,4 @@
+import '../test_helpers/filesystem.dart';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -56,8 +57,7 @@ void main() {
   });
 
   test('多选仅移除索引和子目录，保留文件及相似目录，重启不回流', () async {
-    final directory = await Directory('tmp').createTemp('local-index-test-');
-    addTearDown(() => directory.delete(recursive: true));
+    final directory = createTestTempDir('local-index');
     final file = await File(
       '${directory.path}/preserved.mp3',
     ).writeAsBytes([1, 2, 3]);

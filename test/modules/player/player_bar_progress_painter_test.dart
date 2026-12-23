@@ -588,12 +588,6 @@ void main() {
         if (step < minStep) minStep = step;
         prev = cur;
       }
-      debugPrint(
-        '[已播放段] 常驻端=${overlayPlayed(0.0).toStringAsFixed(3)}px '
-        '胶囊端=${overlayPlayed(1.0).toStringAsFixed(3)}px '
-        '最大相邻步差=${maxStep.toStringAsFixed(3)}px@formT=${maxStepAt.toStringAsFixed(3)} '
-        '最大回退=${minStep.toStringAsFixed(3)}px',
-      );
       expect(minStep, greaterThanOrEqualTo(-0.1),
           reason: '中段出现回退 ${minStep.toStringAsFixed(3)}px');
       // 上界随权重变陡按比例放大（K1：max|s'| 由 smoothstep 的 1.5 升到

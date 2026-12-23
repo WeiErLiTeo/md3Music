@@ -46,26 +46,18 @@ List<double> _advanceStarts(
 }
 
 void main() {
-  const String fontFamily = 'CharStartsProbe';
+  const String fontFamily = 'RobotoFixture';
   const double fontSize = 40;
-  bool fontReady = false;
 
   setUpAll(() async {
-    // 真实字体才能复现 kerning：默认测试字体等宽无字偶距，差值恒为 0。
-    final font = File(r'C:\Windows\Fonts\msyh.ttc');
-    if (!font.existsSync()) return;
+    // 随仓库的 OFL Roboto 提供稳定 kerning；缺文件必须立即失败。
+    final font = File('test/fixtures/fonts/Roboto.ttf');
     final loader = FontLoader(fontFamily)
       ..addFont(Future.value(ByteData.sublistView(font.readAsBytesSync())));
     await loader.load();
-    fontReady = true;
   });
 
   test('含 kerning 的英文词：起点取 shaped caret，末沿与整词宽度自洽', () {
-    if (!fontReady) {
-      // ignore: avoid_print
-      print('[skip] 系统缺少 msyh.ttc，无法复现 kerning');
-      return;
-    }
     for (final text in <String>['STAY', 'To', 'WAVE', 'Time', 'together']) {
       final TextPainter word = _wordPainter(text, fontSize, fontFamily);
       final List<int> runes = text.runes.toList();
@@ -89,7 +81,6 @@ void main() {
   });
 
   test('shaped 起点与独立 advance 累加在含 kerning 词上必须不同', () {
-    if (!fontReady) return;
     var differing = 0;
     for (final text in <String>['STAY', 'To', 'WAVE']) {
       final TextPainter word = _wordPainter(text, fontSize, fontFamily);
@@ -109,7 +100,6 @@ void main() {
   });
 
   test('中文单字/多字：shaped 起点与 advance 累加一致（不得引入回归）', () {
-    if (!fontReady) return;
     for (final text in <String>['你', '世界', '我们']) {
       final TextPainter word = _wordPainter(text, fontSize, fontFamily);
       final List<double> shaped = WordRenderer.shapedCharStarts(

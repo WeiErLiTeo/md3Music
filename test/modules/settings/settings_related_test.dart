@@ -1,20 +1,24 @@
 // 「猜你想找」关系表一致性：每条关系的 anchor / related 都必须能在索引中解析到，
 // 否则卡片会指向不存在的设置项（改标签后忘记同步关系表时这里会失败）。
-import 'dart:io';
-
 import 'package:flutter_test/flutter_test.dart';
 import 'package:md3music/modules/settings/settings_search_index.g.dart';
 import 'package:md3music/modules/settings/settings_related.dart';
 
 void main() {
-  final root = Directory.current.path.replaceAll(r'\', '/');
-
   // 直接读生成的索引产物（与页面运行时同一份）。
   final index = kSettingsSearchIndex;
 
-  test('关系表非空且不超过 12 条', () {
+  test('关系表非空且没有重复关联', () {
     expect(kSettingsRelations, isNotEmpty);
-    expect(kSettingsRelations.length, lessThanOrEqualTo(12));
+    final keys = kSettingsRelations
+        .map(
+          (relation) =>
+              '${relation.anchor.category}/${relation.anchor.subpage}/'
+              '${relation.anchor.label} -> ${relation.related.category}/'
+              '${relation.related.subpage}/${relation.related.label}',
+        )
+        .toSet();
+    expect(keys, hasLength(kSettingsRelations.length));
   });
 
   for (final relation in kSettingsRelations) {

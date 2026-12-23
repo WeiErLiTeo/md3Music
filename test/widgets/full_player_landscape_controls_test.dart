@@ -912,9 +912,10 @@ void main() {
             greaterThan(seek.bottom - 1),
             reason: '播放键落在尺的再下方，实测 ${transport.top} vs 尺底 ${seek.bottom}',
           );
-          // 四件共用同一条左右边线（1280×800 下封面由宽度封顶，与尺/播放键同宽）
+          // 曲名与进度尺占满左栏内容宽，左右共用同一条比例内衬；封面是定正方形，
+          // 高度不足时可以窄于内容盒（见 PlayerWidePane 文档），在盒内水平居中、
+          // 与曲名保持同一中心线（不再要求封面边线与曲名/进度尺对齐）。
           for (final (label, rect) in <(String, Rect)>[
-            ('封面', cover),
             ('曲名', title),
             ('进度尺', seek),
           ]) {
@@ -930,6 +931,16 @@ void main() {
                   '${paneRight - gutter}',
             );
           }
+          expect(
+            cover.width,
+            closeTo(cover.height, 1),
+            reason: '封面须保持定正方形，实测 $cover',
+          );
+          expect(
+            cover.center.dx,
+            closeTo(title.center.dx, 1),
+            reason: '封面与曲名水平居中对齐，实测封面 $cover / 曲名 $title',
+          );
           // 播放键那一簇：三按钮本体是定宽居中的，只能保证不越出内衬盒
           expect(
             transport.left,
@@ -1061,7 +1072,10 @@ void main() {
         detachedControlsEnabled: false,
         body: (player) async {
           final capsule = tester.getRect(find.byType(TopBarTrailingCapsule));
-          final gutter = PlayerWidePane.gutter(800 * 4 / 10);
+          // 与宿主顶栏同一占比口径：对称分栏（默认 1:1）取左栏宽，不再写死 4:6。
+          final gutter = PlayerWidePane.gutter(
+            800 * PlayerWidePane.leftPaneFraction(kSymmetricWidePaneEnabled.value),
+          );
           final inset = 800 - capsule.right;
           expect(
             inset,

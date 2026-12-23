@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:md3music/core/layout/bottom_chrome_scope.dart';
 import 'package:md3music/core/layout/responsive_layout.dart';
+import 'package:md3music/core/services/desktop_lyric_service.dart';
 import 'package:md3music/data/models/song.dart';
 import 'package:md3music/modules/player/full_player_route.dart';
 import 'package:md3music/modules/player/mini_player.dart';
@@ -47,6 +48,9 @@ void main() {
 
   setUp(() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
+    // 常驻条文字按钮会取 `DesktopLyricService.instance`，其构造器启动的周期巡检
+    // 定时器不参与用例收尾的 pending 检查；走测试专用 API 取消并禁止重启。
+    DesktopLyricService.instance.cancelNativeSyncProbeForTesting();
     playerExpansion.value = 0.0;
     playerDragOriginTop = 0.0;
     playerDragOriginBottom = 0.0;

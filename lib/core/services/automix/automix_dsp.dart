@@ -78,7 +78,7 @@ double normalizeBpm(double bpm) {
 /// 不插值的话 beat-match 的变速量会被这个误差吃掉）。
 ///
 /// [confidence] 即归一化自相关的峰值（0..1），低于
-/// [AutomixAnalysis.kMinConfidence] 视为没测出稳定节拍。
+/// [AutomixAnalysis.kUncertainMinConfidence] 视为没测出稳定节拍。
 ({double bpm, double confidence}) detectBpm(
   List<double> env, {
   required double frameRate,

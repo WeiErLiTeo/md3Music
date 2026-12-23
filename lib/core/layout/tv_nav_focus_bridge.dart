@@ -13,7 +13,7 @@ import 'package:flutter/widgets.dart';
 /// 于是内容区里的焦点走到左边缘后，`leave` 行为的跨区域搜索在
 /// `traversalDescendants` 里找不到任何 scope 外的候选，**左键完全失效**
 /// （2026-10-04 真机实测：连按 12 次左键焦点纹丝不动；widget 测试
-/// `test/core/remote/dpad_scope_probe_test.dart` 复现：有 FocusScope 时焦点
+/// `test/core/remote/tv_nav_focus_bridge_test.dart` 复现：有 FocusScope 时焦点
 /// 出不去，去掉后立即可达）。
 ///
 /// Navigator 的 scope 无法移除（`routeTraversalEdgeBehavior` 只决定"到达本

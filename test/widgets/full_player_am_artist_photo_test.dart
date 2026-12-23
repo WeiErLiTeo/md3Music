@@ -5,7 +5,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart' as services;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:md3music/core/services/listen_stats_record_service.dart';
 import 'package:md3music/data/models/song.dart';
+import 'package:md3music/data/repositories/history_repository.dart';
 import 'package:md3music/modules/player/am_artist_photo_cover.dart';
 import 'package:md3music/modules/player/artist_photo_service.dart';
 import 'package:md3music/modules/player/full_player_am.dart';
@@ -95,6 +97,17 @@ Widget _host(PlayerProvider player, KugouProvider kugou, Widget page) =>
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  final originalListenStatsRecording =
+      ListenStatsRecordService.recordingEnabled.value;
+  setUp(() {
+    // 本套件只测写真界面；关闭本地听歌统计持久化，避免播放释放时的
+    // fire-and-forget SQLite 写入在用例结束后留下真实异步 Timer。
+    ListenStatsRecordService.recordingEnabled.value = false;
+  });
+  tearDownAll(() {
+    ListenStatsRecordService.recordingEnabled.value =
+        originalListenStatsRecording;
+  });
 
   /// 注入按 hash 出图的写真服务。只给 1 张：>1 张会起 Timer.periodic
   /// 轮播，pumpAndSettle 会挂死（09d705d 同款隔离手法）。
@@ -140,6 +153,7 @@ void main() {
     addTearDown(tester.view.reset);
     SharedPreferences.setMockInitialValues({
       'use_am_style_player': true,
+      'settings_listen_stats_recording_enabled': false,
       'use_artist_photo_background': true,
     });
     _mockPlatformChannels();
@@ -175,7 +189,10 @@ void main() {
       // 标题块叠在写真下缘
       expect(find.text('Narrow Layout Playback Target'), findsOneWidget);
     } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
       player.dispose();
+      // 播放会异步写听歌记录；不排干会让 SQLite 超时 Timer 落到下一个用例。
+      await tester.runAsync(() => HistoryRepository().flush());
     }
   });
 
@@ -190,6 +207,7 @@ void main() {
     playerTabIndex.value = 2;
     SharedPreferences.setMockInitialValues({
       'use_am_style_player': true,
+      'settings_listen_stats_recording_enabled': false,
       'use_artist_photo_background': true,
     });
     _mockPlatformChannels();
@@ -221,7 +239,10 @@ void main() {
       // 写真层整层不构建：歌词页不该再有写真背景（用户反馈的缺陷）
       expect(find.byType(AmArtistPhotoCover), findsNothing);
     } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
       player.dispose();
+      // 播放会异步写听歌记录；不排干会让 SQLite 超时 Timer 落到下一个用例。
+      await tester.runAsync(() => HistoryRepository().flush());
     }
   });
 
@@ -231,6 +252,7 @@ void main() {
     addTearDown(tester.view.reset);
     SharedPreferences.setMockInitialValues({
       'use_am_style_player': true,
+      'settings_listen_stats_recording_enabled': false,
       'use_artist_photo_background': true,
       // 与默认 0.55 拉开差距，避免「恰好等于默认值」蒙混过关
       'artist_photo_opacity': 0.9,
@@ -262,7 +284,10 @@ void main() {
       // 设置 0.9 是「遮罩浓度」→ 写真层自身不透明度 0.1（与 MD3 同一套取值）
       expect(photo.opacity, closeTo(0.1, 1e-6));
     } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
       player.dispose();
+      // 播放会异步写听歌记录；不排干会让 SQLite 超时 Timer 落到下一个用例。
+      await tester.runAsync(() => HistoryRepository().flush());
     }
   });
 
@@ -272,6 +297,7 @@ void main() {
     addTearDown(tester.view.reset);
     SharedPreferences.setMockInitialValues({
       'use_am_style_player': true,
+      'settings_listen_stats_recording_enabled': false,
       'use_artist_photo_background': true,
     });
     _mockPlatformChannels();
@@ -316,7 +342,10 @@ void main() {
       expect(tester.takeException(), isNull);
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpWidget(const SizedBox.shrink());
       player.dispose();
+      // 播放会异步写听歌记录；不排干会让 SQLite 超时 Timer 落到下一个用例。
+      await tester.runAsync(() => HistoryRepository().flush());
       kugou.dispose();
     }
   });
@@ -327,6 +356,7 @@ void main() {
     addTearDown(tester.view.reset);
     SharedPreferences.setMockInitialValues({
       'use_am_style_player': true,
+      'settings_listen_stats_recording_enabled': false,
       'use_artist_photo_background': false,
     });
     _mockPlatformChannels();
@@ -350,7 +380,10 @@ void main() {
       expect(find.byType(AmArtistPhotoCover), findsNothing);
       expect(find.byType(PlayerCoverSlot), findsWidgets);
     } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
       player.dispose();
+      // 播放会异步写听歌记录；不排干会让 SQLite 超时 Timer 落到下一个用例。
+      await tester.runAsync(() => HistoryRepository().flush());
     }
   });
 
@@ -362,6 +395,7 @@ void main() {
     addTearDown(tester.view.reset);
     SharedPreferences.setMockInitialValues({
       'use_am_style_player': true,
+      'settings_listen_stats_recording_enabled': false,
       'use_artist_photo_background': true,
     });
     _mockPlatformChannels();
@@ -385,7 +419,10 @@ void main() {
       expect(find.byType(AmArtistPhotoCover), findsNothing);
       expect(find.byType(PlayerCoverSlot), findsWidgets);
     } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
       player.dispose();
+      // 播放会异步写听歌记录；不排干会让 SQLite 超时 Timer 落到下一个用例。
+      await tester.runAsync(() => HistoryRepository().flush());
     }
   });
 
@@ -397,6 +434,7 @@ void main() {
     addTearDown(tester.view.reset);
     SharedPreferences.setMockInitialValues({
       'use_am_style_player': true,
+      'settings_listen_stats_recording_enabled': false,
       'use_artist_photo_background': true,
     });
     _mockPlatformChannels();
@@ -443,7 +481,10 @@ void main() {
       // 标题仍在（贴左下）
       expect(find.text('Narrow Layout Playback Target'), findsOneWidget);
     } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
       player.dispose();
+      // 播放会异步写听歌记录；不排干会让 SQLite 超时 Timer 落到下一个用例。
+      await tester.runAsync(() => HistoryRepository().flush());
     }
   });
 
@@ -457,6 +498,7 @@ void main() {
     addTearDown(tester.view.reset);
     SharedPreferences.setMockInitialValues({
       'use_am_style_player': true,
+      'settings_listen_stats_recording_enabled': false,
       'use_artist_photo_background': true,
     });
     _mockPlatformChannels();
@@ -486,7 +528,10 @@ void main() {
       expect(find.byType(AmArtistPhotoCover), findsNothing);
       expect(find.byType(PlayerCoverSlot), findsWidgets);
     } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
       player.dispose();
+      // 播放会异步写听歌记录；不排干会让 SQLite 超时 Timer 落到下一个用例。
+      await tester.runAsync(() => HistoryRepository().flush());
     }
   });
 }

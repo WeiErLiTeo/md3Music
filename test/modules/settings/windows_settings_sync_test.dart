@@ -1,3 +1,4 @@
+import '../../test_helpers/filesystem.dart';
 import 'dart:io';
 
 // ignore: depend_on_referenced_packages
@@ -28,14 +29,6 @@ import 'package:md3music/widgets/player_top_bar_actions.dart';
 import 'package:md3music/modules/player/player_cover_shadow.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-// ignore: depend_on_referenced_packages
-import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
-
-class _TestPaths extends PathProviderPlatform {
-  @override
-  Future<String?> getExternalStoragePath() async =>
-      Directory('tmp/windows-settings-sync-cache').absolute.path;
-}
 
 Map<String, Object?> _themeSnapshot(ThemeProvider theme) => {
   'themeMode': theme.themeMode,
@@ -122,9 +115,8 @@ void main() {
   }, skip: !Platform.isWindows);
 
   testWidgets('Windows 保活设置页的背景开关跟随实际主题状态', (tester) async {
-    final paths = PathProviderPlatform.instance;
-    PathProviderPlatform.instance = _TestPaths();
-    addTearDown(() => PathProviderPlatform.instance = paths);
+
+    useTestPathProvider('windows_settings_sync');
     SharedPreferences.setMockInitialValues({'local_music_cached_songs': '[]'});
     FlutterSecureStorage.setMockInitialValues({});
     kWindowsTwoPaneEnabled.value = false;
@@ -331,9 +323,8 @@ void main() {
   }, skip: !Platform.isWindows);
 
   testWidgets('Windows 不支持的自动画中画设置显示关闭且不可修改', (tester) async {
-    final paths = PathProviderPlatform.instance;
-    PathProviderPlatform.instance = _TestPaths();
-    addTearDown(() => PathProviderPlatform.instance = paths);
+
+    useTestPathProvider('windows_settings_sync');
     SharedPreferences.setMockInitialValues({
       'settings_auto_pip': true,
       'local_music_cached_songs': '[]',

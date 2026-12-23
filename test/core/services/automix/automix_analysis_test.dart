@@ -144,4 +144,62 @@ void main() {
     expect(tailBad.tailUsable, isFalse);
     expect(tailBad.endingBpm, closeTo(100, 1e-9));
   });
+
+  test('v4：中置信度节拍必须有二次确认才可用，低置信度直接不可用', () {
+    AutomixAnalysis withConf(double c, {bool confirmed = false}) =>
+        AutomixAnalysis(
+          key: 'k', bpm: 120, confidence: c, firstBeatSec: 0.1,
+          rhythmDensity: 0.5, loudnessDbfs: -12, windowMs: 25000,
+          analyzedAtMs: 1, headConfirmed: confirmed,
+        );
+    expect(withConf(0.56).usable, isTrue, reason: '≥0.55 直接可用');
+    expect(withConf(0.55).usable, isTrue);
+    expect(withConf(0.4).usable, isFalse, reason: '中置信度未确认不可用');
+    expect(withConf(0.4, confirmed: true).usable, isTrue);
+    expect(withConf(0.25, confirmed: true).usable, isTrue);
+    expect(withConf(0.24, confirmed: true).usable, isFalse,
+        reason: '<0.25 即使标记确认也不可用');
+    // copyWith 不应丢失确认标记
+    final confirmed = withConf(0.4, confirmed: true);
+    expect(confirmed.copyWith(confidence: 0.42).usable, isTrue);
+  });
+
+  test('v4：曲尾中置信度同样需要确认，确认标记 JSON 往返保留', () {
+    final a = AutomixAnalysis(
+      key: 'k', bpm: 120, confidence: 0.4, firstBeatSec: 0.1,
+      rhythmDensity: 0.5, loudnessDbfs: -12, windowMs: 25000,
+      analyzedAtMs: 1, peakDbfs: -1.0,
+      headConfirmed: true,
+      tailBpm: 122, tailConfidence: 0.4, tailFirstBeatSec: 90.2,
+      tailChecked: true, tailConfirmed: true,
+    );
+    expect(a.usable, isTrue);
+    expect(a.tailUsable, isTrue);
+    final json = a.toJson();
+    expect(json['headConfirmed'], isTrue);
+    expect(json['tailConfirmed'], isTrue);
+    final b = AutomixAnalysis.fromJson(json)!;
+    expect(b.headConfirmed, isTrue);
+    expect(b.tailConfirmed, isTrue);
+    expect(b.usable, isTrue);
+    expect(b.tailUsable, isTrue);
+    // 曲尾中置信度未确认 → 不可用
+    final tailUnconfirmed = AutomixAnalysis(
+      key: 'k', bpm: 120, confidence: 0.8, firstBeatSec: 0.1,
+      rhythmDensity: 0.5, loudnessDbfs: -12, windowMs: 25000,
+      analyzedAtMs: 1, peakDbfs: -1.0,
+      tailBpm: 122, tailConfidence: 0.4, tailFirstBeatSec: 90.2,
+      tailChecked: true,
+    );
+    expect(tailUnconfirmed.tailUsable, isFalse);
+    // 缺省字段的旧 JSON 仍兼容为未确认
+    final legacy = AutomixAnalysis.fromJson(<String, dynamic>{
+      'key': 'k', 'bpm': 120, 'confidence': 0.8, 'firstBeatSec': 0.1,
+      'rhythmDensity': 0.5, 'loudnessDbfs': -12, 'windowMs': 25000,
+      'analyzedAtMs': 1, 'peakDbfs': -1.0, 'v': 4,
+    })!;
+    expect(legacy.headConfirmed, isFalse);
+    expect(legacy.tailConfirmed, isFalse);
+    expect(legacy.usable, isTrue, reason: '高置信度无需确认字段');
+  });
 }

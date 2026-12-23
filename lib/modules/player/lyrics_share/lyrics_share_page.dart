@@ -13,6 +13,7 @@ import '../../../core/utils/app_toast.dart';
 import '../../../core/utils/artwork_color_extractor.dart';
 import '../../../data/models/song.dart';
 import '../../../widgets/apple_lyrics/models/lyric_line.dart';
+import '../../../widgets/scroll_aware_app_bar.dart';
 import '../../share/share_card_export.dart';
 import 'lyrics_share_card.dart';
 import 'lyrics_share_lines.dart';
@@ -137,7 +138,7 @@ class _LyricsSharePageState extends State<LyricsSharePage> {
 
   Future<void> _pickCustomFont() async {
     final path = await CustomFontLoader.pickFontFile(
-      fileName: 'lyrics_share_font.ttf',
+      fileName: CustomFontLoader.lyricsShareFontFileName,
     );
     if (!mounted) return;
     if (path == null) {
@@ -337,23 +338,36 @@ class _LyricsSharePageState extends State<LyricsSharePage> {
       builder: (context, outer) {
         final landscape = outer.maxWidth > outer.maxHeight;
         final compact = landscape && outer.maxHeight < 520;
+        // 毛玻璃顶栏（与液态玻璃互斥，共用底栏的毛玻璃开关）：仅竖屏有顶栏；
+        // 透明栏体 + 模糊背景层，内容整体让出顶栏高度。
+        final bool frost =
+            !landscape && !glassAppBarFloats() && frostAppBarFloats(context);
+        final double topInset = frost ? glassTopContentInset(context) : 0;
+        final Widget closeLeading = IconButton(
+          tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
+          icon: const Icon(Icons.close),
+          onPressed: () => Navigator.of(context).maybePop(),
+        );
         return Scaffold(
+          extendBodyBehindAppBar: frost,
           // 横屏把顶部高度让给控制列，关闭按钮放在左侧预览区顶部。
           appBar: landscape
               ? null
-              : AppBar(
-                  leading: IconButton(
-                    tooltip: MaterialLocalizations.of(
+              : frost
+                  ? glassAppBar(
                       context,
-                    ).closeButtonTooltip,
-                    icon: const Icon(Icons.close),
-                    onPressed: () => Navigator.of(context).maybePop(),
-                  ),
-                  title: const Text('分享歌词'),
-                ),
+                      leading: closeLeading,
+                      title: const Text('分享歌词'),
+                    )
+                  : AppBar(
+                      leading: closeLeading,
+                      title: const Text('分享歌词'),
+                    ),
           body: SafeArea(
             top: landscape,
-            child: LayoutBuilder(
+            child: Padding(
+              padding: EdgeInsets.only(top: topInset),
+              child: LayoutBuilder(
               builder: (context, constraints) {
                 if (landscape) {
               // 横屏/桌面宽窗：左侧大预览 + 右侧控制列。
@@ -489,6 +503,7 @@ class _LyricsSharePageState extends State<LyricsSharePage> {
               ],
             );
           },
+          ),
         ),
       ),
     );

@@ -561,12 +561,16 @@ class SpectrumService with WidgetsBindingObserver {
       if (!_backgroundCaptureRequired) _suspendNativeCapture();
       return;
     }
-    // 回前台：先恢复看门狗与原生采集（若退后台时被停掉）。
-    _resumeNativeCapture();
-    // 熄屏期间系统可能回收采集资源，亮屏后主动重绑，不能依赖页面的 started 标记。
-    _lastFftAt = DateTime.now();
-    DiagnosticLogger.instance.info('[Spectrum] app resumed, restore capture');
-    if (_hasNativeCapture && _isPlaying) unawaited(_recoverNative());
+    // 回前台（退后台/熄屏后回到 resumed）：恢复看门狗与原生采集。
+    // inactive（可见无焦点）采集始终未停，跳过恢复/重绑——看门狗继续按断流
+    // 口径监测即可，无需在失焦当下主动重绑原生采集。
+    if (state == AppLifecycleState.resumed) {
+      _resumeNativeCapture();
+      // 熄屏期间系统可能回收采集资源，亮屏后主动重绑，不能依赖页面的 started 标记。
+      _lastFftAt = DateTime.now();
+      DiagnosticLogger.instance.info('[Spectrum] app resumed, restore capture');
+      if (_hasNativeCapture && _isPlaying) unawaited(_recoverNative());
+    }
   }
 
   /// 断流后重新注册原生采集；恢复期间保留模拟显示，真实帧到达后自动切回。

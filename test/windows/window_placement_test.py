@@ -41,8 +41,8 @@ int main() {
   check("center-150pct", SameRect(centered, 96, 51, 1824, 969));
 
   // 小屏：期望尺寸也要夹到 90% 工作区。
-  RECT small = window_placement::CenterInWorkArea(RECT{0, 0, 1366, 728}, 1280, 720);
-  check("center-small-screen", SameRect(small, 68, 36, 1297, 691));
+  RECT small_screen = window_placement::CenterInWorkArea(RECT{0, 0, 1366, 728}, 1280, 720);
+  check("center-small-screen", SameRect(small_screen, 68, 36, 1297, 691));
 
   // 任务栏在顶部（rcWork.top = 48）：居中必须落在工作区内。
   RECT top_taskbar = window_placement::CenterInWorkArea(RECT{0, 48, 1920, 1080}, 1920, 1080);

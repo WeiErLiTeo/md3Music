@@ -15,7 +15,7 @@ import 'package:md3music/widgets/apple_lyrics/layout/lyric_preferences.dart';
 import 'package:md3music/widgets/apple_lyrics/models/lyric_line.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-void main() {
+void registerVisualEntryBlurRegressionTests() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() async {

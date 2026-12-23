@@ -14,6 +14,7 @@ const List<({String label, String category, String subpage, String aliases})>
   (label: '主题色', category: '外观', subpage: '主题与配色', aliases: '主题 颜色 换肤 hex 十六进制 色号 取色'),
   (label: '配色风格', category: '外观', subpage: '主题与配色', aliases: '配色风格 配色 色彩 主题色 变体 expressive 饱和 表现力 取色'),
   (label: '液态玻璃 UI（Beta）', category: '外观', subpage: '主题与配色', aliases: '液态玻璃 玻璃 UI 液态 玻璃 悬浮底栏 悬浮播放器 liquid glass prism'),
+  (label: '底栏、顶栏与迷你播放器模糊', category: '外观', subpage: '主题与配色', aliases: '毛玻璃 模糊 背景模糊 底栏模糊 顶栏模糊 导航栏模糊 标题栏模糊 迷你播放器模糊 appbar miniplayer blur frost'),
   (label: '自定义调节', category: '外观', subpage: '主题与配色', aliases: '自定义调节 参数 折射 高光 磨砂 着色 liquid glass custom settings'),
   (label: '主题与配色', category: '外观', subpage: '主题与配色', aliases: ''),
   (label: '跟随主题配色', category: '外观', subpage: '液态玻璃自定义', aliases: ''),

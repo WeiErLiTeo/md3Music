@@ -1445,6 +1445,11 @@ class KugouApiClient {
               bitRate: result.bitRate,
               quality: q,
               isTrial: false,
+              // 上游 /song/url 的响度元数据必须随重建结果保留，
+              // 否则调用方读到的永远 null（音量均衡失效）。
+              volumeLufs: result.volumeLufs,
+              volumePeakDb: result.volumePeakDb,
+              volumeGainDb: result.volumeGainDb,
             );
           }
           if (best == null ||
@@ -1463,6 +1468,9 @@ class KugouApiClient {
           bitRate: best.bitRate,
           quality: best.quality,
           isTrial: false,
+          volumeLufs: best.volumeLufs,
+          volumePeakDb: best.volumePeakDb,
+          volumeGainDb: best.volumeGainDb,
         );
       }
 

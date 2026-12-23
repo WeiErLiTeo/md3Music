@@ -348,8 +348,6 @@ void main() {
 
       expect(before, greaterThanOrEqualTo(0));
       expect(after, greaterThanOrEqualTo(0));
-      // ignore: avoid_print
-      print('字切换亮度: before=$before after=$after');
     });
   });
 

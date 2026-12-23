@@ -109,8 +109,6 @@ void main() {
     for (final int v in cols) {
       if (v > lowBand && v < highBand) midCols++;
     }
-    // ignore: avoid_print
-    print('[feather] peak=$peak midCols=$midCols cols=${cols.where((int v) => v > 20).length}');
     expect(
       midCols,
       greaterThanOrEqualTo(4),

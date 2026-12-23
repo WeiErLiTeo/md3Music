@@ -44,8 +44,13 @@ Future<void> warmLoudnessCache() async {
 Future<void> _persistLoudnessCache() async {
   try {
     final prefs = await SharedPreferences.getInstance();
-    final entries = kugouUrlLoudness.entries
-        .take(_kugouLoudnessMax)
+    // 新条目由 _rememberLoudness 先 remove 再写入，顺序即新旧顺序（尾部最新），
+    // 截断必须取尾部，否则缓存满 300 条后落盘永远停留在最早的一批。
+    final all = kugouUrlLoudness.entries.toList();
+    final start =
+        all.length > _kugouLoudnessMax ? all.length - _kugouLoudnessMax : 0;
+    final entries = all
+        .sublist(start)
         .map((e) => {'u': e.key, 'l': e.value.lufs, 'p': e.value.peak})
         .toList();
     await prefs.setString(_kugouLoudnessPrefsKey, jsonEncode(entries));
@@ -909,6 +914,28 @@ class KugouPlayUrl {
     final source = data is Map<String, dynamic>
         ? {...json, ...data}
         : json;
+    // /song/url/new（/v6/priv_url）把 volume/volume_peak/volume_gain 放在
+    // data[0].info 下，响度读取以 info 为底层、外层字段优先。
+    final infoRaw = source['info'] ?? (data is Map ? data['info'] : null);
+    final loudness = infoRaw is Map
+        ? {...Map<String, dynamic>.from(infoRaw), ...source}
+        : source;
+    final lufsRaw = _optDouble(loudness['volume'] ?? loudness['volume_lufs']);
+    // 与 EchoMusic resolveTrackLoudness 同口径校验：上游未分析时以 "0" 占位，
+    // 合法集总响度必在 (-70, 0) LUFS，否则视为无响度，避免按 0 LUFS 误压 -14dB。
+    final lufs = lufsRaw != null && lufsRaw > -70 && lufsRaw < 0
+        ? lufsRaw
+        : null;
+    final peakRaw = _optDouble(loudness['volume_peak'] ?? loudness['volumePeak']);
+    final volumePeakDb =
+        lufs != null && peakRaw != null && peakRaw >= -120 && peakRaw <= 24
+        ? peakRaw
+        : null;
+    final gainRaw = _optDouble(loudness['volume_gain'] ?? loudness['volumeGain']);
+    final volumeGainDb =
+        lufs != null && gainRaw != null && gainRaw >= -24 && gainRaw <= 24
+        ? gainRaw
+        : null;
     dynamic rawUrl = json['url'] ?? json['play_url'] ?? '';
     String url;
     if (rawUrl is List && rawUrl.isNotEmpty) {
@@ -940,9 +967,9 @@ class KugouPlayUrl {
       ),
       quality: _str(json['quality'] ?? '128'),
       isTrial: isTrial,
-      volumeLufs: _optDouble(source['volume'] ?? source['volume_lufs']),
-      volumePeakDb: _optDouble(source['volume_peak'] ?? source['volumePeak']),
-      volumeGainDb: _optDouble(source['volume_gain'] ?? source['volumeGain']),
+      volumeLufs: lufs,
+      volumePeakDb: volumePeakDb,
+      volumeGainDb: volumeGainDb,
     ).. _rememberLoudness();
   }
 

@@ -11,6 +11,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:md3music/core/glass/glass_localizations.dart';
+import 'package:md3music/core/layout/bottom_chrome_frost.dart';
 import 'package:md3music/data/models/discover_concept.dart';
 import 'package:md3music/data/models/song.dart';
 import 'package:md3music/modules/discover/discover_page.dart';
@@ -27,6 +28,7 @@ import 'package:md3music/providers/player_provider.dart';
 import 'package:md3music/providers/tab_config_provider.dart';
 import 'package:md3music/providers/theme_provider.dart';
 import 'package:md3music/services/kugou_api/kugou_models.dart';
+import 'package:md3music/widgets/song_list_item.dart';
 
 KugouSongDetail _song(String id, String name, String artist) =>
     KugouSongDetail(
@@ -282,7 +284,9 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     await tester.pumpAndSettle();
 
-    final cell = 0.0 + (420 - 32 - 36) / 4;
+    // 网格左右页边距各 32（见 DiscoverGridMetrics.gridHorizontalPadding），
+    // 4 列间距 12×3=36；格宽 = (420 - 32*2 - 12*3) / 4。
+    final cell = 0.0 + (420 - 64 - 36) / 4;
     Rect slotRect(DiscoverSection s) =>
         tester.getRect(find.byKey(ValueKey('discover-slot-${s.name}')));
     // 第 1 张整行；第 2 张 wide 2×1（两格宽一格高）；第 3 张 tall 1×2（一格宽两格高）。
@@ -601,6 +605,77 @@ void main() {
     expect(tester.takeException(), isNull);
 
     // 收尾计时器（ShimmerLoading / 迷你播放器可能挂周期节拍）。
+    for (var i = 0; i < 4; i++) {
+      await tester.pump(const Duration(seconds: 9));
+    }
+  });
+
+  // 回归钉：Scaffold body 内的 context 经 removePadding 后 viewPadding.top 为 0，
+  // 只有 extendBodyBehindAppBar 注入的 padding.top 含完整顶栏高度（状态栏+工具栏）。
+  // 之前 helper 只算 viewPadding.top + kToolbarHeight，首行会顶到状态栏下面被栏遮住。
+  testWidgets('毛玻璃：概念卡片详情首行顶到栏下不被遮挡', (tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    tester.view.padding = const FakeViewPadding(top: 32);
+    addTearDown(tester.view.reset);
+
+    final kugou = _FakeKugou();
+    final player = _FakePlayer();
+    final carMode = CarModeProvider();
+    final favorites = FavoritesProvider(syncOnStart: false);
+    final localFavorites = LocalFavoritesProvider();
+    final device = DeviceProvider();
+    final grid = GridColumnsProvider();
+    final theme = ThemeProvider();
+    final tabs = TabConfigProvider();
+    addTearDown(() {
+      kugou.dispose();
+      player.dispose();
+      carMode.dispose();
+      favorites.dispose();
+      localFavorites.dispose();
+      device.dispose();
+      grid.dispose();
+      theme.dispose();
+      tabs.dispose();
+    });
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<KugouProvider>.value(value: kugou),
+          ChangeNotifierProvider<PlayerProvider>.value(value: player),
+          ChangeNotifierProvider<CarModeProvider>.value(value: carMode),
+          ChangeNotifierProvider<FavoritesProvider>.value(value: favorites),
+          ChangeNotifierProvider<LocalFavoritesProvider>.value(
+              value: localFavorites),
+          ChangeNotifierProvider<DeviceProvider>.value(value: device),
+          ChangeNotifierProvider<GridColumnsProvider>.value(value: grid),
+          ChangeNotifierProvider<ThemeProvider>.value(value: theme),
+          ChangeNotifierProvider<TabConfigProvider>.value(value: tabs),
+        ],
+        child: MaterialApp(
+          localizationsDelegates: const [GlassUiLocalizations.delegate],
+          builder: (context, child) => BottomChromeFrostScope(
+            active: true,
+            child: child!,
+          ),
+          home: const DiscoverCardDetailPage(cardIndex: 1),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+
+    final appBarRect = tester.getRect(find.byType(AppBar));
+    final firstRowTop = tester.getRect(find.byType(SongListItem).first).top;
+    final listView = tester.widget<ListView>(find.byType(ListView));
+    expect(listView.padding, isNotNull);
+    expect(
+      firstRowTop,
+      inInclusiveRange(appBarRect.bottom - 0.5, appBarRect.bottom + 0.5),
+      reason: '首行应刚好从顶栏下沿开始，实测 top=$firstRowTop 栏底=${appBarRect.bottom}',
+    );
+
     for (var i = 0; i < 4; i++) {
       await tester.pump(const Duration(seconds: 9));
     }

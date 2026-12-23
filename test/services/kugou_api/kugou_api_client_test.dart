@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:md3music/services/kugou_api/kugou_api_client.dart';
 import 'package:md3music/services/kugou_api/kugou_models.dart';
@@ -224,7 +225,6 @@ void main() {
       // 保存第二个账号
       await client.setLoginCookies('token_b', 'user_b', vipToken: 'vip_b');
       expect(client.savedAccounts.length, 2);
-      // 仍然可以读取 user_a 的凭证（通过 switchToUser）
       final switched = await client.switchToUser('user_a');
       expect(switched, true);
       expect(client.token, 'token_a');
@@ -236,12 +236,9 @@ void main() {
       await client.setLoginCookies('token_b', 'user_b');
       expect(client.userid, 'user_b');
 
-      // 切回 A
       expect(await client.switchToUser('user_a'), true);
       expect(client.token, 'token_a');
       expect(client.userid, 'user_a');
-
-      // 不存在的用户
       expect(await client.switchToUser('nonexistent'), false);
     });
 
@@ -249,13 +246,10 @@ void main() {
       await client.setLoginCookies('token_a', 'user_a');
       await client.setLoginCookies('token_b', 'user_b');
 
-      // 删除非当前账号
       await client.removeAccount('user_a');
       expect(client.savedAccounts.length, 1);
-      // user_a 凭证仍在存储中，但已从列表移除
       expect(await client.switchToUser('user_a'), false);
 
-      // 删除当前账号
       await client.removeAccount('user_b');
       expect(client.savedAccounts.length, 0);
       expect(client.isLoggedIn, false);
@@ -273,11 +267,102 @@ void main() {
       expect(saved.nickname, '测试用户');
       expect(saved.avatar, 'http://example.com/avatar.png');
 
-      // 昵称/头像已持久化到 prefs 的账号列表
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString('kugou_accounts');
       expect(raw, isNotNull);
       expect(raw, contains('测试用户'));
+    });
+  });
+
+  group('KugouApiClient.getSongsDetails', () {
+    late KugouApiClient client;
+    late Interceptor mockTransport;
+    late Map<String, dynamic> responseBody;
+    RequestOptions? capturedRequest;
+
+    setUp(() {
+      SharedPreferences.setMockInitialValues({});
+      KugouApiClient.markServerReady();
+      client = KugouApiClient();
+      mockTransport = InterceptorsWrapper(
+        onRequest: (options, handler) {
+          capturedRequest = options;
+          handler.resolve(
+            Response<dynamic>(
+              requestOptions: options,
+              statusCode: 200,
+              data: responseBody,
+            ),
+          );
+        },
+      );
+      client.dio.interceptors.add(mockTransport);
+    });
+
+    tearDown(() {
+      client.dio.interceptors.remove(mockTransport);
+      capturedRequest = null;
+    });
+
+    test('批量请求规范化 hash，并解析真实嵌套音质与封面字段', () async {
+      responseBody = {
+        'data': [
+          {
+            'hash': 'H1',
+            'songname': '真实歌曲',
+            'trans_param': {
+              'ogg_128_hash': '128_HASH',
+              'ogg_320_hash': '320_HASH',
+              'union_cover': 'https://example.com/{size}/cover.jpg',
+            },
+          },
+        ],
+      };
+
+      final result = await client.getSongsDetails([' H1 ', 'H1', '', 'H2']);
+
+      expect(capturedRequest?.queryParameters['hash'], 'H1,H2');
+      expect(result, hasLength(1));
+      expect(result.single.songName, '真实歌曲');
+      expect(result.single.hash128, '128_HASH');
+      expect(result.single.hash320, '320_HASH');
+      expect(result.single.artworkUri, contains('/400/cover.jpg'));
+    });
+
+    test('单首 Map 响应与数组响应走同一生产解析入口', () async {
+      responseBody = {
+        'data': {
+          'hash': 'H1',
+          'audio_name': '歌手 - 歌名',
+          'audio_info': {
+            'hash_128': 'NESTED_128',
+            'img': 'https://example.com/{size}/nested.jpg',
+          },
+        },
+      };
+
+      final result = await client.getSongsDetails(['H1']);
+
+      expect(result, hasLength(1));
+      expect(result.single.songName, '歌名');
+      expect(result.single.artistName, '歌手');
+      expect(result.single.hash128, 'NESTED_128');
+      expect(result.single.artworkUri, contains('/400/nested.jpg'));
+    });
+
+    test('空 hash 不发请求，脏条目不影响同批有效歌曲', () async {
+      responseBody = {
+        'data': [
+          'not-a-song',
+          {'hash': 'H2', 'songname': '有效歌曲'},
+        ],
+      };
+
+      expect(await client.getSongsDetails([' ', '']), isEmpty);
+      expect(capturedRequest, isNull);
+
+      final result = await client.getSongsDetails(['H2']);
+      expect(result.map((song) => song.songName), ['有效歌曲']);
     });
   });
 }

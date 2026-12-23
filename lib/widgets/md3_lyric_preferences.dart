@@ -274,13 +274,15 @@ class Md3LyricPreferences extends ChangeNotifier {
 
   /// 设置自定义字体文件路径并立即尝试加载注册。
   Future<void> setCustomFontPath(String? path) async {
-    if (_customFontPath == path) return;
+    final pathChanged = _customFontPath != path;
     _customFontPath = path;
     final prefs = await SharedPreferences.getInstance();
     if (path != null) {
       await prefs.setString(_keyCustomFontPath, path);
+      // 路径相同也必须重新加载：Android 端同功能字体落盘文件名固定，
+      // 换字体时旧路径内容已被覆盖。
       await _tryLoadCustomFont();
-    } else {
+    } else if (pathChanged) {
       await prefs.remove(_keyCustomFontPath);
       _loadedCustomFontFamily = null;
       notifyListeners();

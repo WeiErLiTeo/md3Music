@@ -44,6 +44,12 @@ def main():
     harness = r'''
 #include <cwchar>
 #include <iostream>
+#include <memory>
+namespace flutter { struct EncodableValue {}; }
+struct TrayChannel {
+  void InvokeMethod(const char*, std::unique_ptr<flutter::EncodableValue>) {}
+};
+struct TaskbarControls { void OnTaskbarCreated() {} };
 using UINT = unsigned; using HWND = int; using HICON = int;
 constexpr int NIF_ICON=1, NIF_MESSAGE=2, NIF_TIP=4;
 constexpr int NIM_ADD=0, NIM_MODIFY=1, SW_HIDE=0, SW_RESTORE=9;
@@ -68,7 +74,11 @@ void ShowWindow(HWND,int cmd) { visible = cmd != SW_HIDE; }
 class FlutterWindow {
  public:
   bool tray_icon_added_=false;
+  bool close_to_tray_=true;
+  TaskbarControls taskbar_controls_{};
+  TrayChannel* tray_channel_=nullptr;
   HWND GetHandle() { return 1; }
+  void SaveWindowPlacement() {}
   void SetQuitOnClose(bool) {}
   void Destroy() { destroyed=true; }
   bool EnsureTrayIcon();

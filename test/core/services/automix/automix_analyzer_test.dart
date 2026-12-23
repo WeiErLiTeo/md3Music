@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/services.dart';
@@ -5,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:md3music/core/services/automix/automix_analysis.dart';
 import 'package:md3music/core/services/automix/automix_analysis_store.dart';
 import 'package:md3music/core/services/automix/automix_analyzer.dart';
+import 'package:md3music/core/services/automix/automix_dsp.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -104,6 +106,305 @@ void main() {
     }
     return pcm;
   }
+
+  void addClickAt(Int16List pcm, int pos, {double amp = 30000}) {
+    if (pos < 0 || pos + 200 >= pcm.length) return;
+    for (var k = 0; k < 200; k++) {
+      final v = pcm[pos + k] +
+          (amp * (1 - k / 200) * (k % 2 == 0 ? 1 : -1)).round();
+      pcm[pos + k] = v > 32767 ? 32767 : (v < -32768 ? -32768 : v);
+    }
+  }
+
+  /// 低置信度合成：随机位置 30 个 click（25s，种子固定）→ 实测 conf≈0.35、
+  /// BPM≈114.8，落在 v4 的 [0.25, 0.55) 二次确认区间。
+  Int16List lowConfidencePcm({int seconds = 25}) {
+    const sr = 48000;
+    final rnd = math.Random(7);
+    final pcm = Int16List(sr * seconds);
+    for (var i = 0; i < 30; i++) {
+      addClickAt(pcm, rnd.nextInt(pcm.length - 200));
+    }
+    return pcm;
+  }
+
+  /// 生成与给定节拍网格对齐的干净 click 窗口（用于邻近窗口确认）。
+  Int16List alignedClickPcm({
+    required double bpm,
+    required double firstBeatAbsSec,
+    required int startMs,
+    required int seconds,
+    int sr = 48000,
+  }) {
+    final pcm = Int16List(sr * seconds);
+    final periodSec = 60.0 / bpm;
+    final startSec = startMs / 1000.0;
+    var k = ((startSec - firstBeatAbsSec) / periodSec).ceil();
+    while (true) {
+      final absSec = firstBeatAbsSec + k * periodSec;
+      final rel = absSec - startSec;
+      if (rel >= seconds) break;
+      if (rel >= 0) addClickAt(pcm, (rel * sr).round());
+      k++;
+    }
+    return pcm;
+  }
+
+  /// 在候选窗口生成与主网格一致的干净 click 轨：受 onset 帧量化影响，输入
+  /// BPM 与检测 BPM 有细微偏差，这里在 ±0.2 BPM 内扫描到首个满足
+  /// [automixGridAgrees] 的候选，模拟真实音频的「二次确认通过」。
+  Int16List alignedCandidateGrid({
+    required double detectedBpm,
+    required double firstBeatAbsSec,
+    required int startMs,
+    required int seconds,
+    required double overlapStartSec,
+    required double overlapEndSec,
+  }) {
+    for (var delta = 0.0; delta <= 0.2 + 1e-9; delta += 0.01) {
+      final pcm = alignedClickPcm(
+        bpm: detectedBpm + delta,
+        firstBeatAbsSec: firstBeatAbsSec,
+        startMs: startMs,
+        seconds: seconds,
+      );
+      final env = onsetEnvelope(pcm, sampleRate: 48000);
+      final rate = envFrameRate(sampleRate: 48000);
+      final det = detectBpm(env, frameRate: rate);
+      if (det.bpm <= 0 || det.confidence < AutomixAnalysis.kReliableConfidence) {
+        continue;
+      }
+      final onsetAbs = startMs / 1000.0 + firstOnsetSec(env, rate);
+      if (automixGridAgrees(
+        firstBpm: detectedBpm,
+        firstBeatSec: firstBeatAbsSec,
+        otherBpm: det.bpm,
+        otherBeatSec: onsetAbs,
+        overlapStartSec: overlapStartSec,
+        overlapEndSec: overlapEndSec,
+      )) {
+        return pcm;
+      }
+    }
+    throw StateError('未能生成与主网格一致的候选窗口');
+  }
+
+  Uint8List pcmBytes(Int16List pcm) =>
+      Uint8List.view(pcm.buffer, 0, pcm.length * 2);
+
+  Map<String, dynamic> decodeResult(
+    Int16List pcm,
+    int startMs, {
+    int sr = 48000,
+  }) =>
+      <String, dynamic>{
+        'sampleRate': sr,
+        'pcm': pcmBytes(pcm),
+        'decodedMs': pcm.length * 1000 ~/ sr,
+        'startMs': startMs,
+      };
+
+  test('v4：高置信度曲首不再额外解码确认', () async {
+    const sr = 48000;
+    final startMsCalls = <int>[];
+    final analyzer = AutomixAnalyzer.forTest(
+      store: AutomixAnalysisStore(directory: await Directory.systemTemp.createTemp('v4h')),
+      handler: (call) async {
+        final startMs = ((call.arguments as Map)['startMs'] as int?) ?? 0;
+        startMsCalls.add(startMs);
+        return decodeResult(clickTrack(120, 25, sr: sr), startMs, sr: sr);
+      },
+    );
+    final a = await analyzer.analyze(
+      key: 'v4High', url: 'u', durationMs: 30000,
+    );
+    expect(a, isNotNull);
+    expect(startMsCalls, [0], reason: '高置信度不应解邻近窗口');
+    expect(a!.headConfirmed, isTrue);
+    expect(a.usable, isTrue);
+  });
+
+  test('v4：曲首中置信度 + 邻近窗口一致 → confirmed 且采用候选网格', () async {
+    final primary = lowConfidencePcm();
+    final env = onsetEnvelope(primary, sampleRate: 48000);
+    final rate = envFrameRate(sampleRate: 48000);
+    final detected = detectBpm(env, frameRate: rate);
+    expect(detected.confidence, inInclusiveRange(0.25, 0.55));
+    final firstBeat = firstOnsetSec(env, rate);
+    // 候选窗口与主网格（同 BPM、同相位）对齐；+6s 即应通过。
+    final candidate = alignedCandidateGrid(
+      detectedBpm: detected.bpm,
+      firstBeatAbsSec: firstBeat,
+      startMs: 6000,
+      seconds: 24,
+      overlapStartSec: 6.0,
+      overlapEndSec: 25.0,
+    );
+    final startMsCalls = <int>[];
+    final analyzer = AutomixAnalyzer.forTest(
+      store: AutomixAnalysisStore(directory: await Directory.systemTemp.createTemp('v4ok')),
+      handler: (call) async {
+        final startMs = ((call.arguments as Map)['startMs'] as int?) ?? 0;
+        startMsCalls.add(startMs);
+        return decodeResult(
+          startMs == 0 ? primary : candidate,
+          startMs,
+        );
+      },
+    );
+    final a = await analyzer.analyze(
+      key: 'v4Confirm', url: 'u', durationMs: 30000,
+    );
+    expect(a, isNotNull);
+    expect(startMsCalls, [0, 6000], reason: '首个候选一致后不再试 +12s');
+    expect(a!.headConfirmed, isTrue);
+    expect(a.usable, isTrue);
+    expect(a.bpm, closeTo(detected.bpm, 0.5));
+    final period = 60.0 / a.bpm;
+    expect(a.firstBeatSec, lessThan(period));
+    expect(a.firstBeatSec, closeTo(firstBeat % period, 0.05));
+  });
+
+  test('v4：曲首中置信度 + 邻近窗口冲突 → 两次候选都不通过，保持不可用', () async {
+    final primary = lowConfidencePcm();
+    final env = onsetEnvelope(primary, sampleRate: 48000);
+    final rate = envFrameRate(sampleRate: 48000);
+    final detected = detectBpm(env, frameRate: rate);
+    expect(detected.confidence, inInclusiveRange(0.25, 0.55));
+    final conflicting = clickTrack(128, 24);
+    final startMsCalls = <int>[];
+    final analyzer = AutomixAnalyzer.forTest(
+      store: AutomixAnalysisStore(directory: await Directory.systemTemp.createTemp('v4bad')),
+      handler: (call) async {
+        final startMs = ((call.arguments as Map)['startMs'] as int?) ?? 0;
+        startMsCalls.add(startMs);
+        return decodeResult(
+          startMs == 0 ? primary : conflicting,
+          startMs,
+        );
+      },
+    );
+    final a = await analyzer.analyze(
+      key: 'v4Conflict', url: 'u', durationMs: 30000,
+    );
+    expect(a, isNotNull);
+    expect(startMsCalls, [0, 6000, 12000], reason: '最多尝试 2 个候选');
+    expect(a!.headConfirmed, isFalse);
+    expect(a.usable, isFalse);
+    expect(a.bpm, closeTo(detected.bpm, 0.5));
+  });
+
+  test('v4：曲尾中置信度 + 向前窗口一致 → tailConfirmed，冲突则回退曲首', () async {
+    const sr = 48000;
+    final head = clickTrack(120, 25, sr: sr);
+    final tailPrimary = lowConfidencePcm();
+    final tailEnv = onsetEnvelope(tailPrimary, sampleRate: sr);
+    final tailRate = envFrameRate(sampleRate: sr);
+    final tailDetected = detectBpm(tailEnv, frameRate: tailRate);
+    final tailFirstOnset = firstOnsetSec(tailEnv, tailRate);
+    expect(tailDetected.confidence, inInclusiveRange(0.25, 0.55));
+    final tailCandidate = alignedCandidateGrid(
+      detectedBpm: tailDetected.bpm,
+      firstBeatAbsSec: 100.0 + tailFirstOnset,
+      startMs: 94000,
+      seconds: 25,
+      overlapStartSec: 100.0,
+      overlapEndSec: 119.0,
+    );
+    final startMsCalls = <int>[];
+    final analyzer = AutomixAnalyzer.forTest(
+      store: AutomixAnalysisStore(directory: await Directory.systemTemp.createTemp('v4tail')),
+      handler: (call) async {
+        final startMs = ((call.arguments as Map)['startMs'] as int?) ?? 0;
+        startMsCalls.add(startMs);
+        if (startMs == 0) return decodeResult(head, startMs, sr: sr);
+        if (startMs == 100000) {
+          return decodeResult(tailPrimary, startMs, sr: sr);
+        }
+        return decodeResult(tailCandidate, startMs, sr: sr);
+      },
+    );
+    final a = await analyzer.analyze(
+      key: 'v4TailOk', url: 'u', durationMs: 125000,
+    );
+    expect(a, isNotNull);
+    expect(startMsCalls, [0, 100000, 94000]);
+    expect(a!.tailConfirmed, isTrue);
+    expect(a.tailUsable, isTrue);
+    expect(a.tailBpm, closeTo(tailDetected.bpm, 0.5));
+    expect(a.endingBpm, closeTo(tailDetected.bpm, 0.5));
+
+    // 曲尾候选冲突：保持 tailConfirmed=false → tailUsable=false，ending 回退曲首。
+    final calls2 = <int>[];
+    final analyzer2 = AutomixAnalyzer.forTest(
+      store: AutomixAnalysisStore(directory: await Directory.systemTemp.createTemp('v4tailbad')),
+      handler: (call) async {
+        final startMs = ((call.arguments as Map)['startMs'] as int?) ?? 0;
+        calls2.add(startMs);
+        if (startMs == 0) return decodeResult(head, startMs, sr: sr);
+        if (startMs == 100000) {
+          return decodeResult(tailPrimary, startMs, sr: sr);
+        }
+        return decodeResult(clickTrack(128, 25, sr: sr), startMs, sr: sr);
+      },
+    );
+    final b = await analyzer2.analyze(
+      key: 'v4TailConflict', url: 'u', durationMs: 125000,
+    );
+    expect(b, isNotNull);
+    expect(calls2, [0, 100000, 94000, 88000]);
+    expect(b!.tailConfirmed, isFalse);
+    expect(b.tailUsable, isFalse);
+    expect(b.endingBpm, closeTo(120, 4));
+    expect(b.usable, isTrue);
+  });
+
+  test('automixGridAgrees：BPM 容差与重叠区首尾相位误差', () {
+    // 同 BPM 同相位
+    expect(
+      automixGridAgrees(
+        firstBpm: 120, firstBeatSec: 0.0,
+        otherBpm: 120, otherBeatSec: 6.0,
+        overlapStartSec: 6, overlapEndSec: 25,
+      ),
+      isTrue,
+    );
+    // 相位偏 30ms 通过，偏 60ms 不通过
+    expect(
+      automixGridAgrees(
+        firstBpm: 120, firstBeatSec: 0.0,
+        otherBpm: 120, otherBeatSec: 6.03,
+        overlapStartSec: 6, overlapEndSec: 25,
+      ),
+      isTrue,
+    );
+    expect(
+      automixGridAgrees(
+        firstBpm: 120, firstBeatSec: 0.0,
+        otherBpm: 120, otherBeatSec: 6.06,
+        overlapStartSec: 6, overlapEndSec: 25,
+      ),
+      isFalse,
+    );
+    // BPM 差 1.5%（在 2% 内）但重叠区尾部漂移超 40ms → 不通过
+    expect(
+      automixGridAgrees(
+        firstBpm: 120, firstBeatSec: 0.0,
+        otherBpm: 121.8, otherBeatSec: 6.0,
+        overlapStartSec: 6, overlapEndSec: 25,
+      ),
+      isFalse,
+    );
+    // BPM 差 >2% → 直接不通过
+    expect(
+      automixGridAgrees(
+        firstBpm: 120, firstBeatSec: 0.0,
+        otherBpm: 128, otherBeatSec: 6.0,
+        overlapStartSec: 6, overlapEndSec: 25,
+      ),
+      isFalse,
+    );
+  });
 
   test('v2：带 durationMs 时解曲首 + 曲尾两个窗口，尾部首拍换算为整曲绝对秒', () async {
     const sr = 48000;

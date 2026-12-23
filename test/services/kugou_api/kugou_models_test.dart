@@ -1,10 +1,18 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/foundation.dart';
 import 'package:md3music/data/models/song.dart';
 import 'package:md3music/services/kugou_api/kugou_models.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 /// KugouLyric.fromJson 双格式歌词（LRC + KRC）解析与 getter 降级行为测试
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    kugouUrlLoudness.clear();
+  });
   test('歌单歌曲解析 sort 并经 Song 缓存往返保留', () {
     final response = KugouPlaylistSongs.fromJson({
       'data': {
@@ -741,6 +749,88 @@ void main() {
       );
       expect(KugouAudioKtvTotal.fromJson({}).totalOpusNum, isNull);
       expect(KugouAudioKtvTotal.fromJson({'data': null}).totalOpusNum, isNull);
+    });
+  });
+
+  group('KugouPlayUrl 上游响度解析与缓存', () {
+    test('解析 volume/volume_peak/volume_gain 并按 url 写入缓存', () {
+      const url = 'https://media.example/loudness-upstream.mp3';
+      final playUrl = KugouPlayUrl.fromJson({
+        'url': url,
+        'quality': '320',
+        'volume': -8.9,
+        'volume_peak': 2.5,
+        'volume_gain': 0,
+      });
+
+      expect(playUrl.volumeLufs, -8.9);
+      expect(playUrl.volumePeakDb, 2.5);
+      expect(playUrl.volumeGainDb, 0.0);
+      expect(loudnessForUrl(url)?.lufs, -8.9);
+      expect(loudnessForUrl(url)?.peak, 2.5);
+    });
+
+    test('持久化只保留最新 300 条，缓存满后淘汰最旧条目', () async {
+      for (var i = 0; i < 302; i++) {
+        KugouPlayUrl.fromJson({
+          'url': 'https://media.example/$i.mp3',
+          'quality': '128',
+          'volume': -10.0 - i * 0.01,
+        });
+      }
+      await pumpEventQueue();
+
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('kugou_url_loudness');
+      expect(raw, isNotNull);
+      final list = jsonDecode(raw!) as List<dynamic>;
+      expect(list.length, 300);
+      final urls = list.map((e) => (e as Map)['u']).toList();
+      expect(urls, isNot(contains('https://media.example/0.mp3')));
+      expect(urls, isNot(contains('https://media.example/1.mp3')));
+      expect(urls.first, 'https://media.example/2.mp3');
+      expect(urls.last, 'https://media.example/301.mp3');
+    });
+
+    test('/song/url/new 的嵌套 info 响度字段可解析（字符串数值）', () {
+      const url = 'https://media.example/priv-url.mp3';
+      final playUrl = KugouPlayUrl.fromJson({
+        'url': [url],
+        'quality': '320',
+        'info': {
+          'filesize': 3194531,
+          'volume': '-7.3',
+          'volume_peak': '1.8',
+          'volume_gain': '-2',
+        },
+      });
+
+      expect(playUrl.volumeLufs, -7.3);
+      expect(playUrl.volumePeakDb, 1.8);
+      expect(playUrl.volumeGainDb, -2.0);
+      expect(loudnessForUrl(url)?.lufs, -7.3);
+    });
+
+    test('上游占位值 0 或越界响度视为无响度且不污染缓存', () {
+      const placeholder = 'https://media.example/placeholder.mp3';
+      final a = KugouPlayUrl.fromJson({
+        'url': placeholder,
+        'quality': '128',
+        'info': {'volume': '0', 'volume_peak': '0', 'volume_gain': '0'},
+      });
+      expect(a.volumeLufs, isNull);
+      expect(a.volumePeakDb, isNull);
+      expect(a.volumeGainDb, isNull);
+      expect(loudnessForUrl(placeholder), isNull);
+
+      const outOfRange = 'https://media.example/out-of-range.mp3';
+      final b = KugouPlayUrl.fromJson({
+        'url': outOfRange,
+        'quality': '128',
+        'volume': -80,
+      });
+      expect(b.volumeLufs, isNull);
+      expect(loudnessForUrl(outOfRange), isNull);
     });
   });
 }

@@ -131,6 +131,31 @@ Duration? fitAutomixFadeToRemaining({
   return Duration(microseconds: (sec * 1e6).round());
 }
 
+/// 按剩余时长压缩过渡规划；保留入场相位与诊断字段，返回 null 表示放弃 AutoMix 参数。
+AutomixPlan? shrinkAutomixPlanToRemaining(
+  AutomixPlan plan, {
+  required Duration position,
+  required Duration remaining,
+}) {
+  final fitted = fitAutomixFadeToRemaining(
+    remaining: remaining,
+    plannedFade: plan.fadeDuration,
+    outgoingRateEnd: plan.outgoingRateEnd,
+  );
+  if (fitted == null) return null;
+  return AutomixPlan(
+    strategy: plan.strategy,
+    fadeDuration: fitted,
+    fadeStartPosition: position,
+    incomingRate: plan.incomingRate,
+    outgoingRateEnd: plan.outgoingRateEnd,
+    incomingStart: plan.incomingStart,
+    score: plan.score,
+    candidateCount: plan.candidateCount,
+    downgradeReason: plan.downgradeReason,
+  );
+}
+
 /// —— 三频段 EQ 包络（P1-2，AM++ `AutoMixEnvelope.equalizer` 同款）——
 ///
 /// 低频交接：过渡中段当前曲低频压 12dB、下一首低频从 -12dB 抬回 0；
@@ -366,8 +391,10 @@ class AutomixPlan {
     required this.fadeStartPosition,
     required this.incomingRate,
     this.outgoingRateEnd = 1.0,
+    this.incomingStart = Duration.zero,
     this.score = 0.0,
     this.candidateCount = 0,
+    this.downgradeReason,
   });
 
   final AutomixStrategy strategy;
@@ -375,6 +402,9 @@ class AutomixPlan {
 
   /// 当前歌曲的**绝对位置**：到这个点才开始淡化（拍点吸附后的结果）。
   final Duration fadeStartPosition;
+
+  /// 下一首的入场位置：对拍时 seek 到 incoming 的首拍，否则从 0s 开始。
+  final Duration incomingStart;
 
   /// 下一首在过渡**起点**的播放速率（1.0 = 不变速）。兼容旧字段：
   /// 过渡内它会沿包络回归 1.0（见 [outgoingRateEnd] 的说明）。
@@ -391,6 +421,9 @@ class AutomixPlan {
 
   /// 参与打分的拍点候选数（仅日志诊断用）。
   final int candidateCount;
+
+  /// 降级原因（仅日志诊断用；如 `longIntro` / `alignmentFailed`）。
+  final String? downgradeReason;
 
   /// 是否需要在过渡内驱动速率包络（两端都是 1.0 时不需要）。
   bool get hasRateEnvelope =>
@@ -411,6 +444,7 @@ AutomixPlan planAutomix({
   required Duration position,
   required Duration? duration,
   required Duration userFade,
+  Duration? incomingDuration,
 }) {
   final baseFade = userFade;
   if (duration == null || duration <= Duration.zero) {
@@ -484,9 +518,28 @@ AutomixPlan planAutomix({
 
   // —— 3. 策略 ——
   final loudnessGap = (outgoing.loudnessDbfs - incoming.loudnessDbfs).abs();
-  final strategy = tempoMatched && loudnessGap <= 6.0
+  var strategy = tempoMatched && loudnessGap <= 6.0
       ? AutomixStrategy.beatmatch
       : AutomixStrategy.gradualBlend;
+  var incomingStart = Duration.zero;
+  String? downgradeReason;
+  if (strategy == AutomixStrategy.beatmatch) {
+    // 长前奏保护：为了对拍把下一首切到很靠后的首拍会直接吃掉前奏。
+    // 上限取 12s 与下一首 10% 曲长的较小值；超出则不做对拍。
+    final maxStartSec = incomingDuration != null &&
+            incomingDuration > Duration.zero
+        ? math.min(12.0, incomingDuration.inMilliseconds / 1000.0 * 0.1)
+        : 12.0;
+    final firstBeat = incoming.firstBeatSec;
+    if (firstBeat.isFinite && firstBeat > maxStartSec) {
+      strategy = AutomixStrategy.gradualBlend;
+      downgradeReason = 'longIntro';
+    } else if (firstBeat.isFinite && firstBeat > 0) {
+      incomingStart = Duration(
+        microseconds: (firstBeat * Duration.microsecondsPerSecond).round(),
+      );
+    }
+  }
   final rated = strategy == AutomixStrategy.beatmatch;
   // out 1→1/ratio、in ratio→1（互为倒数）：两路瞬时 BPM 全程相等，
   // 过渡结束时下一首回到原生速度 1.0。
@@ -513,7 +566,9 @@ AutomixPlan planAutomix({
     fadeStartPosition: picked.start,
     incomingRate: incomingRate,
     outgoingRateEnd: outgoingRateEnd,
+    incomingStart: incomingStart,
     score: picked.score,
     candidateCount: picked.candidates,
+    downgradeReason: downgradeReason,
   );
 }

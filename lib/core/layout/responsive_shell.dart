@@ -1000,7 +1000,7 @@ class ResponsiveShellState extends State<ResponsiveShell> {
     //   内，dpad 收集候选用 nearestScope.traversalDescendants，**取不到
     //   scope 外的兄弟节点**（导航栏），所以 leave 在这里等于死键——实测连按
     //   12 次左键焦点纹丝不动（widget 测试
-    //   test/core/remote/dpad_scope_probe_test.dart 复现同一现象）。改为在
+    //   test/core/remote/tv_nav_focus_bridge_test.dart 复现同一现象）。改为在
     //   边缘停下并经 [TvNavFocusBridge] 把焦点直接交给导航栏节点。
     //   纵向仍需到达导航栏下方的常驻播放条，故只有横向 stop。
     if (kTvBuild) {

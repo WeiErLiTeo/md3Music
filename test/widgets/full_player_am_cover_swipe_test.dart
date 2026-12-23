@@ -21,6 +21,7 @@ import 'package:md3music/providers/player_provider.dart';
 import 'package:md3music/providers/theme_provider.dart';
 import 'package:md3music/services/kugou_api/kugou_api_client.dart';
 import 'package:md3music/services/kugou_api/kugou_models.dart';
+import 'package:md3music/widgets/apple_lyrics/layout/lyric_preferences.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -136,14 +137,19 @@ void main() {
   late ControlledAudioService audio;
   late PlayerProvider player;
   late KugouProvider kugou;
+  late bool originalDynamicLyricColor;
 
   setUp(() async {
-    // 频谱动态取色默认 true，开启时会挂 PaletteGenerator 15s 超时定时器；
-    // 本用例只关心封面手势，显式关掉避开该定时器。
+    // 频谱动态取色与歌词动态取色任一开启都会挂 PaletteGenerator 15s 超时定时器；
+    // 本用例只关心封面手势，两项都显式关掉避开该定时器（旧用例只关了频谱，
+    // 歌词动态取色默认 true 仍会走到取色路径）。
     SharedPreferences.setMockInitialValues({
       'use_am_style_player': true,
       'settings_spectrum_dynamic_color': false,
     });
+    final lyricPreferences = LyricPreferences.instance;
+    originalDynamicLyricColor = lyricPreferences.useDynamicLyricColor;
+    await lyricPreferences.setUseDynamicLyricColor(false);
     _mockPlatformChannels();
     // 本地 API 服务置为启动失败：曲目链接/歌词的兜底请求立即被拒绝。
     KugouApiClient.markServerStartFailed(KugouApiClient.markServerStarting());
@@ -158,6 +164,9 @@ void main() {
   tearDown(() async {
     AudioServiceLoader.setTestOverride(null);
     KugouProvider.restoreLyric = null;
+    await LyricPreferences.instance.setUseDynamicLyricColor(
+      originalDynamicLyricColor,
+    );
     await audio.dispose();
   });
 

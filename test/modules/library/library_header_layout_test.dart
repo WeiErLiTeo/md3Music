@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:flutter_test/flutter_test.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
@@ -90,16 +88,6 @@ void main() {
         .evaluate()
         .isNotEmpty;
     final landscapeFab = find.byType(M3EFab).evaluate().length;
-    debugPrint(
-      jsonEncode({
-        'portraitTabsCenterDelta': delta,
-        'portraitFab': portraitFab,
-        'landscapeAddY': add.center.dy,
-        'landscapeCategoryCenterY': category.center.dy,
-        'landscapeAddInAppBar': inAppBar,
-        'landscapeFab': landscapeFab,
-      }),
-    );
     expect(delta, closeTo(0, .1), reason: '竖屏五个分类的整体中点应位于页面中线');
     expect(portraitFab, 1);
     expect(find.byIcon(Icons.add), findsOneWidget);
@@ -135,8 +123,7 @@ void main() {
       final page = tester.element(find.byType(LibraryPage));
       final library = page.read<LibraryProvider>() as _Library;
       // 矮横屏也要能滚到最后一项，不仅是能点开菜单。
-      final filter = find.byType(SwitchListTile);
-      await tester.ensureVisible(filter);
+      await tester.ensureVisible(find.text('过滤不超过 60 秒的音频'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('过滤不超过 60 秒的音频'));
       await tester.pumpAndSettle();

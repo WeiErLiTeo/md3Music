@@ -1,3 +1,4 @@
+import '../../test_helpers/filesystem.dart';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -62,12 +63,9 @@ void main() {
     });
 
     test('路径有效时用用户图片', () async {
-      final tmp = File('tmp/default_wallpaper_test.jpg');
-      tmp.parent.createSync(recursive: true);
-      tmp.writeAsBytesSync([0xFF, 0xD8, 0xFF, 0xE0]); // 最小 JPEG 头
-      addTearDown(() {
-        if (tmp.existsSync()) tmp.deleteSync();
-      });
+      final directory = createTestTempDir('default-wallpaper');
+      final tmp = File('${directory.path}/default.jpg')
+        ..writeAsBytesSync([0xFF, 0xD8, 0xFF, 0xE0]); // 最小 JPEG 头
 
       final tp = await pump();
       await tp.setBackgroundImagePath(tmp.path);
@@ -141,11 +139,7 @@ void main() {
       final offenders = <String>[];
       banned.forEach((path, usage) {
         final file = File(path);
-        if (!file.existsSync()) {
-          offenders.add('$path（文件不存在，需同步本测试）');
-          return;
-        }
-        // 剔除注释行，只看生效代码
+        // 文件缺失会直接抛错并使测试失败，不得变成静默跳过。
         final code = file
             .readAsLinesSync()
             .where((l) {
@@ -179,16 +173,15 @@ void main() {
         reason: '仅「主题色」提示语与禁用态两处允许使用；'
             '开关显示（_useBackgroundImage）必须读 useBackgroundImage',
       );
-      // 赋值来源允许两种等价写法：直接在 build 内 `context.read<ThemeProvider>()`，
-      // 或上游重构后由方法参数 `themeProvider` 传入（2026-10-24 合并上游后）。
-      // 关键约束不变：必须读**用户开关** useBackgroundImage。
+      // 关键约束：必须读用户持久化开关，而非受预测性返回临时抑制的生效值。
       expect(
         RegExp(
           r'final\s+useBackgroundImage\s*=\s*'
-          r'(?:context\.read<ThemeProvider>\(\)|themeProvider)\.useBackgroundImage;',
+          r'(?:context\.read<ThemeProvider>\(\)|themeProvider)\.'
+          r'(?:useBackgroundImage|useBackgroundImagePreference);',
         ).hasMatch(code),
         isTrue,
-        reason: '设置页开关赋值必须读 useBackgroundImage（2026-10-12 回归）',
+        reason: '设置页开关必须读用户偏好，不能读 isBackgroundImageEffective',
       );
     });
   });

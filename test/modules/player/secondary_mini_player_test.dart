@@ -52,6 +52,17 @@ class _FakePlayer extends PlayerProvider {
     notifyListeners();
   }
 
+  bool initialStateSettledValue = true;
+
+  @override
+  bool get initialStateSettled => initialStateSettledValue;
+
+  void clearSong() {
+    _song = null;
+    _playing = false;
+    notifyListeners();
+  }
+
   /// 时长可以置 null（模拟尚未取到时长），故单独开一个入口。
   void setDuration(Duration? value) {
     _duration = value;
@@ -2395,6 +2406,47 @@ void main() {
         closeTo(kGlassCapsuleRestGap, 1.0),
         reason: '无系统净空时也不能贴死屏幕底边（卡片自身 12dp 内边距）',
       );
+
+      await tester.pumpWidget(const SizedBox());
+    });
+  });
+
+  group('玻璃态无歌曲占位胶囊', () {
+    testWidgets('玻璃开：无歌曲时显示「未播放歌曲」占位胶囊，玻璃关不显示', (tester) async {
+      _setViewport(tester, _kPhonePortrait);
+      collapsed.value = false;
+      player.clearSong();
+
+      kLiquidGlassEnabled.value = true;
+      player.initialStateSettledValue = false;
+      await tester.pumpWidget(host());
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(
+        find.byKey(const ValueKey('secondary-player-empty-placeholder')),
+        findsNothing,
+        reason: '冷启动恢复未结束时不得先闪「未播放歌曲」占位',
+      );
+      player.initialStateSettledValue = true;
+      await tester.pumpWidget(host());
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      final textFinder = find.byKey(
+        const ValueKey('secondary-player-empty-placeholder'),
+      );
+      expect(textFinder, findsOneWidget);
+      expect(find.text('未播放歌曲'), findsOneWidget);
+      expect(tester.getSize(textFinder).height, lessThan(64));
+      expect(tester.takeException(), isNull);
+
+      kLiquidGlassEnabled.value = false;
+      await tester.pumpWidget(host());
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(textFinder, findsNothing);
+      expect(find.text('未播放歌曲'), findsNothing);
+      expect(tester.takeException(), isNull);
 
       await tester.pumpWidget(const SizedBox());
     });

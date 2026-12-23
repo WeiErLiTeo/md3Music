@@ -73,6 +73,8 @@ class ListeningTrack {
     required this.artist,
     required this.album,
     this.artwork,
+    this.songId,
+    this.mixsongid,
   });
 
   final String key;
@@ -80,6 +82,20 @@ class ListeningTrack {
   final String artist;
   final String album;
   final String? artwork;
+
+  /// 原始歌曲/混合歌曲标识，用于封面补全（历史库旧记录可能无封面）。
+  final String? songId;
+  final String? mixsongid;
+
+  ListeningTrack withArtwork(String? value) => ListeningTrack(
+    key: key,
+    title: title,
+    artist: artist,
+    album: album,
+    artwork: value,
+    songId: songId,
+    mixsongid: mixsongid,
+  );
 }
 
 class ListeningTrackTotal {

@@ -14,7 +14,7 @@ import 'package:md3music/core/services/stem_separation_service.dart';
 ///
 /// 涉及「模型可用 / 原生接受」的用例只在 full 构建下有意义（`kStemSeparationAvailable`），
 /// 默认（lite）构建下跳过；跑 full 语义：
-///   flutter test --dart-define=MD3_FULL=true test/core/services/stem_separation_service_test.dart
+///   flutter test --dart-define=MD3_FULL=true test/variants/full/stem_separation_service_test.dart
 ///
 /// 服务是单例且带 `_inited` 幂等缓存，因此每个用例都必须**重建**——
 /// 否则前一个用例把 `_inited` 置位后，后面的用例永远拿不到新结果。

@@ -62,29 +62,42 @@ class _LyricAnimationSettingsPageState extends State<LyricAnimationSettingsPage>
   @override
   Widget build(BuildContext context) {
     final prefs = LyricPreferences.instance;
-    return Scaffold(
-      appBar: AppBar(
-        leading: glassBackLeading(context),
-        title: const Text('歌词动画'),
-        actions: [
-          AppIconButton(
-            icon: const Icon(Icons.bookmarks_outlined),
-            tooltip: '动画预设',
-            onPressed: () => _openPresetSheet(context),
-          ),
-          AppIconButton(
-            icon: const Icon(Icons.restart_alt),
-            tooltip: '恢复本页默认',
-            onPressed: () => _confirmResetAll(context, prefs),
-          ),
-        ],
+    // 毛玻璃顶栏（与液态玻璃互斥，共用底栏的毛玻璃开关）：透明栏体 + 模糊
+    // 背景层；参数列表顶部让出顶栏高度，滚动内容从模糊栏下穿过。
+    final bool frost = !glassAppBarFloats() && frostAppBarFloats(context);
+    final double topInset = frost ? glassTopContentInset(context) : 0;
+    final List<Widget> actions = [
+      AppIconButton(
+        icon: const Icon(Icons.bookmarks_outlined),
+        tooltip: '动画预设',
+        onPressed: () => _openPresetSheet(context),
       ),
+      AppIconButton(
+        icon: const Icon(Icons.restart_alt),
+        tooltip: '恢复本页默认',
+        onPressed: () => _confirmResetAll(context, prefs),
+      ),
+    ];
+    return Scaffold(
+      extendBodyBehindAppBar: frost,
+      appBar: frost
+          ? glassAppBar(
+              context,
+              leading: glassBackLeading(context),
+              title: const Text('歌词动画'),
+              actions: actions,
+            )
+          : AppBar(
+              leading: glassBackLeading(context),
+              title: const Text('歌词动画'),
+              actions: actions,
+            ),
       body: ContentWidth(
         child: AnimatedBuilder(
         animation: prefs,
         builder: (context, _) {
           return ListView(
-            padding: const EdgeInsets.symmetric(vertical: 8),
+            padding: EdgeInsets.fromLTRB(0, 8 + topInset, 0, 8),
             children: [
               _buildSliderTile<double>(
                 prefs: prefs,

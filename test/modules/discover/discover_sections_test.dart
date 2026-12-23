@@ -177,9 +177,10 @@ void main() {
     final albums = tester.getRect(_cell(DiscoverSection.newAlbums));
     // 整行 FM 占满内容宽（左右各 16 页边距）。
     expect(tester.getSize(_cell(DiscoverSection.personalFm)).width, 1200 - 32);
-    // 四个 wide 档：每行两个，各占一半内容宽（减去间距）。
-    expect(daily.width, closeTo((1200 - 32 - 12) / 2, 0.01));
-    expect(home.width, closeTo((1200 - 32 - 12) / 2, 0.01));
+    // 四个 wide 档：每行两个；格宽 = (宽 - 左右各 32 - 间距 12×3) / 4，
+    // wide 2×1 = 格宽×2 + 间距 12。
+    expect(daily.width, closeTo((1200 - 64 - 36) / 4 * 2 + 12, 0.01));
+    expect(home.width, closeTo((1200 - 64 - 36) / 4 * 2 + 12, 0.01));
     // 新默认顺序 FM/每日/新歌/新碟/刷歌 → 两两一行。
     expect(daily.top, songs.top);
     expect(albums.top, home.top);
@@ -217,7 +218,7 @@ void main() {
     expect(card.left, 16);
     expect(_cell(DiscoverSection.discoveryCards), findsNothing);
     expect(tester.getRect(_cell(DiscoverSection.conceptNewSong)).width,
-        closeTo((1200 - 32 - 12) / 2, 0.01));
+        closeTo((1200 - 64 - 36) / 4 * 2 + 12, 0.01));
     expect(tester.takeException(), isNull);
   });
 
@@ -233,7 +234,7 @@ void main() {
     expect(_cell(DiscoverSection.homeDiscover), findsNothing);
     // wide 2×1 在 390 宽下占内容宽的一半（四列网格的两列）。
     expect(tester.getSize(_cell(DiscoverSection.daily)).width,
-        closeTo((390 - 32 - 36) / 4 * 2 + 12, 0.01));
+        closeTo((390 - 64 - 36) / 4 * 2 + 12, 0.01));
     expect(tester.getRect(_cell(DiscoverSection.newSongs)).top,
         tester.getRect(_cell(DiscoverSection.daily)).top);
     expect(tester.getSize(_cell(DiscoverSection.personalFm)).width, 390 - 32);

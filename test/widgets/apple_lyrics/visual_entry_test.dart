@@ -5,6 +5,9 @@
 /// 数值参照 LyricKt `LyricTimelineTest.kt` 的对应断言。
 library;
 
+import 'visual_entry_above_color_cases.dart';
+import 'visual_entry_blur_regression_cases.dart';
+import 'visual_entry_crossfade_cases.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:md3music/widgets/apple_lyrics/apple_lyrics_view.dart';
 import 'package:md3music/widgets/apple_lyrics/models/lyric_line.dart';
@@ -98,5 +101,11 @@ void main() {
       // 行1：2000 - 600 = 1400 > 人声结束 1200 → 1400
       expect(times[1], 1400);
     });
+  });
+
+  group('视图级视觉入场回归', () {
+    registerVisualEntryBlurRegressionTests();
+    registerVisualEntryCrossfadeTests();
+    registerVisualEntryAboveColorTests();
   });
 }

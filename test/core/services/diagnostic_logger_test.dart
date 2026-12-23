@@ -96,6 +96,7 @@ void main() {
 
   test('捕获 debugPrint 输出', () async {
     await DiagnosticLogger.instance.init(dir: tempDir);
+    // test-hygiene: allow-print: debugPrint 本身是被测输入，用于验证日志捕获
     debugPrint('captured-by-logger');
     await DiagnosticLogger.instance.flush();
     final content = await File('${tempDir.path}/app.log').readAsString();

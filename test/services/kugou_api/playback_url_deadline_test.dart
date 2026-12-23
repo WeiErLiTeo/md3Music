@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:md3music/services/kugou_api/kugou_api_client.dart';
 import 'package:md3music/services/kugou_api/kugou_endpoints.dart';
+import 'package:md3music/services/kugou_api/kugou_models.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -113,6 +115,62 @@ void main() {
     expect(requests, 1);
     expect(failures, [PlaybackUrlLocalFailure.serverUnavailable]);
   });
+
+  test('降级取链重建结果保留上游响度字段并按 url 入缓存', () async {
+    SharedPreferences.setMockInitialValues({});
+    kugouUrlLoudness.clear();
+    addTearDown(kugouUrlLoudness.clear);
+    const url = 'https://media.example/loudness.mp3';
+    client.dio.httpClientAdapter = _JsonAdapter({
+      'status': 1,
+      'url': url,
+      'bitRate': 128000,
+      'fileSize': 4096,
+      'timeLength': 200,
+      'quality': '128',
+      'volume': -8.9,
+      'volume_peak': 2.5,
+      'volume_gain': 0,
+    });
+
+    final result = await client.getSongUrlWithFallback(
+      'fixture-hash',
+      quality: '128',
+      totalTimeout: const Duration(seconds: 2),
+    );
+
+    expect(result, isNotNull);
+    expect(result!.url, url);
+    expect(result.volumeLufs, -8.9);
+    expect(result.volumePeakDb, 2.5);
+    expect(result.volumeGainDb, 0.0);
+    expect(loudnessForUrl(url)?.lufs, -8.9);
+    expect(loudnessForUrl(url)?.peak, 2.5);
+  });
+}
+
+class _JsonAdapter implements HttpClientAdapter {
+  _JsonAdapter(this.body);
+
+  final Map<String, dynamic> body;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    return ResponseBody.fromString(
+      jsonEncode(body),
+      200,
+      headers: const {
+        'content-type': ['application/json'],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
 }
 
 class _HangingAdapter implements HttpClientAdapter {

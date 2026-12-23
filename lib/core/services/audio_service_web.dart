@@ -276,6 +276,8 @@ class AudioService {
 
   Stream<bool> get crossfadingStream => const Stream.empty();
 
+  Duration get preparedCrossfadeStart => Duration.zero;
+
   Future<bool> prepareCrossfade(
     String url, {
     double speed = 1.0,
@@ -285,6 +287,8 @@ class AudioService {
     String? artUri,
     double? loudnessLufs,
     double? loudnessPeakDb,
+    double automixRate = 1.0,
+    Duration incomingStart = Duration.zero,
   }) async => false;
 
   void discardPreparedCrossfade() {}
@@ -292,6 +296,11 @@ class AudioService {
   Future<void> startCrossfade({
     required Duration duration,
     required double targetVolume,
+    double outgoingRateEnd = 1.0,
+    double incomingRateStart = 1.0,
+    double userSpeed = 1.0,
+    bool automixEq = false,
+    bool phaseLockEnabled = false,
     void Function()? onCrossover,
   }) async {}
 

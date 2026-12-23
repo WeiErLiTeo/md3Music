@@ -144,10 +144,6 @@ void main() {
       availableWidth,
       balanced: true,
     );
-    // 实测打印：确认 Ahem 下 20 字 / 可用宽 252 的 DP 分组
-    // ignore: avoid_print
-    print('[MDWrap] rowTexts=${plan.rowTexts} widths=${plan.rowWidths} '
-        'count=${plan.rowCount} fontSize=${prefs.fontSize}');
     // Ahem 22/字、可用宽 252 → 每行最多 11 字：贪心切成 11+9，平衡拉平成 10+10
     expect(plan.rowTexts, <String>['这是一段足够长的中文', '歌词用于测试平衡换行']);
 

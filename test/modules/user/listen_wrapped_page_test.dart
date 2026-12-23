@@ -11,6 +11,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'package:md3music/data/db/listen_stats_db.dart';
 import 'package:md3music/modules/user/listen_wrapped_page.dart';
+import 'package:md3music/modules/user/listening_rewind/listening_rewind_artwork.dart';
 import 'package:md3music/modules/user/listening_rewind/listening_rewind_page.dart';
 import 'package:md3music/modules/share/share_card_visuals.dart';
 import 'package:md3music/services/kugou_api/kugou_api_client.dart';
@@ -23,6 +24,16 @@ import '../../test_helpers/fake_secure_storage.dart';
 /// 断言参考库 Mornye 的沉浸式故事页：年度标题、条件裁剪页数、键盘/滚轮翻页、
 /// 年份回落、空态、自动推进与减弱动效、入口时段弹层。
 void main() {
+  // 测试中禁用在线补全，避免访问本地不存在的内置服务产生挂起定时器。
+  ListeningRewindArtworkResolver offlineResolver() =>
+      ListeningRewindArtworkResolver(
+        historyLoader: () async => const [],
+        detailsFetcher: (_) async => const {},
+        songCoverSearcher: (_, _) async => null,
+        artistAvatarFetcher: (_) async => null,
+        onlineEnabled: () => false,
+      );
+
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
   databaseFactory = databaseFactoryFfi;
@@ -151,7 +162,9 @@ void main() {
 
   Future<void> pumpPage(WidgetTester tester) async {
     await tester.pumpWidget(
-      MaterialApp(home: ListenWrappedPage(db: db)),
+      MaterialApp(
+        home: ListenWrappedPage(db: db, artworkResolver: offlineResolver()),
+      ),
     );
     await tester.pump();
   }
@@ -315,7 +328,11 @@ void main() {
             body: Center(
               child: TextButton(
                 key: const ValueKey<String>('open_rewind_entry'),
-                onPressed: () => showListeningRewind(context, db: db),
+                onPressed: () => showListeningRewind(
+                  context,
+                  db: db,
+                  artworkResolver: offlineResolver(),
+                ),
                 child: const Text('打开回顾'),
               ),
             ),
@@ -399,7 +416,7 @@ void main() {
           data: MediaQuery.of(context).copyWith(disableAnimations: true),
           child: child!,
         ),
-        home: ListenWrappedPage(db: db),
+        home: ListenWrappedPage(db: db, artworkResolver: offlineResolver()),
       ),
     );
     await tester.pump();
@@ -425,7 +442,7 @@ void main() {
           ),
           child: child!,
         ),
-        home: ListenWrappedPage(db: db),
+        home: ListenWrappedPage(db: db, artworkResolver: offlineResolver()),
       ),
     );
     await tester.pump();

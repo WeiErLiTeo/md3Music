@@ -32,6 +32,106 @@ AutomixAnalysis _a({
 const userFade = Duration(seconds: 8);
 
 void main() {
+  group('planAutomix 入场首拍对齐（P0-1）', () {
+    test('beatmatch：incomingStart 取 incoming 首拍', () {
+      final p = planAutomix(
+        outgoing: _a(bpm: 120),
+        incoming: _a(bpm: 120, first: 0.35),
+        position: const Duration(seconds: 100),
+        duration: const Duration(seconds: 200),
+        userFade: userFade,
+        incomingDuration: const Duration(seconds: 180),
+      );
+      expect(p.strategy, AutomixStrategy.beatmatch);
+      expect(p.incomingStart, const Duration(milliseconds: 350));
+    });
+
+    test('首拍超过 min(12s, 10% 曲长) → gradualBlend 且不跳过前奏', () {
+      final byLength = planAutomix(
+        outgoing: _a(bpm: 120),
+        incoming: _a(bpm: 120, first: 3.5),
+        position: const Duration(seconds: 100),
+        duration: const Duration(seconds: 200),
+        userFade: userFade,
+        incomingDuration: const Duration(seconds: 30),
+      );
+      // 30s 的 10% = 3s < 3.5s
+      expect(byLength.strategy, AutomixStrategy.gradualBlend);
+      expect(byLength.incomingStart, Duration.zero);
+      expect(byLength.incomingRate, 1.0);
+      expect(byLength.outgoingRateEnd, 1.0);
+      expect(byLength.downgradeReason, 'longIntro');
+
+      final byDefaultCap = planAutomix(
+        outgoing: _a(bpm: 120),
+        incoming: _a(bpm: 120, first: 12.5),
+        position: const Duration(seconds: 100),
+        duration: const Duration(seconds: 200),
+        userFade: userFade,
+      );
+      expect(byDefaultCap.strategy, AutomixStrategy.gradualBlend);
+      expect(byDefaultCap.incomingStart, Duration.zero);
+    });
+
+    test('gradualBlend / fallback 恒从 0s 入场', () {
+      final blend = planAutomix(
+        outgoing: _a(bpm: 120),
+        incoming: _a(bpm: 200, first: 0.4),
+        position: const Duration(seconds: 100),
+        duration: const Duration(seconds: 200),
+        userFade: userFade,
+      );
+      expect(blend.strategy, AutomixStrategy.gradualBlend);
+      expect(blend.incomingStart, Duration.zero);
+
+      final fallback = planAutomix(
+        outgoing: _a(bpm: 120),
+        incoming: _a(conf: 0.1, first: 0.4),
+        position: const Duration(seconds: 100),
+        duration: const Duration(seconds: 200),
+        userFade: userFade,
+      );
+      expect(fallback.strategy, AutomixStrategy.fallback);
+      expect(fallback.incomingStart, Duration.zero);
+    });
+
+    test('迟到压缩保留 incomingStart / 分数 / 降级原因', () {
+      const plan = AutomixPlan(
+        strategy: AutomixStrategy.beatmatch,
+        fadeDuration: Duration(seconds: 8),
+        fadeStartPosition: Duration(seconds: 192),
+        incomingRate: 1.02,
+        outgoingRateEnd: 1 / 1.02,
+        incomingStart: Duration(milliseconds: 420),
+        score: 0.8,
+        candidateCount: 4,
+        downgradeReason: null,
+      );
+      final fitted = shrinkAutomixPlanToRemaining(
+        plan,
+        position: const Duration(seconds: 194),
+        remaining: const Duration(seconds: 6),
+      );
+      expect(fitted, isNotNull);
+      expect(fitted!.fadeStartPosition, const Duration(seconds: 194));
+      expect(fitted.fadeDuration, lessThan(plan.fadeDuration));
+      expect(fitted.incomingStart, const Duration(milliseconds: 420));
+      expect(fitted.incomingRate, 1.02);
+      expect(fitted.outgoingRateEnd, 1 / 1.02);
+      expect(fitted.score, 0.8);
+      expect(fitted.candidateCount, 4);
+
+      expect(
+        shrinkAutomixPlanToRemaining(
+          plan,
+          position: const Duration(seconds: 198),
+          remaining: const Duration(seconds: 2),
+        ),
+        isNull,
+      );
+    });
+  });
+
   group('planAutomix 回退', () {
     test('任一侧分析缺失 → fallback，时长 = 用户设置', () {
       final p = planAutomix(

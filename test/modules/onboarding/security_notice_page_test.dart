@@ -49,7 +49,7 @@ void main() {
     // 账号与登录：官方接口规范 + 本地加盐加密 + 不保存密码 + 只存凭证
     expect(find.textContaining('KUGOU 官方登录接口规范'), findsOneWidget);
     expect(find.textContaining('本地加盐、加密后传输至官方'), findsOneWidget);
-    expect(find.textContaining('盐与公钥均由官方方法加密'), findsOneWidget);
+    expect(find.textContaining('盐与公钥均由官方相同方法加密'), findsOneWidget);
     expect(find.textContaining('账号密码仅用于该登录接口，不予保存'), findsOneWidget);
     expect(find.textContaining('本地仅存储登录凭证'), findsOneWidget);
 
@@ -57,7 +57,7 @@ void main() {
     expect(find.textContaining('zzyoxml/MD3Music'), findsOneWidget);
     expect(find.textContaining('请勿下载非可信渠道版本'), findsOneWidget);
     expect(find.textContaining('避免下载到恶意程序'), findsOneWidget);
-    expect(find.text('如果你是付费下载的，那你被骗了！'), findsOneWidget);
+    expect(find.textContaining('如果你是付费下载的，那你被骗了'), findsOneWidget);
   });
 
   testWidgets('取消勾选后「下一步」仍可点，按下即自动补勾并继续', (tester) async {

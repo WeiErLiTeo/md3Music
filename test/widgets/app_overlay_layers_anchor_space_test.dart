@@ -72,7 +72,9 @@ void main() {
   test('顶层悬浮层组仍包在透明 Material 内（InkWell 需要 Material 祖先）', () {
     final start = code.indexOf('WindowsWindowFrame(');
     final end = matchingParen(code, start + 'WindowsWindowFrame'.length);
-    final groupStart = code.indexOf('const Positioned.fill(', end);
+    // 浮层 Stack 内含条件子项（`if (Platform.isWindows) ...`），整体不可再 const；
+    // 断言钉的是「Positioned.fill 透明 Material 包裹浮层组」这条结构，不锁定 const 关键字。
+    final groupStart = code.indexOf('Positioned.fill(', end);
     expect(groupStart, greaterThan(end), reason: '未找到浮层组的 Positioned.fill');
 
     final groupEnd = code.indexOf('PlayNextFlightLayer(', groupStart);

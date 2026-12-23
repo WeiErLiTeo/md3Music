@@ -28,6 +28,7 @@ import 'core/glass/glass_localizations.dart';
 import 'core/glass/glass_mode.dart';
 import 'core/glass/glass_style.dart';
 import 'core/layout/adaptive_navigator.dart';
+import 'core/layout/bottom_chrome_frost.dart';
 import 'core/layout/desktop_shell.dart';
 import 'core/layout/ime_collapse.dart';
 import 'core/layout/page_layout.dart';
@@ -64,6 +65,7 @@ import 'core/theme/app_theme.dart';
 import 'core/theme/motion_constants.dart';
 import 'core/utils/artwork_color_extractor.dart';
 import 'core/utils/app_toast.dart';
+import 'core/widgets/animated_nav_icon.dart';
 import 'core/widgets/app_background.dart';
 import 'core/widgets/desktop_input_layer.dart';
 import 'core/widgets/desktop_playback_keys.dart';
@@ -1093,16 +1095,28 @@ class _AppViewState extends State<_AppView> {
         // 档位（标准/极致/自定义）与自定义覆盖一起订阅：设置页切换或拖动参数时
         // 即时重建玻璃宿主。自定义档的参数面板在任何档位都能调，数据持久保留，
         // 仅自定义档生效（非自定义档由 glassPillStyleOf 忽略）。
+        //
+        // 毛玻璃顶栏作用域挂在 Navigator 之上（MaterialApp.builder 的 child 就是
+        // Navigator）：这样 push 到根导航的二级页面（设置 / 歌单 / 详情等）也在
+        // 同一作用域内，开关打开时其顶栏同样走毛玻璃浮顶栏形态。紧凑布局内层
+        // ResponsiveScaffold 还有一层 active=frost 的 Scope 覆盖（沉浸 / 横屏
+        // rail / 常驻条形态以它为准），进入二级页时只看这层全局口径。
         return ListenableBuilder(
           listenable: Listenable.merge([
             kLiquidGlassEnabled,
             kGlassTier,
             kGlassStyleOverrides,
+            kBottomChromeBlurEnabled,
+            kSecondaryPlayerEnabled,
+            kDesktopModeEnabled,
           ]),
-          builder: (context, child) => GlassLayer(
-            enabled: kLiquidGlassEnabled.value,
-            tier: kGlassTier.value,
-            child: child!,
+          builder: (context, child) => BottomChromeFrostScope(
+            active: bottomChromeBlurActive,
+            child: GlassLayer(
+              enabled: kLiquidGlassEnabled.value,
+              tier: kGlassTier.value,
+              child: child!,
+            ),
           ),
           child: content,
         );
@@ -1641,14 +1655,23 @@ class _MainLayoutState extends State<_MainLayout>
   }
 
   /// 根据 tab id 获取对应的 NavigationDestination 图标。
-  /// 不使用 selectedIcon（Flutter 原生内部为硬切，无过渡动画），
-  /// 改由 _AnimatedTabIcon 在选中变化时做缩放弹跳，使切换更生动。
+  ///
+  /// 图标用 [AnimatedNavIcon]：未选中显示描边图标，选中后切到填充图标并播一次
+  /// 入场动效（参考 Mornye 的 BouncingIcon / SlidingIcon / SpinIcon：默认
+  /// bounce；`library` 用 slide；`settings` 用 spin）。胶囊由
+  /// `responsive_layout.dart` 的 `_CapsuleBounce` 负责（两处口径互指，改任一处
+  /// 先看另一处）。
+  ///
+  /// 不使用 NavigationDestination.selectedIcon（Flutter 原生内部是硬切，且
+  /// `ResponsiveScaffold` 的底栏只读 `icon`/`label` 自建 destination）。
+  /// 文字行为由 `NavigationBarThemeData.labelBehavior` 控制；`label` 传真实
+  /// 标题，既用于显示也用于无障碍朗读。
   NavigationDestination _buildDestination(TabItem tab, int index) {
     final isSelected = index == _selectedIndex;
     switch (tab.id) {
       case 'launchpad':
         return NavigationDestination(
-          icon: _AnimatedTabIcon(
+          icon: AnimatedNavIcon(
             selected: isSelected,
             outlinedIcon: Icons.grid_view_outlined,
             filledIcon: Icons.grid_view,
@@ -1657,7 +1680,7 @@ class _MainLayoutState extends State<_MainLayout>
         );
       case 'discover':
         return NavigationDestination(
-          icon: _AnimatedTabIcon(
+          icon: AnimatedNavIcon(
             selected: isSelected,
             outlinedIcon: Icons.explore_outlined,
             filledIcon: Icons.explore,
@@ -1666,7 +1689,7 @@ class _MainLayoutState extends State<_MainLayout>
         );
       case 'coverflow':
         return NavigationDestination(
-          icon: _AnimatedTabIcon(
+          icon: AnimatedNavIcon(
             selected: isSelected,
             outlinedIcon: Icons.album_outlined,
             filledIcon: Icons.album,
@@ -1675,16 +1698,17 @@ class _MainLayoutState extends State<_MainLayout>
         );
       case 'library':
         return NavigationDestination(
-          icon: _AnimatedTabIcon(
+          icon: AnimatedNavIcon(
             selected: isSelected,
             outlinedIcon: Icons.library_music_outlined,
             filledIcon: Icons.library_music,
+            motion: NavIconMotion.slide,
           ),
           label: tab.label,
         );
       case 'favorites':
         return NavigationDestination(
-          icon: _AnimatedTabIcon(
+          icon: AnimatedNavIcon(
             selected: isSelected,
             outlinedIcon: Icons.favorite_outline,
             filledIcon: Icons.favorite,
@@ -1693,7 +1717,7 @@ class _MainLayoutState extends State<_MainLayout>
         );
       case 'fm':
         return NavigationDestination(
-          icon: _AnimatedTabIcon(
+          icon: AnimatedNavIcon(
             selected: isSelected,
             outlinedIcon: Icons.radio_outlined,
             filledIcon: Icons.radio,
@@ -1702,7 +1726,7 @@ class _MainLayoutState extends State<_MainLayout>
         );
       case 'search':
         return NavigationDestination(
-          icon: _AnimatedTabIcon(
+          icon: AnimatedNavIcon(
             selected: isSelected,
             outlinedIcon: Icons.search_outlined,
             filledIcon: Icons.search,
@@ -1711,7 +1735,7 @@ class _MainLayoutState extends State<_MainLayout>
         );
       case 'charts':
         return NavigationDestination(
-          icon: _AnimatedTabIcon(
+          icon: AnimatedNavIcon(
             selected: isSelected,
             outlinedIcon: Icons.leaderboard_outlined,
             filledIcon: Icons.leaderboard,
@@ -1720,7 +1744,7 @@ class _MainLayoutState extends State<_MainLayout>
         );
       case 'ip':
         return NavigationDestination(
-          icon: _AnimatedTabIcon(
+          icon: AnimatedNavIcon(
             selected: isSelected,
             outlinedIcon: Icons.edit_note_outlined,
             filledIcon: Icons.edit_note,
@@ -1729,7 +1753,7 @@ class _MainLayoutState extends State<_MainLayout>
         );
       case 'recognition':
         return NavigationDestination(
-          icon: _AnimatedTabIcon(
+          icon: AnimatedNavIcon(
             selected: isSelected,
             outlinedIcon: Icons.mic_none_outlined,
             filledIcon: Icons.mic,
@@ -1738,7 +1762,7 @@ class _MainLayoutState extends State<_MainLayout>
         );
       case 'audiobook':
         return NavigationDestination(
-          icon: _AnimatedTabIcon(
+          icon: AnimatedNavIcon(
             selected: isSelected,
             outlinedIcon: Icons.auto_stories_outlined,
             filledIcon: Icons.auto_stories,
@@ -1747,7 +1771,7 @@ class _MainLayoutState extends State<_MainLayout>
         );
       case 'scene':
         return NavigationDestination(
-          icon: _AnimatedTabIcon(
+          icon: AnimatedNavIcon(
             selected: isSelected,
             outlinedIcon: Icons.landscape_outlined,
             filledIcon: Icons.landscape,
@@ -1756,7 +1780,7 @@ class _MainLayoutState extends State<_MainLayout>
         );
       case 'channel':
         return NavigationDestination(
-          icon: _AnimatedTabIcon(
+          icon: AnimatedNavIcon(
             selected: isSelected,
             outlinedIcon: Icons.podcasts_outlined,
             filledIcon: Icons.podcasts,
@@ -1765,7 +1789,7 @@ class _MainLayoutState extends State<_MainLayout>
         );
       case 'radio':
         return NavigationDestination(
-          icon: _AnimatedTabIcon(
+          icon: AnimatedNavIcon(
             selected: isSelected,
             outlinedIcon: Icons.cell_tower_outlined,
             filledIcon: Icons.cell_tower,
@@ -1774,7 +1798,7 @@ class _MainLayoutState extends State<_MainLayout>
         );
       case 'sheet':
         return NavigationDestination(
-          icon: _AnimatedTabIcon(
+          icon: AnimatedNavIcon(
             selected: isSelected,
             outlinedIcon: Icons.queue_music_outlined,
             filledIcon: Icons.queue_music,
@@ -1783,7 +1807,7 @@ class _MainLayoutState extends State<_MainLayout>
         );
       case 'brush':
         return NavigationDestination(
-          icon: _AnimatedTabIcon(
+          icon: AnimatedNavIcon(
             selected: isSelected,
             outlinedIcon: Icons.swipe_outlined,
             filledIcon: Icons.swipe,
@@ -1792,7 +1816,7 @@ class _MainLayoutState extends State<_MainLayout>
         );
       case 'listen_together':
         return NavigationDestination(
-          icon: _AnimatedTabIcon(
+          icon: AnimatedNavIcon(
             selected: isSelected,
             outlinedIcon: Icons.groups_outlined,
             filledIcon: Icons.groups,
@@ -1801,16 +1825,17 @@ class _MainLayoutState extends State<_MainLayout>
         );
       case 'settings':
         return NavigationDestination(
-          icon: _AnimatedTabIcon(
+          icon: AnimatedNavIcon(
             selected: isSelected,
             outlinedIcon: Icons.settings_outlined,
             filledIcon: Icons.settings,
+            motion: NavIconMotion.spin,
           ),
           label: tab.label,
         );
       case 'user':
         return NavigationDestination(
-          icon: _AnimatedTabIcon(
+          icon: AnimatedNavIcon(
             selected: isSelected,
             outlinedIcon: Icons.person_outlined,
             filledIcon: Icons.person,
@@ -1819,7 +1844,7 @@ class _MainLayoutState extends State<_MainLayout>
         );
       default:
         return NavigationDestination(
-          icon: _AnimatedTabIcon(
+          icon: AnimatedNavIcon(
             selected: isSelected,
             outlinedIcon: Icons.circle_outlined,
             filledIcon: Icons.circle,
@@ -1830,6 +1855,9 @@ class _MainLayoutState extends State<_MainLayout>
   }
 
   NavigationRailDestination _buildRailDestination(TabItem tab) {
+    // 选中态图标同样用 [AnimatedNavIcon]（NavigationRail / 桌面侧栏 / TV 只在选中时
+    // 挂载 selectedIcon，挂载即播一次入场弹跳；动效类型与 [_buildDestination] 一致）。
+    //
     // 横屏侧栏文字跟随设置页「底部导航栏文字」三档：由
     // CompactNavigationRail 按 labelBehavior 决定是否渲染。这里始终传真实标题
     //（与底部 NavigationBar 一致；仅图标模式下文字被隐藏，label 仍用于无障碍朗读）。
@@ -1838,121 +1866,203 @@ class _MainLayoutState extends State<_MainLayout>
       case 'launchpad':
         return NavigationRailDestination(
           icon: const Icon(Icons.grid_view_outlined),
-          selectedIcon: const Icon(Icons.grid_view),
+          selectedIcon: AnimatedNavIcon(
+            selected: true,
+            outlinedIcon: Icons.grid_view_outlined,
+            filledIcon: Icons.grid_view,
+          ),
           label: label,
         );
       case 'discover':
         return NavigationRailDestination(
           icon: const Icon(Icons.explore_outlined),
-          selectedIcon: const Icon(Icons.explore),
+          selectedIcon: AnimatedNavIcon(
+            selected: true,
+            outlinedIcon: Icons.explore_outlined,
+            filledIcon: Icons.explore,
+          ),
           label: label,
         );
       case 'coverflow':
         return NavigationRailDestination(
           icon: const Icon(Icons.album_outlined),
-          selectedIcon: const Icon(Icons.album),
+          selectedIcon: AnimatedNavIcon(
+            selected: true,
+            outlinedIcon: Icons.album_outlined,
+            filledIcon: Icons.album,
+          ),
           label: label,
         );
       case 'library':
         return NavigationRailDestination(
           icon: const Icon(Icons.library_music_outlined),
-          selectedIcon: const Icon(Icons.library_music),
+          selectedIcon: AnimatedNavIcon(
+            selected: true,
+            outlinedIcon: Icons.library_music_outlined,
+            filledIcon: Icons.library_music,
+            motion: NavIconMotion.slide,
+          ),
           label: label,
         );
       case 'favorites':
         return NavigationRailDestination(
           icon: const Icon(Icons.favorite_outline),
-          selectedIcon: const Icon(Icons.favorite),
+          selectedIcon: AnimatedNavIcon(
+            selected: true,
+            outlinedIcon: Icons.favorite_outline,
+            filledIcon: Icons.favorite,
+          ),
           label: label,
         );
       case 'fm':
         return NavigationRailDestination(
           icon: const Icon(Icons.radio_outlined),
-          selectedIcon: const Icon(Icons.radio),
+          selectedIcon: AnimatedNavIcon(
+            selected: true,
+            outlinedIcon: Icons.radio_outlined,
+            filledIcon: Icons.radio,
+          ),
           label: label,
         );
       case 'search':
         return NavigationRailDestination(
           icon: const Icon(Icons.search_outlined),
-          selectedIcon: const Icon(Icons.search),
+          selectedIcon: AnimatedNavIcon(
+            selected: true,
+            outlinedIcon: Icons.search_outlined,
+            filledIcon: Icons.search,
+          ),
           label: label,
         );
       case 'charts':
         return NavigationRailDestination(
           icon: const Icon(Icons.leaderboard_outlined),
-          selectedIcon: const Icon(Icons.leaderboard),
+          selectedIcon: AnimatedNavIcon(
+            selected: true,
+            outlinedIcon: Icons.leaderboard_outlined,
+            filledIcon: Icons.leaderboard,
+          ),
           label: label,
         );
       case 'ip':
         return NavigationRailDestination(
           icon: const Icon(Icons.edit_note_outlined),
-          selectedIcon: const Icon(Icons.edit_note),
+          selectedIcon: AnimatedNavIcon(
+            selected: true,
+            outlinedIcon: Icons.edit_note_outlined,
+            filledIcon: Icons.edit_note,
+          ),
           label: label,
         );
       case 'recognition':
         return NavigationRailDestination(
           icon: const Icon(Icons.mic_none_outlined),
-          selectedIcon: const Icon(Icons.mic),
+          selectedIcon: AnimatedNavIcon(
+            selected: true,
+            outlinedIcon: Icons.mic_none_outlined,
+            filledIcon: Icons.mic,
+          ),
           label: label,
         );
       case 'audiobook':
         return NavigationRailDestination(
           icon: const Icon(Icons.auto_stories_outlined),
-          selectedIcon: const Icon(Icons.auto_stories),
+          selectedIcon: AnimatedNavIcon(
+            selected: true,
+            outlinedIcon: Icons.auto_stories_outlined,
+            filledIcon: Icons.auto_stories,
+          ),
           label: label,
         );
       case 'scene':
         return NavigationRailDestination(
           icon: const Icon(Icons.landscape_outlined),
-          selectedIcon: const Icon(Icons.landscape),
+          selectedIcon: AnimatedNavIcon(
+            selected: true,
+            outlinedIcon: Icons.landscape_outlined,
+            filledIcon: Icons.landscape,
+          ),
           label: label,
         );
       case 'channel':
         return NavigationRailDestination(
           icon: const Icon(Icons.podcasts_outlined),
-          selectedIcon: const Icon(Icons.podcasts),
+          selectedIcon: AnimatedNavIcon(
+            selected: true,
+            outlinedIcon: Icons.podcasts_outlined,
+            filledIcon: Icons.podcasts,
+          ),
           label: label,
         );
       case 'radio':
         return NavigationRailDestination(
           icon: const Icon(Icons.cell_tower_outlined),
-          selectedIcon: const Icon(Icons.cell_tower),
+          selectedIcon: AnimatedNavIcon(
+            selected: true,
+            outlinedIcon: Icons.cell_tower_outlined,
+            filledIcon: Icons.cell_tower,
+          ),
           label: label,
         );
       case 'sheet':
         return NavigationRailDestination(
           icon: const Icon(Icons.queue_music_outlined),
-          selectedIcon: const Icon(Icons.queue_music),
+          selectedIcon: AnimatedNavIcon(
+            selected: true,
+            outlinedIcon: Icons.queue_music_outlined,
+            filledIcon: Icons.queue_music,
+          ),
           label: label,
         );
       case 'brush':
         return NavigationRailDestination(
           icon: const Icon(Icons.swipe_outlined),
-          selectedIcon: const Icon(Icons.swipe),
+          selectedIcon: AnimatedNavIcon(
+            selected: true,
+            outlinedIcon: Icons.swipe_outlined,
+            filledIcon: Icons.swipe,
+          ),
           label: label,
         );
       case 'listen_together':
         return NavigationRailDestination(
           icon: const Icon(Icons.groups_outlined),
-          selectedIcon: const Icon(Icons.groups),
+          selectedIcon: AnimatedNavIcon(
+            selected: true,
+            outlinedIcon: Icons.groups_outlined,
+            filledIcon: Icons.groups,
+          ),
           label: label,
         );
       case 'settings':
         return NavigationRailDestination(
           icon: const Icon(Icons.settings_outlined),
-          selectedIcon: const Icon(Icons.settings),
+          selectedIcon: AnimatedNavIcon(
+            selected: true,
+            outlinedIcon: Icons.settings_outlined,
+            filledIcon: Icons.settings,
+            motion: NavIconMotion.spin,
+          ),
           label: label,
         );
       case 'user':
         return NavigationRailDestination(
           icon: const Icon(Icons.person_outlined),
-          selectedIcon: const Icon(Icons.person),
+          selectedIcon: AnimatedNavIcon(
+            selected: true,
+            outlinedIcon: Icons.person_outlined,
+            filledIcon: Icons.person,
+          ),
           label: label,
         );
       default:
         return NavigationRailDestination(
           icon: const Icon(Icons.circle_outlined),
-          selectedIcon: const Icon(Icons.circle),
+          selectedIcon: AnimatedNavIcon(
+            selected: true,
+            outlinedIcon: Icons.circle_outlined,
+            filledIcon: Icons.circle,
+          ),
           label: label,
         );
     }
@@ -2294,6 +2404,13 @@ class _MainLayoutState extends State<_MainLayout>
     // ResponsiveScaffold 的 scrollCollapseEnabled 这一个入参）。
     kMiniPlayerScrollSinkEnabled.addListener(_onNavBarScrollCollapseChanged);
     unawaited(_loadMiniPlayerScrollSinkEnabled());
+    // 底部导航栏 + 常驻 MiniPlayer 毛玻璃模糊（默认关）：本 State 的 build 里
+    // 直接读 [bottomChromeBlurActive] 决定是否走毛玻璃底栏，切换后需重建
+    // （与 kHideNavBarOnSecondaryPages 同模式）。液态玻璃 / 悬浮播放器开关也会
+    // 让它进退「生效」，一并监听。
+    kBottomChromeBlurEnabled.addListener(_onBottomChromeFrostChanged);
+    kSecondaryPlayerEnabled.addListener(_onBottomChromeFrostChanged);
+    kLiquidGlassEnabled.addListener(_onBottomChromeFrostChanged);
     // 封面流歌单源：启动时载入持久化值（封面流页自己订阅通知器）。
     unawaited(_loadCoverFlowSource());
     // 悬浮播放器停靠位：启动时载入持久化值；未设置过则按设备形态取默认。
@@ -2396,6 +2513,9 @@ class _MainLayoutState extends State<_MainLayout>
     kMiniPlayerScrollSinkEnabled.removeListener(
       _onNavBarScrollCollapseChanged,
     );
+    kBottomChromeBlurEnabled.removeListener(_onBottomChromeFrostChanged);
+    kSecondaryPlayerEnabled.removeListener(_onBottomChromeFrostChanged);
+    kLiquidGlassEnabled.removeListener(_onBottomChromeFrostChanged);
     shortcutTabRequest.removeListener(_handleShortcutTabRequest);
     externalMediaRequest.removeListener(_handleExternalMediaRequest);
     WidgetsBinding.instance.removeObserver(this);
@@ -2624,6 +2744,14 @@ class _MainLayoutState extends State<_MainLayout>
   }
 
   void _onNavBarScrollCollapseChanged() {
+    if (!mounted) return;
+    setState(() {});
+  }
+
+  /// 毛玻璃底栏相关开关（模糊开关 / 悬浮播放器 / 液态玻璃）变化：重建本 State，
+  /// 让 [bottomChromeBlurActive] 的进退即时反映到 ResponsiveScaffold 的
+  /// `bottomChromeLeading` 与 `_buildBody` 的组织方式上。
+  void _onBottomChromeFrostChanged() {
     if (!mounted) return;
     setState(() {});
   }
@@ -3149,6 +3277,10 @@ class _MainLayoutState extends State<_MainLayout>
         MediaQuery.orientationOf(context) == Orientation.landscape &&
         kCoverFlowImmersive.value;
     _syncImmersiveMode(immersive);
+    // 毛玻璃底栏（默认关）：只在常驻条形态、非液态玻璃、非桌面外壳、非 TV 下
+    // 生效；生效时把常驻 MiniPlayer 交给 ResponsiveScaffold 与导航栏合成一条
+    // 模糊栏（见 bottom_chrome_frost.dart）。沉浸态没有常驻条，不启用。
+    final bool frostBottomBar = bottomChromeBlurActive && !immersive;
 
     // 底栏形态目标会随「当前 tab / tab 配置 / 两个形态开关」变化，在帧末统一
     // 重算一次（幂等）。**必须排到帧末**：本 State 是浮层所在 Stack 的
@@ -3288,7 +3420,16 @@ class _MainLayoutState extends State<_MainLayout>
                   // 「此刻到底有没有胶囊」（无歌 / 车机 / 悬浮开关关 → 没有，
                   // Dock 独占一行居中，不留半行空白）。见 glass_wide_row.dart。
                   glassWideRowCapsulePresent: _glassRowCapsulePresent(immersive),
-                  body: _buildBody(context, visibleTabs, immersive),
+                  body: _buildBody(
+                    context,
+                    visibleTabs,
+                    immersive,
+                    // 毛玻璃底栏：body 只剩页面本体，常驻 MiniPlayer 经
+                    // bottomChromeLeading 交给壳层与导航栏合并（见下方注释）。
+                    frost: frostBottomBar,
+                  ),
+                  bottomChromeLeading:
+                      frostBottomBar ? _buildResidentMiniPlayer() : null,
                 ),
         ),
       ),
@@ -3975,8 +4116,9 @@ class _MainLayoutState extends State<_MainLayout>
   Widget _buildBody(
     BuildContext context,
     List<TabItem> visibleTabs,
-    bool immersive,
-  ) {
+    bool immersive, {
+    bool frost = false,
+  }) {
     // tv: 迷你播放器已移入顶部第一层（tv_shell.dart），底部常驻条与悬浮
     // 宿主整套退场；本地 API 故障只写后台诊断日志并自动重试。
     if (kTvBuild) {
@@ -3999,72 +4141,83 @@ class _MainLayoutState extends State<_MainLayout>
         ],
       );
     }
+    // 页面本体：本地 API 异常只记后台日志，由服务层自动重试。
+    // launcher 式背景：FullPlayer 展开期间内容区整体缩小（跟随拖动距离），
+    // 底栏与常驻 MiniPlayer 不参与——它们有各自的下沉/淡出动画。
+    final Widget pageArea = PageRevealBackdrop(
+      expansion: playerExpansion,
+      child: ResponsiveShell(
+        key: _responsiveShellKey,
+        visibleTabs: visibleTabs,
+        selectedIndex: _selectedIndex,
+        pageBuilder: _buildPageForTab,
+        persistentBarBuilder: (tabId) =>
+            PrimaryPagePersistentBar(tabId: tabId),
+        onSecondaryRouteChanged: _onSecondaryRouteChanged,
+        // 导航时刻的形态信号（见 _onPageRouteEvent 与
+        // ResponsiveShell.onPageRouteEvent 的说明）：底栏收起/常驻条隐藏
+        // 继续走上面那条推迟上报，两者解耦。
+        onPageRouteEvent: _onPageRouteEvent,
+      ),
+    );
     // 主页（一级页面）与二级页面统一由悬浮播放器承载：整段 body 包进宿主后，
-    // 开关开启时底部常驻 MiniPlayer 隐藏（下方 builder），避免两套播放器并存。
-    // 沉浸态（封面流全屏浏览）透传 immersive，宿主不渲染悬浮条，保持全屏无遮挡。
+    // 开关开启时底部常驻 MiniPlayer 隐藏（见 [_buildResidentMiniPlayer]），
+    // 避免两套播放器并存。沉浸态（封面流全屏浏览）透传 immersive，宿主不渲染
+    // 悬浮条，保持全屏无遮挡。
     return SecondaryMiniPlayerHost(
       ownsBottomBar: true,
       immersive: immersive,
       // 宿主按「标题左对齐」判据识别一级页面（不回缩），需要当前 tab id。
       tabId: _currentTabId(visibleTabs),
-      child: Column(
-        children: [
-          // 本地 API 异常只记后台日志，由服务层自动重试。
-          // launcher 式背景：FullPlayer 展开期间内容区整体缩小（跟随拖动
-          // 距离），底栏与常驻 MiniPlayer 不参与——它们有各自的下沉/淡出动画。
-          Expanded(
-            child: PageRevealBackdrop(
-              expansion: playerExpansion,
-              child: ResponsiveShell(
-                key: _responsiveShellKey,
-                visibleTabs: visibleTabs,
-                selectedIndex: _selectedIndex,
-                pageBuilder: _buildPageForTab,
-                persistentBarBuilder: (tabId) =>
-                    PrimaryPagePersistentBar(tabId: tabId),
-                onSecondaryRouteChanged: _onSecondaryRouteChanged,
-                // 导航时刻的形态信号（见 _onPageRouteEvent 与
-                // ResponsiveShell.onPageRouteEvent 的说明）：底栏收起/常驻条隐藏
-                // 继续走上面那条推迟上报，两者解耦。
-                onPageRouteEvent: _onPageRouteEvent,
+      // 毛玻璃底栏（`bottom_chrome_frost.dart`）：常驻 MiniPlayer 不在这里占
+      // 一列，改由 `_MainLayoutState` 经 `ResponsiveScaffold.bottomChromeLeading`
+      // 交给壳层与导航栏合成一条模糊栏（页面内容延伸到底栏之下）；本层只交
+      // 页面本体。非毛玻璃形态保持原「页面 + 常驻 MiniPlayer」上下排列。
+      child: frost
+          ? pageArea
+          : Column(
+              children: [
+                Expanded(child: pageArea),
+                // 封面流页横屏沉浸：隐藏 MiniPlayer，实现全屏浏览。
+                // 沉浸下子树直接不挂载（收起动画看不见播放），但目标态仍经
+                // [_residentMiniPlayerHidden] 的沉浸项置位，退出沉浸重新挂载时从
+                // 收起端点反向播放，与底栏同一条 260ms 通道。
+                // 二级路由形态的设置页开在当前 tab 栈顶时，常驻条与底栏同一节奏
+                // 收起/展开（见 [_syncMiniPlayerHide]），沉底式收缩（底边贴住底栏
+                // 槽位、顶缘被裁），与底栏「槽位收缩 + 下沉」同一视觉语言。
+                if (!immersive) _buildResidentMiniPlayer(),
+              ],
+            ),
+    );
+  }
+
+  /// 常驻 MiniPlayer 子树（含沉浸/隐藏动效），非毛玻璃形态贴在页面下方、
+  /// 毛玻璃形态作为 `ResponsiveScaffold.bottomChromeLeading` 放进底栏顶部。
+  Widget _buildResidentMiniPlayer() {
+    return ListenableBuilder(
+      listenable: kSecondaryPlayerEnabled,
+      builder: (context, _) {
+        // 悬浮播放器形态：常驻条不存在（形态切换保持瞬时，与原行为一致）。
+        if (kSecondaryPlayerEnabled.value) {
+          return const SizedBox.shrink();
+        }
+        return AnimatedBuilder(
+          animation: _miniPlayerHide,
+          builder: (context, child) {
+            final t = _miniPlayerHide.value;
+            if (t <= 0) return child!;
+            if (t >= 1) return const SizedBox.shrink();
+            return ClipRect(
+              child: Align(
+                alignment: Alignment.bottomCenter,
+                heightFactor: 1 - t,
+                child: child,
               ),
-            ),
-          ),
-          // 封面流页横屏沉浸：隐藏 MiniPlayer，实现全屏浏览。
-          // 沉浸下子树直接不挂载（收起动画看不见播放），但目标态仍经
-          // [_residentMiniPlayerHidden] 的沉浸项置位，退出沉浸重新挂载时从收起
-          // 端点反向播放，与底栏同一条 260ms 通道。
-          // 二级路由形态的设置页开在当前 tab 栈顶时，常驻条与底栏同一节奏
-          // 收起/展开（见 [_syncMiniPlayerHide]），沉底式收缩（底边贴住底栏
-          // 槽位、顶缘被裁），与底栏「槽位收缩 + 下沉」同一视觉语言。
-          if (!immersive)
-            ListenableBuilder(
-              listenable: kSecondaryPlayerEnabled,
-              builder: (context, _) {
-                // 悬浮播放器形态：常驻条不存在（形态切换保持瞬时，与原行为一致）。
-                if (kSecondaryPlayerEnabled.value) {
-                  return const SizedBox.shrink();
-                }
-                return AnimatedBuilder(
-                  animation: _miniPlayerHide,
-                  builder: (context, child) {
-                    final t = _miniPlayerHide.value;
-                    if (t <= 0) return child!;
-                    if (t >= 1) return const SizedBox.shrink();
-                    return ClipRect(
-                      child: Align(
-                        alignment: Alignment.bottomCenter,
-                        heightFactor: 1 - t,
-                        child: child,
-                      ),
-                    );
-                  },
-                  child: const ImeCollapse(child: MiniPlayer()),
-                );
-              },
-            ),
-        ],
-      ),
+            );
+          },
+          child: const ImeCollapse(child: MiniPlayer()),
+        );
+      },
     );
   }
 
@@ -4180,48 +4333,3 @@ class _MainLayoutState extends State<_MainLayout>
 
 }
 
-/// 底部 NavigationBar 的 tab 图标（胶囊由别处画，见下）。
-///
-/// **当前实现**：本类只负责**图标**，胶囊与回弹都在 `responsive_layout.dart` 的
-/// `_CapsuleBounce`（两处口径互指，改任一处先看另一处）。
-/// - 图标：**静态切换** —— [selected] 直接决定取 filled 还是 outlined
-///   （见下方 `build`），不做淡入/位移，也不在弹跳过程中切换；
-/// - 胶囊：`ResponsiveScaffold` 把 `icon` 整个包进 `_CapsuleBounce`，由它画
-///   secondaryContainer 实心 StadiumBorder（64×32，与 M3 原生胶囊同规格），
-///   原生 `NavigationIndicator` 经 `indicatorColor: Colors.transparent` 关掉
-///   —— 原生那条是沿 `easeInOutCubicEmphasized` 的单轴 X 缩放 0.4 → 1.0
-///   （SDK `navigation_bar.dart` 的 `NavigationIndicator.build`，行号随版本漂移
-///   故不写死）；
-/// - 回弹：**只作用于胶囊背景层**的 `Transform.scaleX`（图标保持不动）——
-///   80ms `Curves.easeOutCubic` 拉伸 1 → 1.2，随后由 m3e_core 官方预设
-///   `M3EMotion.standardPopup`（stiffness 1000 / damping 0.6，过冲 ≈9.5%）
-///   弹簧弹回 1.2 → 1.0；一次性 Ticker，收敛即停，无常驻帧；
-/// - 触发：点击（`_handleDestinationSelected`）或 selected false→true
-///   （`_CapsuleBounce.didUpdateWidget`）；背景图模式下胶囊隐藏。
-///
-/// **文字行为**：由 `NavigationBarThemeData.labelBehavior` 控制，跟随用户在
-/// 设置页「底部导航栏文字」的三档选择（始终显示 / 仅当前页 / 始终不显示，
-/// 默认不显示）；`NavigationDestination.label` 传真实标题，既用于显示也用于
-/// 无障碍朗读。
-///
-/// 不使用 NavigationDestination.selectedIcon（Flutter 原生内部是硬切）。
-class _AnimatedTabIcon extends StatelessWidget {
-  /// 类名沿用历史（早期确有动画），现行实现是静态切换，未改名以免牵动全部
-  /// `destinations` 构造点。
-  final bool selected;
-  final IconData outlinedIcon;
-  final IconData filledIcon;
-
-  const _AnimatedTabIcon({
-    required this.selected,
-    required this.outlinedIcon,
-    required this.filledIcon,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    // 公开版偏好：底部导航栏图标不做浮动/胶囊动画，直接静态切换，
-    // 简洁、不跳动。
-    return Icon(selected ? filledIcon : outlinedIcon);
-  }
-}
