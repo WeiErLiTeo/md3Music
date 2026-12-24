@@ -139,6 +139,9 @@ class _YtBackgroundState extends State<YtBackground>
                   artworkUrl: widget.song.artworkUri,
                   isPlaying: widget.isPlaying,
                   playingStream: AudioService().playingStream,
+                  style: LyricPreferences.instance.flowingBackgroundStyle,
+                  pearMeshBlurScale:
+                      LyricPreferences.instance.pearMeshBlurScale,
                 )
               else
                 Positioned.fill(

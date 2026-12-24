@@ -287,39 +287,53 @@ class ListenStatsProvider extends ChangeNotifier {
   Future<void> _doFetchHistory({required bool force}) async {
     final epoch = _fetchEpoch;
     final source = _historyReadSource;
+    final isConcept =
+        source == SettingsRepository.playHistoryReadSourceConcept;
     _historyLoading = true;
     _historyError = null;
     notifyListeners();
     try {
-      final bp = force ? null : _historyNextBp;
-      final resp = source == SettingsRepository.playHistoryReadSourceConcept
-          ? await _apiClient.getYouthHistory(bp: bp)
-          : await _apiClient.getUserHistory(bp: bp);
-      if (epoch != _fetchEpoch) return; // 已被切换数据源/重置淘汰
-      final snapshot =
-          resp == null ? null : KugouHistorySnapshot.fromJson(resp);
-      if (snapshot == null || !snapshot.ok) {
-        _historyError = Exception(snapshot == null ? '历史请求失败' : '历史业务失败');
-        if (force) {
+      var bp = force ? null : _historyNextBp;
+      var firstPage = true;
+      while (true) {
+        final resp = isConcept
+            ? await _apiClient.getYouthHistory(bp: bp)
+            : await _apiClient.getUserHistory(bp: bp);
+        if (epoch != _fetchEpoch) return; // 已被切换数据源/重置淘汰
+        final snapshot =
+            resp == null ? null : KugouHistorySnapshot.fromJson(resp);
+        if (snapshot == null || !snapshot.ok) {
+          _historyError = Exception(snapshot == null ? '历史请求失败' : '历史业务失败');
+          if (firstPage && force) {
+            _historyEntries.clear();
+            _historyNextBp = null;
+            _historyPagesFetched = 0;
+          }
+          break;
+        }
+        if (firstPage && force) {
           _historyEntries.clear();
-          _historyNextBp = null;
           _historyPagesFetched = 0;
         }
-      } else {
-        if (force) {
-          _historyEntries.clear();
-          _historyPagesFetched = 0;
-        }
-        _historyEntries.addAll(snapshot.entries);
-        // 云端返回顺序**不保证按时间**（2026-10-11 实机核对：100 条里 ot
-        // 逆序 15 次、当天记录散落在各处；官方 App 也是客户端自行排序）。
-        // 客户端统一按播放时间降序排列，保证「最近播放」视图符合直觉。
-        _sortHistoryByTimeDesc();
+        firstPage = false;
+        _mergeHistoryEntries(snapshot.entries);
         _historyPagesFetched += 1;
         _historyNextBp = snapshot.nextBp;
         _historyLoaded = true;
         // 上游没给游标或本页为空都视为无更多页
         if (snapshot.entries.isEmpty) _historyNextBp = null;
+
+        final nextBp = _historyNextBp;
+        // 旧版 /user/history 按最新→更旧返回，一页一拉；
+        // 概念版 /youth/playhistory/get 的 bp 是从旧到新推进的同步游标，
+        // 最新记录在链条末尾，必须自动把后续页拉完再按时间倒序展示。
+        if (!isConcept || nextBp == null || nextBp.isEmpty) break;
+        if (nextBp == bp) {
+          // 游标原地打转：停止翻页，避免死循环
+          _historyNextBp = null;
+          break;
+        }
+        bp = nextBp;
       }
     } catch (e) {
       if (epoch == _fetchEpoch) _historyError = e;
@@ -330,6 +344,17 @@ class ListenStatsProvider extends ChangeNotifier {
         notifyListeners();
       }
     }
+  }
+
+  /// 合并一页历史并全局按播放时间降序重排（首页与翻页追加共用）。
+  ///
+  /// 云端返回顺序**不保证按时间**（2026-10-11 实机核对：100 条里 ot
+  /// 逆序 15 次、当天记录散落在各处；官方 App 也是客户端自行排序）。
+  /// 概念版 `/youth/playhistory/get` 同样按每页 `addAll` 后整体重排，
+  /// 保证翻页拼接后「最近播放」视图仍按时间从新到旧。
+  void _mergeHistoryEntries(Iterable<KugouHistoryEntry> page) {
+    _historyEntries.addAll(page);
+    _sortHistoryByTimeDesc();
   }
 
   /// 按播放时间（ot）降序稳定排序；无时间戳（0）沉底。

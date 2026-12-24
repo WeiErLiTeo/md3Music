@@ -235,8 +235,17 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('本地文件按码率显示'), findsOneWidget);
-    // locked 时整组被 AbsorbPointer 挡住，命中测试落在屏障上，所以 warnIfMissed 关掉；
-    // "没下发"由上面那个 fail() 断言。
+    final group = tester.widget<M3EToggleButtonGroup>(
+      find
+          .descendant(
+            of: find.byType(PlaybackQualitySection),
+            matching: find.byType(M3EToggleButtonGroup),
+          )
+          .first,
+    );
+    for (final action in group.actions) {
+      expect(action.enabled, isFalse, reason: '本地歌曲音质档位应置灰禁用');
+    }
     await tester.tap(_qualityChip('标准'), warnIfMissed: false);
     await tester.pumpAndSettle();
   });

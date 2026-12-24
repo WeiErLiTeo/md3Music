@@ -9,7 +9,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// 后台登录态检查的行为约束：
-/// - 首帧 attach 后满 10 分钟才首次检查，刚打开 app 不检查（不误弹）；
+/// - 首帧 attach 后满 1 分钟才首次检查，刚打开 app 不检查（不误弹）；
 /// - 只有「确定已过期」才提示，且同一账号只弹一次；
 /// - 无网络/未知结果不弹窗；
 /// - 当天登录过的账号全天不弹窗。
@@ -50,19 +50,19 @@ void main() {
     });
   }
 
-  testWidgets('刚打开不检查：未满 10 分钟不调用 check，也不弹窗', (tester) async {
+  testWidgets('刚打开不检查：未满 1 分钟不调用 check，也不弹窗', (tester) async {
     final kugou = _FakeKugouProvider();
     addTearDown(kugou.dispose);
     installToastMock();
     await pumpApp(tester, kugou);
 
     LoginExpiryMonitor.instance.attach();
-    await tester.pump(const Duration(minutes: 9));
+    await tester.pump(const Duration(seconds: 59));
     expect(kugou.checkCalls, 0);
     expect(find.text('登录已过期'), findsNothing);
 
-    // 满 10 分钟才触发首次检查；结束后 detach 取消周期定时器，避免 pending timer。
-    await tester.pump(const Duration(minutes: 1));
+    // 满 1 分钟才触发首次检查；结束后 detach 取消周期定时器，避免 pending timer。
+    await tester.pump(const Duration(seconds: 1));
     await tester.pump(Duration.zero);
     expect(kugou.checkCalls, 1);
     LoginExpiryMonitor.instance.detach();
@@ -76,14 +76,14 @@ void main() {
 
     LoginExpiryMonitor.instance.attach();
 
-    // t=10min：未知（无网络）→ 不弹窗
+    // t=1min：未知（无网络）→ 不弹窗
     kugou.expiredResult = null;
     await tester.pump(LoginExpiryMonitor.checkInterval);
     await tester.pumpAndSettle();
     expect(kugou.checkCalls, 1);
     expect(find.text('登录已过期'), findsNothing);
 
-    // t=20min：确定过期 → 弹窗一次
+    // t=2min：确定过期 → 弹窗一次
     kugou.expiredResult = true;
     await tester.pump(LoginExpiryMonitor.checkInterval);
     // check() 是 async（await checkCurrentTokenExpired），需要多 pump 几帧让弹窗落地。

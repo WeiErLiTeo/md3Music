@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:md3music/widgets/apple_lyrics/apple_lyrics_view.dart';
 import 'package:md3music/widgets/apple_lyrics/layout/duet_layout.dart';
+import 'package:md3music/widgets/apple_lyrics/layout/lyric_aux_animation.dart';
 import 'package:md3music/widgets/apple_lyrics/layout/lyric_aux_scope.dart';
 import 'package:md3music/widgets/apple_lyrics/layout/lyric_preferences.dart';
 import 'package:md3music/widgets/apple_lyrics/models/lyric_line.dart';
@@ -346,5 +347,71 @@ void main() {
           reason: '第 $f 帧：收起+展开之和必须恒为 1');
     }
     expectAuxProgress(state, <double>[0, 1, 0, 0]);
+  });
+
+  testWidgets('逐字罗马同款：入场用半时长、出场用全长', (tester) async {
+    // 测试夹具每行 3000ms → 副行基准时长 _auxSwitchDurationMs = 1000ms；
+    // reveal 入场 = 500ms、出场 = 600ms（与逐字音译带同源）。
+    await LyricPreferences.instance.setAuxScope(LyricAuxScope.currentLine);
+    await LyricPreferences.instance.setAuxAnim(LyricAuxAnim.reveal);
+    final pos = ValueNotifier<Duration>(Duration.zero);
+    addTearDown(pos.dispose);
+    final state = await mount(tester, pos);
+    await settle(tester);
+    expectAuxProgress(state, <double>[1, 0, 0, 0]);
+
+    pos.value = const Duration(milliseconds: 3500);
+    await tester.pump(const Duration(milliseconds: 16)); // 切行并启动过渡
+    for (var i = 0; i < 15; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    // 约 256ms：入场 256/500≈0.51 → smoothstep≈0.52；出场 256/600≈0.43。
+    final double entering = state.auxProgressForTest(1) as double;
+    final double exiting = state.auxProgressForTest(0) as double;
+    expect(entering, closeTo(0.5, 0.08), reason: 'reveal 入场按基准时长一半推进');
+    expect(
+      1.0 - exiting,
+      lessThan(entering - 0.05),
+      reason: 'reveal 出场更长、更慢（收起量小于同刻入场量）',
+    );
+
+    // 继续推 50 帧（800ms）后两者都必须到达目标。
+    await settle(tester, frames: 50);
+    expectAuxProgress(state, <double>[0, 1, 0, 0]);
+  });
+
+  testWidgets('动画中途切换动画模式：按新模式时长从当前进度续跑', (tester) async {
+    // 默认 flip：入场全长 1000ms；中途切 reveal 后应按 500ms 重新计时，
+    // 而不是继续跑完原来的 1000ms。
+    final pos = ValueNotifier<Duration>(Duration.zero);
+    addTearDown(pos.dispose);
+    final state = await mount(tester, pos);
+    await settle(tester);
+    expectAuxProgress(state, <double>[1, 0, 0, 0]);
+
+    pos.value = const Duration(milliseconds: 3500);
+    await tester.pump(const Duration(milliseconds: 16));
+    for (var i = 0; i < 7; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    final double beforeSwitch = state.auxProgressForTest(1) as double;
+    expect(beforeSwitch, lessThan(0.15), reason: 'flip 入场 128ms 尚在起步');
+
+    await LyricPreferences.instance.setAuxAnim(LyricAuxAnim.reveal);
+    await tester.pump(const Duration(milliseconds: 16)); // 偏好通知 + 重建时长
+    for (var i = 0; i < 34; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    // 切模式后再跑约 544ms（> reveal 500ms）；若仍沿用 flip 1000ms，
+    // 此刻总时长仅 ~688ms，进度只能到 ~0.8。
+    expect(
+      state.auxProgressForTest(1) as double,
+      greaterThan(0.95),
+      reason: '切到 reveal 后应从当前进度按新时长续跑到位',
+    );
+    expect(
+      state.auxProgressForTest(1) as double,
+      state.auxTargetForTest(1) as double,
+    );
   });
 }

@@ -5,11 +5,12 @@ import 'package:provider/provider.dart';
 import '../../../core/platform_capabilities.dart';
 import '../../../core/services/equalizer_service.dart';
 import '../../../core/utils/app_toast.dart';
+import '../../../core/utils/artist_resolver.dart';
 import '../../../data/models/album.dart';
 import '../../../data/models/song.dart';
 import '../../../data/repositories/song_match_repository.dart';
+import '../../../providers/kugou_provider.dart';
 import '../../../providers/player_provider.dart';
-import '../../../services/kugou_api/kugou_api_client.dart';
 import '../../../widgets/add_to_playlist_dialog.dart';
 import '../../../widgets/apple_lyrics/layout/lyric_preferences_panel.dart';
 import '../../../widgets/menu_action_cell.dart';
@@ -20,12 +21,14 @@ import '../../library/song_match_sheet.dart';
 import '../../settings/equalizer_settings_page.dart';
 import '../../sheet/song_sheet_sheet.dart';
 import '../../sound/sounds_page.dart';
-import '../audio_quality_dialog.dart';
 import '../dlna_cast_sheet.dart';
+import '../lyric_source_sheet.dart';
 import '../mv_player_page.dart';
+import '../playback_center_sheet.dart';
 import '../sleep_timer_sheet.dart';
 import '../song_info_page.dart';
 import '../speed_picker_sheet.dart';
+import 'yt_lyrics_drawer.dart' show YtLyricsCache;
 
 class YtMoreMenu {
   static final RegExp _kugouLowResPathRegex = RegExp(
@@ -111,7 +114,7 @@ class YtMoreMenu {
                       showSongMatchSheet(rootContext, song);
                     },
                   ),
-                if (song.isOnline)
+                if (song.isOnline && song.supportsLibraryWrite)
                   ListTile(
                     leading: const Icon(Icons.playlist_add),
                     title: const Text('添加到歌单'),
@@ -120,21 +123,23 @@ class YtMoreMenu {
                       showAddToPlaylistDialog(rootContext, song);
                     },
                   ),
-                if (song.isOnline)
-                  ListTile(
-                    leading: const Icon(Icons.high_quality_outlined),
-                    title: const Text('音质选择'),
-                    trailing: Text(player.currentQualityLabel),
-                    onTap: () {
-                      Navigator.pop(sheetContext);
-                      showAudioQualityDialog(
-                        context: rootContext,
-                        qualities: kPlayerAudioQualities,
-                        selected: player.audioQuality,
-                        onSelected: player.setAudioQuality,
-                      );
-                    },
-                  ),
+                ListTile(
+                  leading: const Icon(Icons.ios_share_rounded),
+                  title: const Text('分享歌词'),
+                  onTap: () {
+                    Navigator.pop(sheetContext);
+                    YtLyricsCache.openLyricsShare(rootContext, song);
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.high_quality_outlined),
+                  title: const Text('播放与输出'),
+                  trailing: Text(player.currentQualityLabel),
+                  onTap: () {
+                    Navigator.pop(sheetContext);
+                    showPlaybackCenterSheet(rootContext);
+                  },
+                ),
                 ListTile(
                   leading: const Icon(Icons.info_outline),
                   title: const Text('歌曲信息'),
@@ -250,6 +255,18 @@ class YtMoreMenu {
                                 showSongSheetSheet(rootContext, resolvedSong);
                               },
                             ),
+                          MenuActionCell(
+                            icon: Icons.lyrics_outlined,
+                            label: '歌词',
+                            active: rootContext
+                                    .read<KugouProvider>()
+                                    .currentLyricCandidateKey !=
+                                null,
+                            onTap: () {
+                              Navigator.pop(sheetContext);
+                              showLyricSourceSheet(rootContext, song);
+                            },
+                          ),
                         ],
                       ),
                       Container(
@@ -384,7 +401,14 @@ class YtMoreMenu {
       return;
     }
     if (artists.length == 1) {
-      pushArtistPage(context, resolved.artistId, artists.first, pushPage);
+      final creditId = findSongArtistIdByName(resolved, artists.first);
+      pushArtistPage(
+        context,
+        creditId ?? resolved.artistId,
+        artists.first,
+        pushPage,
+        song: resolved,
+      );
       return;
     }
     showArtistSelector(context, resolved, artists, pushPage);
@@ -418,12 +442,15 @@ class YtMoreMenu {
                   title: Text(name),
                   onTap: () {
                     Navigator.pop(sheetCtx);
-                    if (name == artists.first &&
+                    final creditId = findSongArtistIdByName(song, name);
+                    if (creditId != null) {
+                      pushArtistPage(context, creditId, name, pushPage, song: song);
+                    } else if (name == artists.first &&
                         song.artistId != null &&
                         song.artistId!.isNotEmpty) {
-                      pushArtistPage(context, song.artistId, name, pushPage);
+                      pushArtistPage(context, song.artistId, name, pushPage, song: song);
                     } else {
-                      pushArtistPageByName(context, name, pushPage);
+                      pushArtistPageByName(context, song, name, pushPage);
                     }
                   },
                 );
@@ -437,6 +464,7 @@ class YtMoreMenu {
 
   static Future<void> pushArtistPageByName(
     BuildContext context,
+    Song song,
     String name,
     void Function(Route<dynamic>) pushPage,
   ) async {
@@ -448,16 +476,19 @@ class YtMoreMenu {
     final navigator = Navigator.of(context, rootNavigator: true);
     void Function()? pendingPush;
     try {
-      final api = KugouApiClient();
-      final result = await api.searchArtists(name, pagesize: 5);
-      if (result == null || result.isEmpty) {
+      final resolved = await resolveArtistForSong(song, name);
+      if (resolved == null) {
         showToast('未找到歌手「$name」', long: true);
         return;
       }
-      final artist = result.first;
       if (!context.mounted) return;
-      pendingPush = () =>
-          pushArtistPage(context, artist.id, artist.name, pushPage);
+      pendingPush = () => pushArtistPage(
+        context,
+        resolved.id,
+        resolved.name,
+        pushPage,
+        song: song,
+      );
     } catch (e) {
       showToast('搜索歌手失败：$e', long: true);
     } finally {
@@ -470,10 +501,15 @@ class YtMoreMenu {
     BuildContext context,
     String? artistId,
     String artistName,
-    void Function(Route<dynamic>) pushPage,
-  ) {
+    void Function(Route<dynamic>) pushPage, {
+    Song? song,
+  }) {
     if (artistId == null || artistId.isEmpty) {
-      pushArtistPageByName(context, artistName, pushPage);
+      if (song != null) {
+        pushArtistPageByName(context, song, artistName, pushPage);
+      } else {
+        showToast('未找到歌手「$artistName」', long: true);
+      }
       return;
     }
     pushPage(

@@ -6,6 +6,7 @@ import 'package:m3e_core/m3e_core.dart';
 import 'package:provider/provider.dart';
 import 'package:video_player/video_player.dart';
 
+import '../../../core/build_flags.dart';
 import '../../../core/layout/display_space.dart';
 import '../../../core/services/audio_service.dart';
 import '../../../core/services/wakelock_service.dart';
@@ -14,6 +15,7 @@ import '../../../core/utils/app_toast.dart';
 import '../../../core/utils/artwork_color_extractor.dart';
 import '../../../data/models/mv_models.dart';
 import '../../../data/models/song.dart';
+import '../../../data/repositories/settings_repository.dart';
 import '../../../providers/favorites_provider.dart';
 import '../../../providers/kugou_provider.dart';
 import '../../../providers/local_favorites_provider.dart';
@@ -21,6 +23,7 @@ import '../../../providers/player_provider.dart';
 import '../../../services/kugou_api/kugou_api_client.dart';
 import '../../../services/kugou_api/kugou_models.dart';
 import '../../../widgets/add_to_playlist_dialog.dart';
+import '../../../widgets/ai_recommend_sheet.dart';
 import '../../../widgets/depth_cover_host.dart';
 import '../../../widgets/dynamic_cover_view.dart';
 import '../../../widgets/marquee_text.dart';
@@ -1629,18 +1632,22 @@ class _YtMainViewState extends State<YtMainView>
             child: SongDanmakuHost(
               cover: PlayerCoverShadow.wrap(
                 shadowColor: colorScheme.shadow,
-                child: CoverSwitchPager(
-                  key: _coverPagerKey,
-                  side: side,
-                  radius: borderRadius,
-                  pages: [
-                    _buildPagerPage(prevSong),
-                    _buildCurrentCoverPage(resolvedSong, borderRadius),
-                    _buildPagerPage(nextSong),
-                  ],
-                  canGoPrevious: prevSong != null && !queueExpanded,
-                  canGoNext: nextSong != null && !queueExpanded,
-                  onCommit: _onCoverPagerCommit,
+                child: ValueListenableBuilder<bool>(
+                  valueListenable: SettingsRepository.coverSwipeSwitchEnabled,
+                  builder: (context, swipeOn, _) => CoverSwitchPager(
+                    key: _coverPagerKey,
+                    side: side,
+                    radius: borderRadius,
+                    swipeEnabled: swipeOn && !kTvBuild && !widget.dockMode,
+                    pages: [
+                      _buildPagerPage(prevSong),
+                      _buildCurrentCoverPage(resolvedSong, borderRadius),
+                      _buildPagerPage(nextSong),
+                    ],
+                    canGoPrevious: prevSong != null && !queueExpanded,
+                    canGoNext: nextSong != null && !queueExpanded,
+                    onCommit: _onCoverPagerCommit,
+                  ),
                 ),
               ),
             ),
@@ -1874,12 +1881,14 @@ class _YtMainViewState extends State<YtMainView>
       child: Row(
         children: [
           // 原版 YT 双联胶囊：[ ♥ 喜欢 | ⭐ 收藏(默认收藏歌单) ]
-          _buildLikeAndCollectSplitPill(
-            context: context,
-            song: song,
-            isFavorited: isFavorited,
-            isOnline: isOnline,
-          ),
+          // 云盘歌曲不支持官方曲库写入（Song.supportsLibraryWrite），隐藏该组
+          if (song.supportsLibraryWrite)
+            _buildLikeAndCollectSplitPill(
+              context: context,
+              song: song,
+              isFavorited: isFavorited,
+              isOnline: isOnline,
+            ),
           // 定时开启后自动跳到「音乐收藏」的后面并实时显示倒计时
           if (sleepActive) ...[
             const SizedBox(width: 10),
@@ -1924,18 +1933,20 @@ class _YtMainViewState extends State<YtMainView>
                 );
               },
             ),
-            const SizedBox(width: 10),
-            _buildCapsuleButton(
-              icon: Icons.playlist_add,
-              label: '保存',
-              onTap: () {
-                if (widget.onOpenSave != null) {
-                  widget.onOpenSave!();
-                } else {
-                  showAddToPlaylistDialog(context, song);
-                }
-              },
-            ),
+            if (song.supportsLibraryWrite) ...[
+              const SizedBox(width: 10),
+              _buildCapsuleButton(
+                icon: Icons.playlist_add,
+                label: '保存',
+                onTap: () {
+                  if (widget.onOpenSave != null) {
+                    widget.onOpenSave!();
+                  } else {
+                    showAddToPlaylistDialog(context, song);
+                  }
+                },
+              ),
+            ],
             const SizedBox(width: 10),
             _buildCapsuleButton(
               icon: Icons.comment_outlined,
@@ -1955,18 +1966,20 @@ class _YtMainViewState extends State<YtMainView>
               label: '歌词',
               onTap: widget.onOpenLyrics,
             ),
-            const SizedBox(width: 10),
-            _buildCapsuleButton(
-              icon: Icons.playlist_add,
-              label: '保存',
-              onTap: () {
-                if (widget.onOpenSave != null) {
-                  widget.onOpenSave!();
-                } else {
-                  showAddToPlaylistDialog(context, song);
-                }
-              },
-            ),
+            if (song.supportsLibraryWrite) ...[
+              const SizedBox(width: 10),
+              _buildCapsuleButton(
+                icon: Icons.playlist_add,
+                label: '保存',
+                onTap: () {
+                  if (widget.onOpenSave != null) {
+                    widget.onOpenSave!();
+                  } else {
+                    showAddToPlaylistDialog(context, song);
+                  }
+                },
+              ),
+            ],
             const SizedBox(width: 10),
             _buildCapsuleButton(
               icon: Icons.comment_outlined,
@@ -2118,6 +2131,9 @@ class _YtMainViewState extends State<YtMainView>
                 context.read<LocalFavoritesProvider>().toggleFavorite(song.id);
               }
             },
+            onLongPress: isOnline
+                ? () => showAiRecommendSheet(context, song)
+                : null,
             borderRadius: const BorderRadius.horizontal(
               left: Radius.circular(22),
             ),
@@ -2294,9 +2310,16 @@ class _YtMainViewState extends State<YtMainView>
         return ValueListenableBuilder<bool>(
           valueListenable: kSeekBarWaveEnabled,
           builder: (context, waveEnabled, _) {
-            return ValueListenableBuilder<Duration>(
-              valueListenable: playerProvider.positionNotifier,
-              builder: (context, position, _) {
+            return ListenableBuilder(
+              listenable: Listenable.merge([
+                playerProvider.positionNotifier,
+                playerProvider.crossfadeActiveNotifier,
+                playerProvider.automixHintNotifier,
+                playerProvider.accompanyActiveNotifier,
+                playerProvider.accompanyLoadingNotifier,
+              ]),
+              builder: (context, _) {
+                final position = playerProvider.positionNotifier.value;
                 return AnimatedBuilder(
                   animation: _bufferingPulseController,
                   builder: (context, _) {
@@ -2387,6 +2410,7 @@ class _YtMainViewState extends State<YtMainView>
         bool isBuffering,
         bool shuffleEnabled,
         AppLoopMode loopMode,
+        bool heartbeatEnabled,
       })
     >(
       selector: (_, p) => (
@@ -2397,6 +2421,7 @@ class _YtMainViewState extends State<YtMainView>
             p.isAwaitingPlaybackProgress,
         shuffleEnabled: p.shuffleEnabled,
         loopMode: p.loopMode,
+        heartbeatEnabled: p.heartbeatEnabled,
       ),
       builder: (context, state, _) {
         final playerProvider = context.read<PlayerProvider>();
@@ -2436,14 +2461,20 @@ class _YtMainViewState extends State<YtMainView>
                 minWidth: modeBoxSize,
                 minHeight: modeBoxSize,
               ),
-              tooltip: state.shuffleEnabled ? '随机播放：已开启' : '随机播放：已关闭',
+              tooltip: state.heartbeatEnabled
+                  ? '心动模式：已开启'
+                  : (state.shuffleEnabled ? '随机播放：已开启' : '随机播放：已关闭'),
               icon: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(
-                    Icons.shuffle_rounded,
+                    state.heartbeatEnabled
+                        ? Icons.favorite_rounded
+                        : Icons.shuffle_rounded,
                     size: modeIconSize,
-                    color: state.shuffleEnabled ? Colors.white : Colors.white60,
+                    color: (state.heartbeatEnabled || state.shuffleEnabled)
+                        ? Colors.white
+                        : Colors.white60,
                   ),
                   const SizedBox(height: 2),
                   AnimatedContainer(
@@ -2451,7 +2482,7 @@ class _YtMainViewState extends State<YtMainView>
                     width: 4,
                     height: 4,
                     decoration: BoxDecoration(
-                      color: state.shuffleEnabled
+                      color: (state.heartbeatEnabled || state.shuffleEnabled)
                           ? Colors.white
                           : Colors.transparent,
                       shape: BoxShape.circle,
@@ -2461,11 +2492,22 @@ class _YtMainViewState extends State<YtMainView>
               ),
               onPressed: () async {
                 AppHaptics.lightImpact(HapticCategory.transport);
-                final enabling = !state.shuffleEnabled;
+                if (state.heartbeatEnabled) {
+                  await playerProvider.setHeartbeat(false);
+                  _lastPagerIndex = playerProvider.currentIndex;
+                  return;
+                }
+                if (state.shuffleEnabled) {
+                  await playerProvider.toggleShuffle();
+                  await playerProvider.setLoopMode(AppLoopMode.off);
+                  await playerProvider.setHeartbeat(true);
+                  _lastPagerIndex = playerProvider.currentIndex;
+                  return;
+                }
                 await playerProvider.toggleShuffle();
                 _lastPagerIndex = playerProvider.currentIndex;
                 // 开启随机播放时若处于单曲循环或不循环，自动联动切为列表循环，避免随机播放失效
-                if (enabling && playerProvider.loopMode != AppLoopMode.all) {
+                if (playerProvider.loopMode != AppLoopMode.all) {
                   await playerProvider.setLoopMode(AppLoopMode.all);
                   if (_isVideoMode &&
                       vCtrl != null &&
@@ -2595,6 +2637,9 @@ class _YtMainViewState extends State<YtMainView>
               ),
               onPressed: () async {
                 AppHaptics.lightImpact(HapticCategory.transport);
+                if (playerProvider.heartbeatEnabled) {
+                  await playerProvider.setHeartbeat(false);
+                }
                 await playerProvider.toggleLoopMode();
                 if (_isVideoMode &&
                     vCtrl != null &&

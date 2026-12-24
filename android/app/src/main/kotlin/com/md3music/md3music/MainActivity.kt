@@ -1489,6 +1489,9 @@ class MainActivity : FlutterActivity() {
         // headless 引擎（那里没有查看器界面），故只在这里注册一次。
         ImageSaverPlugin(this).register(flutterEngine)
 
+        // 实况照片（Motion Photo）逐帧视频 + 音频编码插件：仅 UI 引擎需要
+        LivePhotoPlugin(this).register(flutterEngine)
+
         // 注册桌面小组件 MethodChannel：Flutter 侧推送播放状态到 AppWidget
         HomeWidgetChannel.register(this, flutterEngine.dartExecutor.binaryMessenger)
 

@@ -142,6 +142,7 @@ const List<({String label, String category, String subpage, String aliases})>
   (label: '显示CarWith / Jovi InCar歌词', category: '歌词', subpage: '设备歌词', aliases: 'carwith jovi 车机 投屏 逐句 车机屏 虚拟屏 小米'),
   (label: '设备歌词', category: '歌词', subpage: '设备歌词', aliases: ''),
   (label: '副行显示范围', category: '歌词', subpage: '歌词内容', aliases: '副行 翻译 罗马音 音译 双语 所有行 全部显示 已播 已唱 只显示当前 显示范围'),
+  (label: '翻译副行动画', category: '歌词', subpage: '歌词内容', aliases: '副行 翻译 动画 翻转 日历 罗马音 音译 渐显 展开 出入场 过渡'),
   (label: '注音（Ruby）', category: '歌词', subpage: '歌词内容', aliases: '注音 振假名 ruby 假名 读音 关闭 隐藏 上方小字'),
   (label: '隐藏歌词作者信息', category: '歌词', subpage: '歌词内容', aliases: '屏蔽 隐藏 过滤 制作名单 版权声明 作词 作曲 纯歌词'),
   (label: '过滤正则', category: '歌词', subpage: '歌词内容', aliases: '正则 表达式 自定义 规则 过滤规则'),

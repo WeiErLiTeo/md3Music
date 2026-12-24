@@ -51,6 +51,15 @@ void main() {
         );
       });
 
+      test('顶栏音质格对本地歌曲同样可点（不屏蔽 onTap）', () {
+        final seg = RegExp(
+          r'TopBarTrailingSegment _qualityTopBarSegment[\s\S]*?onLongPress',
+        ).firstMatch(source)?.group(0);
+        expect(seg, isNotNull);
+        expect(seg, isNot(contains('isLocal ? null')),
+            reason: '本地歌曲点击音质格也要能打开面板用于投屏');
+      });
+
       test('更多菜单里没有常驻音量条（音量已收进面板）', () {
         expect(
           source.contains('PlayerVolumeBar('),

@@ -4209,19 +4209,16 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
 
   /// 顶栏尾部胶囊里的「音质」一格 —— 与睡眠定时、一起听、⋯ 共用同一颗连体背景。
   ///
-  /// 语义与原独立徽章逐条对齐：本地歌曲屏蔽点击（`onTap` 给 null，胶囊据此让整格
-  /// 不响应也不出涟漪）；在线歌曲点开**播放与输出面板**（投屏 / 音量 / 音质同屏，
-  /// 面板底部就是四档音质），长按仍复用 [_showVolumeDialog]。
+  /// 本地与在线歌曲都点开**播放与输出面板**（投屏 / 音量 / 音质同屏；
+  /// 本地歌曲底部四档音质置灰只读），长按仍复用 [_showVolumeDialog]。
   /// `collapseOnlyWithPeers` = 旁边还有睡眠/一起听时才缩成一颗音符。
   TopBarTrailingSegment _qualityTopBarSegment(PlayerProvider playerProvider) {
-    final song = playerProvider.currentSong;
-    final isLocal = song is Song && !song.isOnline;
     return TopBarTrailingSegment(
       icon: Icons.music_note,
       label: playerProvider.currentQualityLabel,
       semanticsLabel: '播放与输出',
       collapseOnlyWithPeers: true,
-      onTap: isLocal ? null : () => showPlaybackCenterSheet(context),
+      onTap: () => showPlaybackCenterSheet(context),
       onLongPress: () => _showVolumeDialog(playerProvider),
     );
   }

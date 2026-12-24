@@ -14,7 +14,7 @@ import 'vip_status.dart';
 /// 签到日历二级页面：从「我的」页面会员卡片左侧入口进入。
 ///
 /// 原来日历直接挂在「我的」页面底部，挤压了页面主体；这里独立成页，
-/// 签到 / 听歌领取 / 广告领取 三个按钮以及 20028 二次安全验证弹窗
+/// 签到 / 听歌领取 两个按钮以及 20028 二次安全验证弹窗
 /// 都随日历一起迁移到本页（这些入口只在本页出现）。
 class SignInCalendarPage extends StatefulWidget {
   const SignInCalendarPage({super.key});
@@ -240,33 +240,6 @@ class _SignInCalendarPageState extends State<SignInCalendarPage> {
                     : const Icon(Icons.headphones, size: 16),
                 label: Text(kugou.listenClaimRunning ? '领取中' : '听歌领取'),
               ),
-              const Gap(AppSpacing.sm),
-              FilledButton.tonalIcon(
-                style: FilledButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: AppSpacing.sm,
-                    vertical: 6,
-                  ),
-                  minimumSize: const Size(0, 32),
-                  textStyle: tt.labelMedium?.copyWith(
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                onPressed: kugou.adClaimRunning
-                    ? null
-                    : () => _handleAdClaim(context, kugou),
-                icon: kugou.adClaimRunning
-                    ? M3ELoadingIndicator(
-                        constraints: BoxConstraints.tightFor(
-                          width: 16,
-                          height: 16,
-                        ),
-                        color: cs.onSecondaryContainer,
-                      )
-                    : const Icon(Icons.monetization_on_outlined, size: 16),
-                label: Text(kugou.adClaimRunning ? '领取中' : '广告领取'),
-              ),
             ],
           ),
           const Gap(AppSpacing.xs),
@@ -293,14 +266,6 @@ class _SignInCalendarPageState extends State<SignInCalendarPage> {
     KugouProvider kugou,
   ) async {
     final (_, msg) = await kugou.listenSongClaim();
-    showToast(msg, long: true);
-  }
-
-  Future<void> _handleAdClaim(
-    BuildContext context,
-    KugouProvider kugou,
-  ) async {
-    final (_, msg) = await kugou.claimAdVip();
     showToast(msg, long: true);
   }
 

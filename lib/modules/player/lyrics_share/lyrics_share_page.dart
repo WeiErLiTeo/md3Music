@@ -2,6 +2,7 @@
 library;
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -17,6 +18,7 @@ import '../../../widgets/scroll_aware_app_bar.dart';
 import '../../share/share_card_export.dart';
 import 'lyrics_share_card.dart';
 import 'lyrics_share_lines.dart';
+import 'lyrics_share_live_export.dart';
 import 'lyrics_share_models.dart';
 import 'lyrics_share_palette.dart';
 
@@ -95,6 +97,19 @@ class _LyricsSharePageState extends State<LyricsSharePage> {
   /// 下方面板切换到样式选择。
   bool _styling = false;
   bool _busy = false;
+
+  /// 实况导出时卡片当前渲染的绝对歌曲时间（毫秒）；null = 静态卡片。
+  ///
+  /// 用 ValueNotifier 只重建卡片子树（不整页 setState）——导出最多 300 帧时，
+  /// 整页重建是主要 Dart 开销之一。
+  final ValueNotifier<int?> _liveFrameTime = ValueNotifier<int?>(null);
+
+  /// 实况导出进行中。
+  bool _liveBusy = false;
+
+  /// 用户请求取消实况导出。
+  bool _liveCancelRequested = false;
+
   Color? _coverColor;
   LyricsCardPalette? _cardPalette;
 
@@ -191,6 +206,7 @@ class _LyricsSharePageState extends State<LyricsSharePage> {
   @override
   void dispose() {
     _list?.dispose();
+    _liveFrameTime.dispose();
     super.dispose();
   }
 
@@ -266,7 +282,7 @@ class _LyricsSharePageState extends State<LyricsSharePage> {
   }
 
   Future<void> _save() async {
-    if (_busy || _selected.isEmpty) return;
+    if (_busy || _liveBusy || _selected.isEmpty) return;
     setState(() => _busy = true);
     try {
       final bytes = await ShareCardExporter.capturePng(
@@ -289,7 +305,7 @@ class _LyricsSharePageState extends State<LyricsSharePage> {
   }
 
   Future<void> _share() async {
-    if (_busy || _selected.isEmpty) return;
+    if (_busy || _liveBusy || _selected.isEmpty) return;
     final origin = _originOf(_shareButtonKey.currentContext);
     setState(() => _busy = true);
     try {
@@ -322,6 +338,227 @@ class _LyricsSharePageState extends State<LyricsSharePage> {
       if (mounted) showToast('无法创建歌词图片');
     } finally {
       if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// 打开「实况照片」底部面板：说明时长与音频，选择保存 / 分享。
+  Future<void> _openLivePhotoSheet() async {
+    if (_selected.isEmpty || _busy || _liveBusy) return;
+    final window = lyricsShareLiveWindow(widget.candidates, _selected);
+    if (window == null) return;
+    final seconds = (window.durationMs / 1000).toStringAsFixed(1);
+    // 打开面板就开始解析音频（本地/缓存/下载），与用户看面板、点按钮的时间重叠。
+    final audioFuture = resolveLivePhotoAudioPath(widget.song);
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('实况照片', style: Theme.of(sheetContext).textTheme.titleLarge),
+              const SizedBox(height: 8),
+              Text(
+                '用选中的 ${_selected.length} 行歌词生成 $seconds 秒实况照片，'
+                '声音为这几行对应的音频片段。',
+                style: Theme.of(sheetContext).textTheme.bodyMedium,
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.tonalIcon(
+                      key: const ValueKey<String>('lyrics_share_live_save'),
+                      onPressed: () => Navigator.of(sheetContext).pop('save'),
+                      icon: const Icon(Icons.download_outlined),
+                      label: const Text('保存实况'),
+                    ),
+                  ),
+                  const SizedBox(width: AppSpacing.sm),
+                  Expanded(
+                    child: FilledButton.icon(
+                      key: const ValueKey<String>('lyrics_share_live_share'),
+                      onPressed: () => Navigator.of(sheetContext).pop('share'),
+                      icon: const Icon(Icons.ios_share),
+                      label: const Text('分享实况'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted || action == null) return;
+    await _exportLivePhoto(share: action == 'share', audioFuture: audioFuture);
+  }
+
+  /// 按计划生成实况照片（Motion Photo 1.0）：
+  /// 逐帧渲染卡片 → LivePhotoPlugin 编 H.264 + AAC → 静态卡片作封面（JPEG）
+  /// → 插 XMP 后追加 mp4 → `*_MP.jpg` 存相册 / 分享。
+  Future<void> _exportLivePhoto({
+    required bool share,
+    Future<String?>? audioFuture,
+  }) async {
+    if (_liveBusy || _busy || _selected.isEmpty) return;
+    final window = lyricsShareLiveWindow(widget.candidates, _selected);
+    if (window == null) return;
+    final shape = _style.shape;
+    final width = (shape.width * livePhotoPixelRatio).round();
+    final height = (shape.height * livePhotoPixelRatio).round();
+    final frameCount = (window.durationMs * livePhotoFps / 1000).ceil();
+    if (frameCount <= 0) return;
+    final origin = _originOf(_shareButtonKey.currentContext);
+    final progress = ValueNotifier<double>(0);
+
+    setState(() {
+      _liveBusy = true;
+      _liveCancelRequested = false;
+    });
+
+    // 导出期间显示模态进度；卡片留在树里继续逐帧重建 + toImage。
+    var dialogOpen = true;
+    unawaited(
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('正在生成实况照片'),
+          content: ValueListenableBuilder<double>(
+            valueListenable: progress,
+            builder: (context, value, _) => Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                LinearProgressIndicator(value: value),
+                const SizedBox(height: 12),
+                Text('${(value * 100).clamp(0, 100).round()}%'),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              key: const ValueKey<String>('lyrics_share_live_cancel'),
+              onPressed: () => _liveCancelRequested = true,
+              child: const Text('取消'),
+            ),
+          ],
+        ),
+      ).whenComplete(() => dialogOpen = false),
+    );
+
+    String? videoPath;
+    try {
+      if (window.truncated) {
+        showToast('已截取前 ${lyricsShareLiveMaxDurationMs ~/ 1000} 秒');
+      }
+      final audioPath = await (audioFuture ?? resolveLivePhotoAudioPath(widget.song));
+      if (_liveCancelRequested) {
+        if (mounted) showToast('已取消实况导出');
+        return;
+      }
+      if (audioPath == null) {
+        showToast('未找到对应音频，将生成无声实况');
+      }
+      final begin = await LivePhotoEncoderChannel.begin(
+        width: width,
+        height: height,
+        fps: livePhotoFps,
+        durationMs: window.durationMs,
+        fileName: 'live_photo',
+        audioPath: audioPath,
+        audioStartMs: window.startMs,
+        audioEndMs: window.endMs,
+      );
+      videoPath = begin.path;
+
+      // 帧管道：pushFrame 不逐帧 await（Kotlin 侧单线程串行处理），最多 2 帧在途，
+      // 让 Dart 抓下一帧与 Kotlin 转码并行。
+      final pendingFrames = <Future<void>>[];
+      for (var i = 0; i < frameCount; i++) {
+        if (!mounted) break;
+        if (_liveCancelRequested) {
+          await LivePhotoEncoderChannel.cancel();
+          videoPath = null;
+          showToast('已取消实况导出');
+          return;
+        }
+        final timeMs = window.startMs + (i * 1000 / livePhotoFps).round();
+        _liveFrameTime.value = timeMs;
+        await WidgetsBinding.instance.endOfFrame;
+        final rgba = await captureCardRgba(
+          _cardKey,
+          pixelRatio: livePhotoPixelRatio,
+        );
+        pendingFrames.add(LivePhotoEncoderChannel.pushFrame(rgba)..ignore());
+        if (pendingFrames.length >= 2) {
+          await pendingFrames.removeAt(0);
+        }
+        progress.value = (i + 1) / frameCount;
+      }
+      for (final pending in pendingFrames) {
+        await pending;
+      }
+      if (!mounted) {
+        await LivePhotoEncoderChannel.cancel();
+        return;
+      }
+      final finished = await LivePhotoEncoderChannel.finish();
+      videoPath = finished.path;
+
+      // 封面 = 现有静态卡片（animationTimeMs = null，与「保存」PNG 同一画面）。
+      if (mounted) _liveFrameTime.value = null;
+      await WidgetsBinding.instance.endOfFrame;
+      final coverRgba = await captureCardRgba(
+        _cardKey,
+        pixelRatio: shape.pixelRatio.toDouble(),
+      );
+      final jpeg = livePhotoCoverJpegFromRgba(
+        coverRgba,
+        width: (shape.width * shape.pixelRatio).round(),
+        height: (shape.height * shape.pixelRatio).round(),
+      );
+      final mp4 = await File(videoPath).readAsBytes();
+      final bytes = buildMotionPhotoBytes(
+        jpeg: jpeg,
+        mp4: mp4,
+        stillTimeUs: window.durationMs * 1000,
+      );
+      final fileName = livePhotoFileName(_songLabel);
+
+      if (share) {
+        await shareLivePhotoBytes(
+          bytes,
+          fileName: fileName,
+          text: _songLabel,
+          sharePositionOrigin: origin,
+        );
+        if (mounted) showToast('已打开系统分享');
+      } else {
+        await saveLivePhotoBytes(bytes, fileName: fileName);
+        if (mounted) showToast('已保存实况照片到相册');
+      }
+    } catch (_) {
+      await LivePhotoEncoderChannel.cancel().catchError((Object _) {});
+      if (mounted) showToast('无法生成实况照片');
+    } finally {
+      final path = videoPath;
+      if (path != null) {
+        unawaited(File(path).delete().catchError((Object _) => File(path)));
+      }
+      if (dialogOpen && mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+      }
+      if (mounted) {
+        _liveFrameTime.value = null;
+        setState(() {
+          _liveBusy = false;
+        });
+      }
     }
   }
 
@@ -573,7 +810,8 @@ class _LyricsSharePageState extends State<LyricsSharePage> {
             child: FilledButton.tonalIcon(
               key: const ValueKey<String>('lyrics_share_save'),
               style: _actionStyle(theme, compact: compact),
-              onPressed: _selected.isEmpty || _busy ? null : _save,
+              onPressed:
+                  _selected.isEmpty || _busy || _liveBusy ? null : _save,
               icon: const Icon(Icons.download_outlined),
               label: const Text('保存'),
             ),
@@ -586,11 +824,23 @@ class _LyricsSharePageState extends State<LyricsSharePage> {
                 child: FilledButton.icon(
                   key: const ValueKey<String>('lyrics_share_submit'),
                   style: _actionStyle(theme, compact: compact),
-                  onPressed: _selected.isEmpty || _busy ? null : _share,
+                  onPressed:
+                      _selected.isEmpty || _busy || _liveBusy ? null : _share,
                   icon: const Icon(Icons.ios_share),
                   label: const Text('分享'),
                 ),
               ),
+            ),
+          ],
+          if (supportsLivePhotoShare) ...[
+            const SizedBox(width: AppSpacing.sm),
+            IconButton.filledTonal(
+              key: const ValueKey<String>('lyrics_share_live'),
+              tooltip: '实况照片',
+              onPressed: _selected.isEmpty || _busy || _liveBusy
+                  ? null
+                  : _openLivePhotoSheet,
+              icon: const Icon(Icons.motion_photos_on),
             ),
           ],
         ],
@@ -626,27 +876,31 @@ class _LyricsSharePageState extends State<LyricsSharePage> {
             child: FittedBox(
               child: RepaintBoundary(
                 key: _cardKey,
-                child: LyricsShareCard(
-                  title: _title,
-                  artist: _artist,
-                  artUri: widget.song.artworkUri,
-                  lines: _quoted,
-                  background: _style.background,
-                  backgroundBlur: _style.backgroundBlur,
-                  depthFocus: _style.depthFocus,
-                  shape: _style.shape,
-                  textScale: _style.textScale,
-                  align: _style.align,
-                  textOpacity: _style.opacity,
-                  textWeight: _style.fontWeight,
-                  lineGap: _style.lineGap,
-                  showTranslation: _style.showTranslation,
-                  fontFamily: _customFontFamily,
-                  coverColor: _coverColor,
-                  palette: _cardPalette,
-                  keyLineIndex: _keyLineOrdinal,
-                  onLineTap: _toggleKeyLineAtOrdinal,
-                  placeholder: '最多选择 $lyricsShareMaxLines 行',
+                child: ValueListenableBuilder<int?>(
+                  valueListenable: _liveFrameTime,
+                  builder: (context, liveTimeMs, _) => LyricsShareCard(
+                    title: _title,
+                    artist: _artist,
+                    artUri: widget.song.artworkUri,
+                    lines: _quoted,
+                    background: _style.background,
+                    backgroundBlur: _style.backgroundBlur,
+                    depthFocus: _style.depthFocus,
+                    shape: _style.shape,
+                    textScale: _style.textScale,
+                    align: _style.align,
+                    textOpacity: _style.opacity,
+                    textWeight: _style.fontWeight,
+                    lineGap: _style.lineGap,
+                    showTranslation: _style.showTranslation,
+                    fontFamily: _customFontFamily,
+                    coverColor: _coverColor,
+                    palette: _cardPalette,
+                    keyLineIndex: _keyLineOrdinal,
+                    onLineTap: _toggleKeyLineAtOrdinal,
+                    placeholder: '最多选择 $lyricsShareMaxLines 行',
+                    animationTimeMs: liveTimeMs,
+                  ),
                 ),
               ),
             ),

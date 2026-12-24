@@ -86,7 +86,9 @@ void main() {
 
   group('开关语义：useBackgroundImage ≠ isBackgroundImageEffective', () {
     test('开关关：两者都为 false', () async {
-      SharedPreferences.setMockInitialValues({});
+      SharedPreferences.setMockInitialValues({
+        'flutter.use_background_image': false,
+      });
       final tp = ThemeProvider();
       await Future<void>.delayed(const Duration(milliseconds: 50));
       expect(tp.useBackgroundImage, isFalse);

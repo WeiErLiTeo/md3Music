@@ -3993,15 +3993,42 @@ int? _listenItemPlayCount(Map<String, dynamic> item) {
   return null;
 }
 
-/// 播放时间候选字段 → 归一化为秒级时间戳（≤10 位视为秒，>10 位视为毫秒）。
-int _listenItemTimestampSec(Map<String, dynamic> item) {
-  for (final key in const ['timestamp', 'time', 'ot', 'play_time', 'last_time']) {
+/// 历史记录时间戳合理范围（秒）：2000-01-01 ~ 2100-01-01。
+/// 用来过滤 `time`/`timestamp` 等字段里可能混入的时长、序号等非 Unix 时间值。
+const int _minHistoryTimestampSec = 946684800;
+const int _maxHistoryTimestampSec = 4102444800;
+
+/// 单层记录里的播放时间 → 归一化为秒级时间戳（>10 位视为毫秒）。
+/// `ot` 是 `/user/history` 与概念版 `/youth/playhistory/get` 已确认的播放时间，
+/// 必须优先；其余别名只在缺失时兜底，避免条目上的其他 `time` 字段带偏排序。
+int _historyTimestampFromMap(Map<String, dynamic> item) {
+  for (final key in const ['ot', 'play_time', 'last_time', 'timestamp', 'time']) {
     final v = item[key];
     final n = v is num
-        ? v.toInt()
+        ? (v.isFinite ? v.toInt() : null)
         : int.tryParse('${v ?? ''}');
     if (n == null || n <= 0) continue;
-    return n <= 9999999999 ? n : n ~/ 1000;
+    final sec = n <= 9999999999 ? n : n ~/ 1000;
+    if (sec < _minHistoryTimestampSec || sec > _maxHistoryTimestampSec) {
+      continue;
+    }
+    return sec;
+  }
+  return 0;
+}
+
+/// 播放时间候选字段 → 归一化为秒级时间戳；无有效时间返回 0。
+int _listenItemTimestampSec(Map<String, dynamic> item) {
+  final direct = _historyTimestampFromMap(item);
+  if (direct > 0) return direct;
+  // 兼容记录元数据包在记录层（history / play_history / record）的响应；
+  // 不读取歌曲 info，避免把 info 里的时长等字段误当播放时间。
+  for (final key in const ['history', 'play_history', 'record']) {
+    final inner = item[key];
+    if (inner is Map) {
+      final ts = _historyTimestampFromMap(Map<String, dynamic>.from(inner));
+      if (ts > 0) return ts;
+    }
   }
   return 0;
 }

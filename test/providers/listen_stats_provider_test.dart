@@ -308,6 +308,8 @@ void main() {
       int pc = 1,
       int ot = 0,
       String? album,
+      int? time,
+      int? timestamp,
     }) =>
         {
           'mxid': hash.hashCode & 0x7fffffff,
@@ -315,13 +317,15 @@ void main() {
           'pc': pc,
           'op': 1,
           'sr': 0,
+          'time': ?time,
+          'timestamp': ?timestamp,
           'info': {
             'name': name,
             'singername': artist,
             'hash': hash,
             'timelen': 200000,
             'mixsongid': hash.hashCode & 0x7fffffff,
-            if (album != null) 'album_name': album,
+            'album_name': ?album,
           },
         };
 
@@ -523,6 +527,151 @@ void main() {
       );
     });
 
+    test('概念版历史：ot 优先于 time/timestamp 干扰字段，兼容记录包装层', () async {
+      SharedPreferences.setMockInitialValues({});
+      final provider = ListenStatsProvider();
+      addTearDown(provider.dispose);
+
+      adapter.youthHistoryResponses = [
+        {
+          'status': 1,
+          'data': {
+            'songs': [
+              historyItem(
+                'mid',
+                name: '中',
+                artist: 'A',
+                ot: 1700000500,
+                time: 300,
+                timestamp: 400,
+              ),
+              {
+                'mxid': 2,
+                'record': {'ot': 1700009999000, 'pc': 1},
+                'info': {
+                  'name': '包一层',
+                  'singername': 'B',
+                  'hash': 'wrapped',
+                  'timelen': 200000,
+                },
+              },
+              historyItem('old', name: '老', artist: 'C', ot: 1700000000),
+              historyItem(
+                'no-ts',
+                name: '无时间',
+                artist: 'D',
+                time: 240,
+                timestamp: 120,
+              ),
+            ],
+            'has_more': 0,
+          },
+        },
+      ];
+
+      await provider.loadHistory();
+
+      expect(
+        provider.historyEntries.map((e) => e.song.id).toList(),
+        ['wrapped', 'mid', 'old', 'no-ts'],
+        reason: 'ot 优先；毫秒归一化；非 Unix 时间的干扰字段不参与排序',
+      );
+      expect(
+        provider.historyEntries.map((e) => e.timestampSec).toList(),
+        [1700009999, 1700000500, 1700000000, 0],
+      );
+    });
+
+    test('概念版历史：自动拉完后续页并按 ot 降序全局合并', () async {
+      SharedPreferences.setMockInitialValues({});
+      final provider = ListenStatsProvider();
+      addTearDown(provider.dispose);
+
+      adapter.youthHistoryResponses = [
+        {
+          'status': 1,
+          'data': {
+            'songs': [
+              historyItem('mid', name: '中', artist: 'A', ot: 1700000500),
+              historyItem('old', name: '老', artist: 'A', ot: 1700000100),
+            ],
+            'bp': 'bp-p1',
+            'has_more': 1,
+          },
+        },
+        {
+          'status': 1,
+          'data': {
+            'songs': [
+              historyItem('new', name: '新', artist: 'A', ot: 1700009999),
+              historyItem('older', name: '更早', artist: 'A', ot: 1700000000),
+              historyItem('mid2', name: '中2', artist: 'A', ot: 1700000700),
+            ],
+            'bp': 'bp-p2',
+            'has_more': 0,
+          },
+        },
+      ];
+
+      await provider.loadHistory();
+
+      expect(adapter.youthHistoryQueries, hasLength(2));
+      expect(adapter.youthHistoryQueries.first.containsKey('bp'), isFalse);
+      expect(adapter.youthHistoryQueries.last['bp'], 'bp-p1');
+      expect(
+        provider.historyEntries.map((e) => e.song.id).toList(),
+        ['new', 'mid2', 'mid', 'old', 'older'],
+      );
+      expect(provider.historyHasMore, isFalse);
+
+      await provider.loadMoreHistory();
+      expect(adapter.youthHistoryQueries, hasLength(2), reason: '已自动拉完，不再请求');
+    });
+
+    test('概念版自动拉后续页失败：保留游标，loadMoreHistory 可续拉', () async {
+      SharedPreferences.setMockInitialValues({});
+      final provider = ListenStatsProvider();
+      addTearDown(provider.dispose);
+
+      adapter.youthHistoryResponses = [
+        {
+          'status': 1,
+          'data': {
+            'songs': [
+              historyItem('c1', name: '第一页', artist: 'A', ot: 1800000000),
+            ],
+            'bp': 'bp-c1',
+            'has_more': 1,
+          },
+        },
+        {'status': 0, 'error_code': 20010},
+        {
+          'status': 1,
+          'data': {
+            'songs': [
+              historyItem('c2', name: '第二页', artist: 'B', ot: 1800000100),
+            ],
+            'bp': 'bp-c2',
+            'has_more': 0,
+          },
+        },
+      ];
+
+      await provider.loadHistory();
+
+      expect(provider.historyEntries.map((e) => e.song.id), ['c1']);
+      expect(provider.historyHasMore, isTrue);
+      expect(provider.historyError, isNotNull);
+
+      await provider.loadMoreHistory();
+
+      expect(adapter.youthHistoryQueries, hasLength(3));
+      expect(adapter.youthHistoryQueries.last['bp'], 'bp-c1');
+      expect(provider.historyEntries.map((e) => e.song.id), ['c2', 'c1']);
+      expect(provider.historyHasMore, isFalse);
+      expect(provider.historyError, isNull);
+    });
+
     test('翻页空页 → 停止（hasMore=false）', () async {
       final provider = ListenStatsProvider();
       addTearDown(provider.dispose);
@@ -589,7 +738,7 @@ void main() {
       expect(provider.historyLoaded, isFalse);
     });
 
-    test('默认读取源：走概念版 /youth/playhistory/get，带 bp 翻页', () async {
+    test('默认读取源：走概念版 /youth/playhistory/get，自动拉完 bp 链', () async {
       SharedPreferences.setMockInitialValues({});
       final provider = ListenStatsProvider();
       addTearDown(provider.dispose);
@@ -620,18 +769,12 @@ void main() {
       await provider.loadHistory();
 
       expect(adapter.historyQueries, isEmpty, reason: '不应命中旧接口');
-      expect(adapter.youthHistoryQueries, hasLength(1));
-      expect(adapter.youthHistoryQueries.first.containsKey('bp'), isFalse);
-      expect(provider.historyEntries.map((e) => e.song.id), ['c1']);
-      expect(provider.historyHasMore, isTrue);
-      expect(provider.historyReadSourceIsConcept, isTrue);
-
-      await provider.loadMoreHistory();
-
       expect(adapter.youthHistoryQueries, hasLength(2));
+      expect(adapter.youthHistoryQueries.first.containsKey('bp'), isFalse);
       expect(adapter.youthHistoryQueries.last['bp'], 'bp-c1');
       expect(provider.historyEntries.map((e) => e.song.id), ['c2', 'c1']);
       expect(provider.historyHasMore, isFalse, reason: 'has_more=0 停止翻页');
+      expect(provider.historyReadSourceIsConcept, isTrue);
     });
 
     test('上传通道设置不影响读取源', () async {

@@ -11,7 +11,19 @@ import '../../share/share_card_visuals.dart';
 import 'lyrics_share_lines.dart';
 import 'lyrics_share_models.dart';
 import 'lyrics_share_palette.dart';
+import 'lyrics_share_sweep.dart';
 import 'lyrics_share_text.dart';
+
+/// `_quote` 的排版缓存：实况导出逐帧重建时输入不变，复用字号与折行结果，
+/// 避免每帧重跑 `wrapLyrics`（内部多次 TextPainter 测量）与缩字号二分。
+class _QuoteLayoutCache {
+  String? key;
+  double fontSize = 0;
+  final Map<int, List<String>> mainRows = <int, List<String>>{};
+  final Map<int, List<String>> translationRows = <int, List<String>>{};
+}
+
+final _QuoteLayoutCache _quoteLayoutCache = _QuoteLayoutCache();
 
 /// 分享出去的歌词卡片图，逻辑尺寸固定，不随设备字号/屏幕缩放变化。
 class LyricsShareCard extends StatelessWidget {
@@ -37,6 +49,7 @@ class LyricsShareCard extends StatelessWidget {
     this.keyLineIndex,
     this.onLineTap,
     this.placeholder,
+    this.animationTimeMs,
   });
 
   final String title;
@@ -87,6 +100,12 @@ class LyricsShareCard extends StatelessWidget {
 
   /// 未选择歌词时在预览卡片里显示的淡色提示。
   final String? placeholder;
+
+  /// 实况动效的绝对歌曲时间（毫秒）；null 时完全走原有静态渲染（PNG 导出路径）。
+  ///
+  /// 非 null 时歌词行按 [LyricsShareLine.words] 的逐字时间戳做 AM 逐字扫光：
+  /// 未唱的行暗态、正在唱的行逐字点亮、唱完恢复静态样式。
+  final int? animationTimeMs;
 
   /// 短句用大字号，长句逐档收小，让选中的歌词尽量撑满卡片。
   static double fontSizeFor(List<LyricsShareLine> lines) {
@@ -882,10 +901,46 @@ class LyricsShareCard extends StatelessWidget {
         }
 
         try {
+          final keyBuffer = StringBuffer()
+            ..write(width.toStringAsFixed(2))
+            ..write('|')
+            ..write(
+              constraints.maxHeight.isFinite
+                  ? constraints.maxHeight.toStringAsFixed(2)
+                  : 'inf',
+            )
+            ..write('|')
+            ..write(wanted)
+            ..write('|')
+            ..write(weight)
+            ..write('|')
+            ..write(heightFactor)
+            ..write('|')
+            ..write(groupSpacing)
+            ..write('|')
+            ..write(showTranslation)
+            ..write('|')
+            ..write(keyIndex ?? '-')
+            ..write('|')
+            ..write(fontFamily ?? '')
+            ..write('|')
+            ..write(base.hashCode);
+          for (final line in lines) {
+            keyBuffer
+              ..write('|')
+              ..write(line.text)
+              ..write('\u0001')
+              ..write(line.translation ?? '');
+          }
+          final layoutKey = keyBuffer.toString();
+          final cache = _quoteLayoutCache;
+          final cacheHit = lines.isNotEmpty && cache.key == layoutKey;
+
           final rawSteps = (wanted - wanted * 0.5).ceil();
           final maxSteps = rawSteps > 0 ? rawSteps : 0;
           var fontSize = wanted;
           if (lines.isNotEmpty &&
+              !cacheHit &&
               maxSteps > 0 &&
               heightAt(wanted) > constraints.maxHeight) {
             var low = 1;
@@ -899,6 +954,15 @@ class LyricsShareCard extends StatelessWidget {
               }
             }
             fontSize = wanted - low;
+          }
+          if (cacheHit) {
+            fontSize = cache.fontSize;
+          } else if (lines.isNotEmpty) {
+            cache
+              ..key = layoutKey
+              ..fontSize = fontSize
+              ..mainRows.clear()
+              ..translationRows.clear();
           }
 
           if (lines.isEmpty) {
@@ -926,20 +990,44 @@ class LyricsShareCard extends StatelessWidget {
             final line = lines[i];
             final direction = directions[i];
             final originalStyle = styleFor(i, fontSize, translation: false);
-            final visualOriginal = wrapped(line.text, originalStyle, direction);
-            final group = <Widget>[
-              Text(
+            List<String> visualOriginal;
+            if (cacheHit && cache.mainRows.containsKey(i)) {
+              visualOriginal = cache.mainRows[i]!;
+            } else {
+              visualOriginal = wrapped(line.text, originalStyle, direction);
+              cache.mainRows[i] = visualOriginal;
+            }
+            final Widget lineText;
+            if (animationTimeMs == null) {
+              lineText = Text(
                 visualOriginal.isEmpty ? line.text : visualOriginal.join('\n'),
                 textAlign: textAlign,
                 textDirection: direction,
                 style: originalStyle,
-              ),
-            ];
+              );
+            } else {
+              lineText = LyricsShareSweepLine(
+                line: line,
+                rows: visualOriginal.isEmpty ? [line.text] : visualOriginal,
+                style: originalStyle,
+                textAlign: textAlign,
+                textDirection: direction,
+                width: width,
+                timeMs: animationTimeMs!,
+              );
+            }
+            final group = <Widget>[lineText];
             final translation = line.translation;
             if (showTranslation && translation != null) {
               final tDir = strongTextDirection(translation) ?? cardDirection;
               final tStyle = styleFor(i, fontSize, translation: true);
-              final visualTranslation = wrapped(translation, tStyle, tDir);
+              List<String> visualTranslation;
+              if (cacheHit && cache.translationRows.containsKey(i)) {
+                visualTranslation = cache.translationRows[i]!;
+              } else {
+                visualTranslation = wrapped(translation, tStyle, tDir);
+                cache.translationRows[i] = visualTranslation;
+              }
               group.add(const SizedBox(height: 2));
               group.add(
                 Text(
@@ -1182,7 +1270,7 @@ class _ImmersiveBackdrop extends StatelessWidget {
               imageFilter: ImageFilter.blur(
                 sigmaX: ShareCardBackdrop._farSigma,
                 sigmaY: ShareCardBackdrop._farSigma,
-                tileMode: TileMode.mirror,
+                tileMode: TileMode.clamp,
               ),
               child: Transform.scale(
                 scale: 1.25,
@@ -1204,41 +1292,54 @@ class _ImmersiveBackdrop extends StatelessWidget {
                   final near = w;
                   final y0 = h > near ? (h - near) / 2 : 0.0;
                   final fade = math.min(h * 0.2, near * 0.45);
-                  final start = y0 / h;
-                  final topEnd = ((y0 + fade) / h).clamp(0.0, 0.5);
-                  final bottomStart = ((y0 + near - fade) / h).clamp(0.5, 1.0);
-                  return Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      Positioned(
-                        left: 0,
-                        top: y0,
-                        width: w,
-                        height: near,
-                        child: IgnorePointer(
-                          child: ShaderMask(
-                            blendMode: BlendMode.dstIn,
-                            shaderCallback: (rect) => LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                              colors: const [
-                                Color(0x00000000),
-                                Color(0xFF000000),
-                                Color(0xFF000000),
-                                Color(0x00000000),
-                              ],
-                              stops: [
-                                start.clamp(0.0, 0.45),
-                                topEnd,
-                                bottomStart,
-                                1.0,
-                              ],
-                            ).createShader(rect),
+                  // 遮罩覆盖整张卡片，而不是只包住方形盒：ShaderMask 的
+                  // 着色器只在 maskRect 内生效，而 ImageFiltered 的模糊输出
+                  // 会溢出子组件盒子约 3σ；只包盒子会让盒外的模糊带不受遮罩
+                  // 直接盖在底层上，在方形盒上下沿露出两条未渐隐的横缝。
+                  // stops 按整卡高度归一化：盒外透明 → 可见区上下渐入/渐出
+                  // → 盒外透明，两端精确归零。
+                  final visibleTop = math.max(0.0, y0);
+                  final visibleBottom = math.min(h, y0 + near);
+                  final stops = <double>[
+                    0.0,
+                    visibleTop / h,
+                    (visibleTop + fade) / h,
+                    (visibleBottom - fade) / h,
+                    visibleBottom / h,
+                    1.0,
+                  ];
+                  return IgnorePointer(
+                    child: ShaderMask(
+                      key: const ValueKey<String>(
+                        'lyrics_share_backdrop_mask',
+                      ),
+                      blendMode: BlendMode.dstIn,
+                      shaderCallback: (rect) => LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: const [
+                          Color(0x00000000),
+                          Color(0x00000000),
+                          Color(0xFF000000),
+                          Color(0xFF000000),
+                          Color(0x00000000),
+                          Color(0x00000000),
+                        ],
+                        stops: stops,
+                      ).createShader(rect),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          Positioned(
+                            left: 0,
+                            top: y0,
+                            width: w,
+                            height: near,
                             child: ImageFiltered(
                               imageFilter: ImageFilter.blur(
                                 sigmaX: nearSigma,
                                 sigmaY: nearSigma,
-                                tileMode: TileMode.mirror,
+                                tileMode: TileMode.clamp,
                               ),
                               child: PlayerArtworkImage(
                                 artworkUri: artUri,
@@ -1250,9 +1351,9 @@ class _ImmersiveBackdrop extends StatelessWidget {
                               ),
                             ),
                           ),
-                        ),
+                        ],
                       ),
-                    ],
+                    ),
                   );
                 },
               ),
@@ -1312,7 +1413,9 @@ class _DepthBackdrop extends StatelessWidget {
               imageFilter: ImageFilter.blur(
                 sigmaX: sigma,
                 sigmaY: sigma,
-                tileMode: TileMode.mirror,
+                // 与仓库其它模糊一致用 clamp：mirror 会在图层边缘形成
+                // 镜像缝，Impeller 下也有精度问题。
+                tileMode: TileMode.clamp,
               ),
               child: image,
             );

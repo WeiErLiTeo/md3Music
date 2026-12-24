@@ -29,7 +29,7 @@ void main() {
     expect(LyricPreferences.instance.useDynamicLyricColor, isTrue);
     expect(LyricPreferences.instance.fillStyle, LyricFillStyle.lineUniform);
     expect(LyricPreferences.instance.useAboveLinesPlayedColor, isTrue);
-    expect(LyricPreferences.instance.useGaussianBlur, isTrue);
+    expect(LyricPreferences.instance.useGaussianBlur, isFalse);
     expect(LyricPreferences.instance.useGlowEffect, isTrue);
     expect(LyricPreferences.instance.useGlowCharScale, isFalse);
     expect(LyricPreferences.instance.lineBalance, isTrue);

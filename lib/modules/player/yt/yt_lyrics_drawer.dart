@@ -8,13 +8,21 @@ import 'package:provider/provider.dart';
 import 'package:video_player/video_player.dart';
 
 import '../../../core/services/audio_service.dart';
+import '../../../core/services/stem_separation_service.dart';
 import '../../../core/utils/app_haptics.dart';
+import '../../../core/utils/app_toast.dart';
 import '../../../core/utils/local_lyric_loader.dart';
+import '../../../core/utils/lyric_identity.dart';
 import '../../../core/utils/lyric_line_balance.dart';
+import '../../../core/utils/lyric_timeline.dart';
 import '../../../data/models/song.dart';
+import '../../../data/repositories/settings_repository.dart';
 import '../../../data/repositories/song_match_repository.dart';
 import '../../../providers/kugou_provider.dart';
+import '../../../providers/lyric_selection_controller.dart';
 import '../../../providers/player_provider.dart';
+import '../../../providers/song_match_provider.dart';
+import '../../../providers/theme_provider.dart';
 import '../../../widgets/add_to_playlist_dialog.dart';
 import '../../../widgets/apple_lyrics/apple_lyrics_view.dart';
 import '../../../widgets/apple_lyrics/layout/lyric_preferences.dart';
@@ -25,7 +33,10 @@ import '../../../widgets/apple_lyrics/utils/lyric_credit_filter.dart';
 import '../../../widgets/player_artwork_image.dart';
 import '../../../widgets/player_playlist_view.dart';
 import '../../library/song_match_sheet.dart';
+import '../accompany_toggle.dart';
 import '../comments_view.dart';
+import '../lyrics_share/lyrics_share_lines.dart';
+import '../lyrics_share/lyrics_share_page.dart';
 import '../widgets/play_pause_morph_icon.dart';
 
 /// 拆分 KRC 中将整句或多歌手名（含内部空格或 `/`、`\`）打包为单个 [LyricWord] 的复合词，
@@ -209,6 +220,50 @@ class YtLyricsCache {
     } catch (_) {}
   }
 
+  /// 复用上游歌词分享页：菜单进入预选当前播放行，歌词选择栏进入保留已选行。
+  static Future<void> openLyricsShare(
+    BuildContext context,
+    Song song, {
+    List<LyricLine>? selected,
+  }) async {
+    final player = context.read<PlayerProvider>();
+    final kugou = context.read<KugouProvider>();
+    var entry = get(song.id);
+    if (entry == null) {
+      try {
+        entry = await load(song, kugou);
+      } catch (_) {}
+    }
+    if (!context.mounted) return;
+    final lines = entry?.parsedLines ?? const <LyricLine>[];
+    if (lines.isEmpty) {
+      showToast('暂无歌词');
+      return;
+    }
+    int? initialIndex;
+    if (selected == null) {
+      final offsetMs =
+          (song.isOnline ? SettingsRepository.lyricTimeOffsetMs.value : 0) +
+          StemSeparationService.instance.latencyCompensationMs;
+      final candidates = prepareLyricsShareLines(lines);
+      final current = lyricsShareCurrentIndex(
+        candidates,
+        lyricDisplayPosition(
+          player.positionNotifier.value,
+          offsetMs: offsetMs,
+        ).inMilliseconds,
+      );
+      if (current >= 0) initialIndex = current;
+    }
+    await showLyricsSharePage(
+      context: context,
+      song: song,
+      lyrics: lines,
+      initialSelected: selected ?? const [],
+      initialIndex: initialIndex,
+    );
+  }
+
   static Future<YtCachedLyricsEntry> _fetchAndParse(
     Song song,
     KugouProvider kugouProvider,
@@ -217,7 +272,12 @@ class YtLyricsCache {
     String? translationText;
     String? romaText;
 
-    if (!song.isOnline) {
+    await SongMatchRepository().ensureLoaded();
+    final matchInfo = matchInfoForSong(song);
+    final preferOnlineLyrics = matchInfo?.preferOnlineLyrics == true;
+    final identity = resolveLyricIdentity(song, match: matchInfo);
+
+    if (!song.isOnline && !preferOnlineLyrics) {
       final localPath = song.localPath;
       if (localPath != null && localPath.isNotEmpty) {
         final embedded = await LocalLyricLoader.loadForAudioAsync(localPath);
@@ -229,20 +289,12 @@ class YtLyricsCache {
 
     if (lyricText.isEmpty) {
       try {
-        await SongMatchRepository().ensureLoaded();
-        final matchInfo = !song.isOnline
-            ? SongMatchRepository().get(song.id)
-            : null;
-        final matchedHash = (matchInfo != null && matchInfo.isMatched)
-            ? matchInfo.hash
-            : null;
-        final lyricHash = matchedHash ?? (!song.isOnline ? '' : song.id);
-        final searchName = song.artist != '未知艺术家'
-            ? '${song.displayName} ${song.artist}'
-            : song.displayName;
         final lyric = await kugouProvider.getLyric(
-          lyricHash,
-          songName: searchName,
+          identity.hash,
+          songName: identity.searchName,
+          durationMs: identity.durationMs,
+          albumAudioId: identity.albumAudioId,
+          localIdentity: identity.localIdentity,
         );
         lyricText =
             lyric?.displayKrcLyric ??
@@ -667,18 +719,28 @@ class _YtLyricsDrawerContentState extends State<YtLyricsDrawerContent> {
   bool _loading = true;
   List<LyricLine> _parsedLines = const [];
   String? _loadedSongId;
+  bool _lyricSelectionActive = false;
+  String _subLineModeSyncKey = '';
 
   @override
   void initState() {
     super.initState();
+    LyricSelectionController.instance.addListener(_onLyricSelectionChanged);
     final cached = YtLyricsCache.get(widget.song.id);
     if (cached != null) {
       _loadedSongId = widget.song.id;
       _loading = false;
       _parsedLines = cached.parsedLines;
+      _syncSubLineModeToCapability(widget.song.id);
     } else {
       _loadLyricsFor(widget.song, notify: false);
     }
+  }
+
+  @override
+  void dispose() {
+    LyricSelectionController.instance.removeListener(_onLyricSelectionChanged);
+    super.dispose();
   }
 
   @override
@@ -687,6 +749,34 @@ class _YtLyricsDrawerContentState extends State<YtLyricsDrawerContent> {
     if (widget.song.id != oldWidget.song.id) {
       _loadLyricsFor(widget.song);
     }
+  }
+
+  /// 歌词源面板切换版本后：若改的是当前歌曲，立刻丢缓存重取。
+  void _onLyricSelectionChanged() {
+    if (!mounted) return;
+    final song = context.read<PlayerProvider>().currentSong ?? widget.song;
+    final changed = LyricSelectionController.instance.identity;
+    if (changed == null || changed.isEmpty) return;
+    unawaited(() async {
+      try {
+        await SongMatchRepository().ensureLoaded();
+      } catch (_) {}
+      if (!mounted) return;
+      final identity = resolveLyricIdentity(song, match: matchInfoForSong(song));
+      if (identity.key != changed) return;
+      YtLyricsCache.invalidate(song.id);
+      await _loadLyricsFor(song, force: true);
+    }());
+  }
+
+  void _syncSubLineModeToCapability(String songId) {
+    final key = '$songId|$_hasTranslation|$_hasRomanization';
+    if (key == _subLineModeSyncKey) return;
+    _subLineModeSyncKey = key;
+    LyricPreferences.instance.syncDisplayModeToCapability(
+      hasTranslation: _hasTranslation,
+      hasRoma: _hasRomanization,
+    );
   }
 
   Future<void> _loadLyricsFor(
@@ -710,6 +800,7 @@ class _YtLyricsDrawerContentState extends State<YtLyricsDrawerContent> {
             _loading = false;
             _parsedLines = cached.parsedLines;
           }
+          _syncSubLineModeToCapability(song.id);
         }
         return;
       }
@@ -739,6 +830,7 @@ class _YtLyricsDrawerContentState extends State<YtLyricsDrawerContent> {
       _loading = false;
       _parsedLines = entry.parsedLines;
     });
+    _syncSubLineModeToCapability(song.id);
   }
 
 
@@ -750,7 +842,9 @@ class _YtLyricsDrawerContentState extends State<YtLyricsDrawerContent> {
 
   bool get _hasRomanization {
     return _parsedLines.any(
-      (line) => line.roma != null && line.roma!.isNotEmpty,
+      (line) =>
+          (line.roma != null && line.roma!.isNotEmpty) ||
+          line.hasWordPronunciation,
     );
   }
 
@@ -933,27 +1027,84 @@ class _YtLyricsDrawerContentState extends State<YtLyricsDrawerContent> {
     );
   }
 
-  Widget _buildLyricsView(BuildContext context) {
-    final isPlaying = context.select<PlayerProvider, bool>((p) => p.isPlaying);
-    final player = context.read<PlayerProvider>();
+  int _lyricOffsetMs(Song? song) =>
+      (song?.isOnline == true ? SettingsRepository.lyricTimeOffsetMs.value : 0) +
+      StemSeparationService.instance.latencyCompensationMs;
 
-    return ListenableBuilder(
-      listenable: LyricPreferences.instance,
-      builder: (context, _) {
-        final filteredLines = LyricCreditFilter.filterLines(_parsedLines);
-        return Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: AppleLyricsView(
-            lines: filteredLines,
-            currentTimeMs: player.position.inMilliseconds,
-            positionListenable: player.positionNotifier,
-            isPlaying: isPlaying,
-            playbackNotReady: false,
-            onSeek: (timeMs) => player.seek(Duration(milliseconds: timeMs)),
-            forceDarkBackground: true,
+  Widget _buildLyricsView(BuildContext context) {
+    final playState = context.select<
+      PlayerProvider,
+      ({bool isPlaying, bool isPauseFadingOut, bool isPlaybackNotReady})
+    >(
+      (p) => (
+        isPlaying: p.isPlaying,
+        isPauseFadingOut: p.isPauseFadingOut,
+        isPlaybackNotReady: p.isPlaybackNotReady,
+      ),
+    );
+    final doubleTapToJump = context.select<ThemeProvider, bool>(
+      (t) => t.lyricDoubleTapToJump,
+    );
+    final player = context.read<PlayerProvider>();
+    final currentSong = player.currentSong ?? widget.song;
+
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: ListenableBuilder(
+            listenable: LyricPreferences.instance,
+            builder: (context, _) {
+              final filteredLines = LyricCreditFilter.filterLines(_parsedLines);
+              return Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: AppleLyricsView(
+                  lines: filteredLines,
+                  currentTimeMs: lyricDisplayPosition(
+                    player.position,
+                    offsetMs: _lyricOffsetMs(currentSong),
+                  ).inMilliseconds,
+                  positionListenable: player.positionNotifier,
+                  adaptTimeMs: (pos) => lyricDisplayPosition(
+                    pos,
+                    offsetMs: _lyricOffsetMs(currentSong),
+                  ).inMilliseconds,
+                  isPlaying:
+                      playState.isPlaying || playState.isPauseFadingOut,
+                  playbackNotReady: playState.isPlaybackNotReady,
+                  doubleTapToJump: doubleTapToJump,
+                  onSeek: (timeMs) => player.seek(
+                    lyricSeekPosition(
+                      Duration(milliseconds: timeMs),
+                      offsetMs: _lyricOffsetMs(currentSong),
+                    ),
+                  ),
+                  forceDarkBackground: true,
+                  onSelectionActiveChanged: (active) {
+                    if (_lyricSelectionActive != active && mounted) {
+                      setState(() => _lyricSelectionActive = active);
+                    }
+                  },
+                  onShareSelection: (lines) => YtLyricsCache.openLyricsShare(
+                    context,
+                    currentSong,
+                    selected: lines,
+                  ),
+                ),
+              );
+            },
           ),
-        );
-      },
+        ),
+        if (!_lyricSelectionActive)
+          Positioned(
+            bottom: 12,
+            right: 8,
+            child: buildAccompanyToggle(
+              context: context,
+              amStyle: true,
+              zenMode: false,
+            ),
+          ),
+      ],
     );
   }
 
@@ -1642,46 +1793,48 @@ class _YtQueueDrawerState extends State<YtQueueDrawer> {
                             ],
                           ),
                         ),
-                        const SizedBox(width: 12),
-                        InkWell(
-                          onTap: () {
-                            if (widget.onOpenSave != null) {
-                              widget.onOpenSave!();
-                            } else {
-                              showAddToPlaylistDialog(context, currentSong);
-                            }
-                          },
-                          borderRadius: BorderRadius.circular(20),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 7,
-                            ),
-                            decoration: BoxDecoration(
-                              color: Colors.white.withValues(alpha: 0.12),
-                              borderRadius: BorderRadius.circular(20),
-                            ),
-                            child: const Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.playlist_add,
-                                  size: 18,
-                                  color: Colors.white,
-                                ),
-                                SizedBox(width: 6),
-                                Text(
-                                  '保存',
-                                  style: TextStyle(
+                        if (currentSong.supportsLibraryWrite) ...[
+                          const SizedBox(width: 12),
+                          InkWell(
+                            onTap: () {
+                              if (widget.onOpenSave != null) {
+                                widget.onOpenSave!();
+                              } else {
+                                showAddToPlaylistDialog(context, currentSong);
+                              }
+                            },
+                            borderRadius: BorderRadius.circular(20),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 7,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: 0.12),
+                                borderRadius: BorderRadius.circular(20),
+                              ),
+                              child: const Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.playlist_add,
+                                    size: 18,
                                     color: Colors.white,
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w500,
                                   ),
-                                ),
-                              ],
+                                  SizedBox(width: 6),
+                                  Text(
+                                    '保存',
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
-                        ),
+                        ],
                       ],
                     ),
                   ],

@@ -64,6 +64,12 @@ bool get isWindowsDesktop {
 /// `kTvBuild` 是 const，TV 包内本表达式可被树摇折叠。
 bool get supportsUsbExclusive => isAndroidPlatform && !kTvBuild;
 
+/// 歌词分享卡片的「实况照片」（Android Motion Photo 1.0）导出。
+///
+/// 依赖 `LivePhotoPlugin`（MediaCodec / MediaMuxer）与相册 MediaStore 写入，
+/// 只有 Android 手机有；TV 构建不注册该插件，同样视为不支持。
+bool get supportsLivePhotoShare => isAndroidPlatform && !kTvBuild;
+
 /// 听歌识曲：Android 走 `record` 的 unprocessed 采集，
 /// Windows 走 `record_windows`（MediaFoundation）+ 本地 Rust PCM 前处理；
 /// 两者共用同一套指纹链路（`/audio/match`），故桌面端只放行 Windows。

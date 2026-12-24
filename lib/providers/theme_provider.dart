@@ -24,6 +24,7 @@ class ThemeProvider extends ChangeNotifier {
   static const String _coverDynamicKey = 'use_cover_dynamic_color';
   static const String _amStylePlayerKey = 'use_am_style_player';
   static const String _manualSeedKey = 'manual_seed_color';
+  static const Color defaultManualSeedColor = Color(0xFF8C4A00);
   static const String _oledBlackKey = 'use_oled_black';
   // 「显示大小」档位（安卓系统同名设置的语义，见 core/layout/ui_density.dart）
   static const String _displayScaleKey = 'ui_display_scale';
@@ -90,12 +91,12 @@ class ThemeProvider extends ChangeNotifier {
   // 开启且提取成功时优先级高于系统壁纸色（见 effectiveSeedColor）。
   bool _useCoverSeedColor = false;
   Color? _coverSeedColor;
-  bool _useAmStylePlayer = false;
-  PlayerStyle _playerStyle = PlayerStyle.md3;
+  bool _useAmStylePlayer = true;
+  PlayerStyle _playerStyle = PlayerStyle.appleMusic;
   late final Future<void> amStylePlayerReady;
   late final Future<void> windowsSettingsReady;
   late final Future<void> backgroundSettingsReady;
-  Color? _manualSeedColor;
+  Color? _manualSeedColor = defaultManualSeedColor;
   bool _useOledBlack = false;
   double _displayScale =
       defaultDisplayScaleForPlatform(defaultTargetPlatform);
@@ -115,8 +116,8 @@ class ThemeProvider extends ChangeNotifier {
   double _artistPhotoOpacity = 0.55;
   // AM 风格播放器歌词双击跳转开关（默认关闭，开启后需双击歌词才能跳转位置）
   bool _lyricDoubleTapToJump = false;
-  // 自定义背景图片（全局界面背景）；默认关闭，开启后未选择图片时回落到内置默认壁纸
-  bool _useBackgroundImage = false;
+  // 自定义背景图片（全局界面背景）；默认开启，未选择图片时回落到内置默认壁纸
+  bool _useBackgroundImage = true;
   // 预测性返回开启时强制屏蔽自定义背景（保留用户原开关偏好，关闭后恢复）。
   bool _backgroundImageSuppressedByPredictiveBack = false;
   String? _backgroundImagePath;
@@ -213,7 +214,7 @@ class ThemeProvider extends ChangeNotifier {
   /// 2. 启用自定义背景图片且开启莫奈取色并取色成功 → 背景图片主色
   /// 3. 启用系统主题色且成功取到 → 系统主色
   /// 4. 用户手动选择非 null → 手动色
-  /// 5. 默认蓝色种子（[AppTheme.defaultSeedColor]）
+  /// 5. 默认种子色（[defaultManualSeedColor]）
   ///
   /// 封面取色开启但提取失败（[_coverSeedColor] 为 null，如无封面/本地图损坏）
   /// 时自然回落到后续级别，完成兜底。
@@ -227,7 +228,7 @@ class ThemeProvider extends ChangeNotifier {
     if (_useDynamicColor && _systemSeedColor != null) {
       return _systemSeedColor!;
     }
-    return _manualSeedColor ?? AppTheme.defaultSeedColor;
+    return _manualSeedColor ?? defaultManualSeedColor;
   }
 
   /// 当前生效的 fontFamily（传给 AppTheme）：
@@ -318,7 +319,7 @@ class ThemeProvider extends ChangeNotifier {
     if (!Platform.isWindows) return;
     await windowsSettingsReady;
     _themeMode = ThemeMode.system;
-    _manualSeedColor = null;
+    _manualSeedColor = defaultManualSeedColor;
     _navLabelBehavior = NavigationDestinationLabelBehavior.alwaysHide;
     _railWidthAdjustment = 0;
     _loadedCustomFontFamily = null;
@@ -452,18 +453,18 @@ class ThemeProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 加载播放页风格持久化值，默认 MD3。
+  /// 加载播放页风格持久化值，默认 Apple Music（与上游保持一致）。
   Future<void> _loadAmStylePlayer() async {
     final prefs = await SharedPreferences.getInstance();
     final styleStr = prefs.getString('player_style');
     if (styleStr != null) {
       _playerStyle = PlayerStyle.values.firstWhere(
         (e) => e.name == styleStr,
-        orElse: () => PlayerStyle.md3,
+        orElse: () => PlayerStyle.appleMusic,
       );
       _useAmStylePlayer = _playerStyle == PlayerStyle.appleMusic;
     } else {
-      _useAmStylePlayer = prefs.getBool(_amStylePlayerKey) ?? false;
+      _useAmStylePlayer = prefs.getBool(_amStylePlayerKey) ?? true;
       _playerStyle = _useAmStylePlayer
           ? PlayerStyle.appleMusic
           : PlayerStyle.md3;
@@ -559,13 +560,12 @@ class ThemeProvider extends ChangeNotifier {
   Future<void> _loadManualSeedColor() async {
     final prefs = await SharedPreferences.getInstance();
     final value = prefs.getInt(_manualSeedKey);
-    if (value != null) {
-      _manualSeedColor = Color(value);
-      notifyListeners();
-    }
+    _manualSeedColor =
+        value != null ? Color(value) : defaultManualSeedColor;
+    notifyListeners();
   }
 
-  /// 设置手动种子色。传 null 清除（回退默认紫色）。
+  /// 设置手动种子色。传 null 清除（回退默认种子色）。
   Future<void> setManualSeedColor(Color? color) async {
     if (_manualSeedColor == color) return;
     _manualSeedColor = color;
@@ -837,7 +837,7 @@ class ThemeProvider extends ChangeNotifier {
   /// 默认关闭（无用户图片时用内置默认壁纸）/ 莫奈取色默认开启 / 文字阴影默认开启。
   Future<void> _loadBackgroundImage() async {
     final prefs = await SharedPreferences.getInstance();
-    _useBackgroundImage = prefs.getBool(_bgImageEnabledKey) ?? false;
+    _useBackgroundImage = prefs.getBool(_bgImageEnabledKey) ?? true;
     _backgroundImagePath = prefs.getString(_bgImagePathKey);
     _backgroundBlur = prefs.getDouble(_bgBlurKey) ?? 20.0;
     _backgroundOpacity = prefs.getDouble(_bgOpacityKey) ?? 0.2;

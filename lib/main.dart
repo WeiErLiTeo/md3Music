@@ -299,7 +299,7 @@ Future<(bool, bool, bool, bool, ThemeMode?)> runBootstrap() async {
     needsOnboarding = !(prefs.getBool(kOnboardingCompletedKey) ?? false);
     initialUseBackgroundImage =
         prefs.getBool(ThemeProvider.backgroundImageEnabledPreferenceKey) ??
-            false;
+            true;
     // 主题模式：ThemeProvider._themeMode 的初值是 ThemeMode.system，而恢复持久值
     // 的 _loadThemeMode 是异步的。不在此播种的话，首帧会先按 system 渲染——锁浅色
     // 而系统深色时即开屏闪黑，随后才切到用户选择的模式。故必须 runApp 前同步就位。

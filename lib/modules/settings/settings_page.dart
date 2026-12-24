@@ -97,6 +97,7 @@ import '../../core/services/depth_cover_feature.dart';
 import '../../utils/landscape_immersive.dart';
 import '../../widgets/player_top_bar_actions.dart';
 import '../../widgets/player_top_bar_tab_dots.dart';
+import '../../widgets/apple_lyrics/layout/lyric_aux_animation.dart';
 import '../../widgets/apple_lyrics/layout/lyric_aux_scope.dart';
 import '../../widgets/apple_lyrics/layout/lyric_preferences.dart';
 import '../../widgets/apple_lyrics/utils/lyric_credit_filter.dart';
@@ -258,17 +259,17 @@ class _SettingsPageState extends State<SettingsPage>
   bool _useDynamicColor = false;
   // 封面动态取色开关（与系统主题色独立、可叠加；开启时封面优先）
   bool _useCoverSeedColor = false;
-  // Apple Music 风格播放页开关（默认关闭，开启后用 AM 风格 FullPlayer）
-  bool _useAmStylePlayer = false;
-  bool _useGaussianBlur = true;
+  // Apple Music 风格播放页开关（默认开启，开启后用 AM 风格 FullPlayer）
+  bool _useAmStylePlayer = true;
+  bool _useGaussianBlur = false;
   bool _useArtistPhotoBackground = false;
   int _artistPhotoInterval = 15;
   double _artistPhotoOpacity = 0.55;
   bool _useGlowEffect = true;
   // 辉光字符缩放：关闭后强调字不再放大与左右外扩，只留上浮与辉光呼吸
   bool _lyricGlowCharScale = false;
-  // 歌词字体柔边抗锯齿（默认关闭）
-  bool _lyricSoftEdge = false;
+  // 歌词字体柔边抗锯齿（默认开启）
+  bool _lyricSoftEdge = true;
   bool _useFlowingBackground = false;
   FlowingBackgroundStyle _flowingBackgroundStyle =
       FlowingBackgroundStyle.classic;
@@ -291,6 +292,8 @@ class _SettingsPageState extends State<SettingsPage>
   bool _lyricAutoSpaceAm = true;
   // 副行（翻译 / 罗马音）显示范围：AM 与 MD3 两张播放页共用同一份偏好
   LyricAuxScope _lyricAuxScope = LyricAuxScope.currentLine;
+  // 翻译副行出入场动画：默认保留原有的日历翻转
+  LyricAuxAnim _lyricAuxAnim = LyricAuxAnim.flip;
   // 屏蔽歌词作者信息（参考 EchoMusic 歌词过滤）：开启后播放页/桌面歌词等
   // 显示面剔除在线歌词头部的「作者 - 歌名」首行、作词/作曲等制作名单与
   // 版权声明行，只显示纯歌词。
@@ -514,8 +517,8 @@ class _SettingsPageState extends State<SettingsPage>
         selected: source == kCoverFlowSource.value,
       ),
   ];
-  // 自定义背景图片（全局界面背景）；默认关闭，未选择图片时回落到内置默认壁纸
-  bool _useBackgroundImage = false;
+  // 自定义背景图片（全局界面背景）；默认开启，未选择图片时回落到内置默认壁纸
+  bool _useBackgroundImage = true;
   String? _backgroundImagePath;
   double _backgroundBlur = 20.0;
   // AM 播放页背景模糊（sigma 0~200，默认 30；仅动态流光关闭时渲染/显示）
@@ -1173,6 +1176,7 @@ class _SettingsPageState extends State<SettingsPage>
       _showRuby = LyricPreferences.instance.showRuby;
       _lyricCreditPattern = LyricPreferences.instance.creditPattern;
       _lyricAuxScope = LyricPreferences.instance.auxScope;
+      _lyricAuxAnim = LyricPreferences.instance.auxAnim;
       _bluetoothLyricEnabled = bluetoothLyricEnabled;
       _bluetoothLyricCompressArt = bluetoothLyricCompressArt;
       _depthCoverEnabled = depthCoverEnabled;
@@ -3338,6 +3342,51 @@ class _SettingsPageState extends State<SettingsPage>
             ],
           ),
         ),
+        // 翻译副行出入场动画二选一：保留原有日历翻转，或改用与逐字罗马音
+        // 同节奏的渐显 / 槽位展开（无 3D 透视）。与副行显示范围同属「显示
+        // 哪些附加文字 / 怎样过渡」，故放在歌词内容页。
+        // search: 副行 翻译 动画 翻转 日历 罗马音 音译 渐显 展开 出入场 过渡
+        ListTile(
+          title: const Text('翻译副行动画'),
+          subtitle: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('翻译副行切入 / 切出时的动画，可选日历翻转或逐字罗马同款渐显展开'),
+              const Gap(AppSpacing.sm),
+              TvDropdownMenu<LyricAuxAnim>(
+                items: [
+                  for (final anim in LyricAuxAnim.values)
+                    M3EDropdownItem(
+                      label: auxAnimLabel(anim),
+                      value: anim,
+                      selected: _lyricAuxAnim == anim,
+                    ),
+                ],
+                singleSelect: true,
+                showChipAnimation: false,
+                fieldStyle: M3EDropdownFieldStyle(
+                  hintText: '选择翻译副行动画',
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.md,
+                    vertical: AppSpacing.sm,
+                  ),
+                  selectedTextStyle: Theme.of(context).textTheme.bodyMedium,
+                ),
+                onSelectionChanged: (selected) {
+                  // 单选下再次点击已选中项会被取消选中：强制重建恢复原值
+                  if (selected.isEmpty) {
+                    setState(() {});
+                    return;
+                  }
+                  final anim = selected.first.value;
+                  if (anim == _lyricAuxAnim) return;
+                  _selectAuxAnim(anim);
+                },
+              ),
+            ],
+          ),
+        ),
         // 注音（Ruby / 振假名）总开关。日语歌词的汉字上方会挂一行小字读音，
         // 它是**正文上方**的一条独立带子（副行翻译/罗马音在正文下方），
         // 因此不能并进「副行显示范围」。此前没有入口能关掉它，只能靠歌词源
@@ -3400,6 +3449,14 @@ class _SettingsPageState extends State<SettingsPage>
     AppHaptics.lightImpact(HapticCategory.control);
     setState(() => _lyricAuxScope = scope);
     LyricPreferences.instance.setAuxScope(scope);
+  }
+
+  /// 选中翻译副行动画：写偏好并轻反馈（值未变则不动）。
+  void _selectAuxAnim(LyricAuxAnim anim) {
+    if (_lyricAuxAnim == anim) return;
+    AppHaptics.lightImpact(HapticCategory.control);
+    setState(() => _lyricAuxAnim = anim);
+    LyricPreferences.instance.setAuxAnim(anim);
   }
 
   /// 写入 AM 歌词水平位置。对唱开启时下拉已禁用，这里只保留同值守卫。
@@ -6671,7 +6728,8 @@ class _SettingsPageState extends State<SettingsPage>
       showDragHandle: true,
       builder: (ctx) => SeedColorPicker(
         currentColor:
-            themeProvider.manualSeedColor ?? AppTheme.defaultSeedColor,
+            themeProvider.manualSeedColor ??
+                ThemeProvider.defaultManualSeedColor,
         onSelected: (color) {
           themeProvider.setManualSeedColor(color);
           Navigator.pop(ctx);

@@ -95,12 +95,12 @@ void main() {
     expect(theme.backgroundBlur, 9.0);
     await SettingsRepository().resetAllSettingsToDefaults();
     await theme.reloadWindowsSettings();
-    expect(theme.useBackgroundImage, isFalse);
+    expect(theme.useBackgroundImage, isTrue);
     expect(theme.backgroundBlur, 20.0);
     expect(theme.backgroundOpacity, 0.2);
     expect(theme.themeMode, ThemeMode.system);
-    expect(theme.manualSeedColor, isNull);
-    expect(theme.useAmStylePlayer, isFalse);
+    expect(theme.manualSeedColor, ThemeProvider.defaultManualSeedColor);
+    expect(theme.useAmStylePlayer, isTrue);
     final fresh = ThemeProvider();
     await fresh.windowsSettingsReady;
     expect(
@@ -267,7 +267,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(FilledButton, '还原设置'));
     await tester.pumpAndSettle();
-    expect(theme.useBackgroundImage, isFalse);
+    expect(theme.useBackgroundImage, isTrue);
     expect(kWindowsTwoPaneEnabled.value, isFalse);
     expect(find.byType(SettingsTwoPaneBody), findsNothing);
     expect(device.deviceType, DeviceType.auto);

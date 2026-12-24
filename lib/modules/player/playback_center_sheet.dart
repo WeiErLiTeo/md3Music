@@ -735,8 +735,8 @@ class _WindowsOutputDeviceSectionState
 
 /// 面板底部的音质档位：与音质弹窗同源（[kPlayerAudioQualities] + 短标签）。
 ///
-/// [locked] = 本地歌曲：档位只读（实际音质由文件码率决定，切了也没用），
-/// 与旧音质胶囊「本地歌曲屏蔽点击」是同一条口径。
+/// [locked] = 本地歌曲：档位置灰只读（实际音质由文件码率决定，切了也没用），
+/// 顶栏音质格本身仍可点开面板用于投屏/音量。
 class PlaybackQualitySection extends StatelessWidget {
   const PlaybackQualitySection({
     super.key,
@@ -782,35 +782,33 @@ class PlaybackQualitySection extends StatelessWidget {
           const SizedBox(height: AppSpacing.sm),
           // 与设置页「失去音频焦点时」同款：横排 + xs + 紧凑密度，文字过长省略。
           // 四档在 360dp 窄屏上也放得下（超宽时组件自己改成横向滚动）。
-          AbsorbPointer(
-            absorbing: locked,
-            child: M3EToggleButtonGroup(
-              direction: Axis.horizontal,
-              size: M3EButtonSize.xs,
-              density: M3EButtonGroupDensity.compact,
-              semanticLabel: '音质',
-              selectedIndex: locked || index < 0 ? null : index,
-              onSelectedIndexChanged: (int? picked) {
-                if (locked ||
-                    picked == null ||
-                    picked < 0 ||
-                    picked >= qualities.length) {
-                  return;
-                }
-                onSelected(qualities[picked]);
-              },
-              actions: [
-                for (final AudioQuality quality in qualities)
-                  M3EToggleButtonGroupAction(
-                    label: Text(
-                      audioQualityShortLabel(quality),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      softWrap: false,
-                    ),
+          M3EToggleButtonGroup(
+            direction: Axis.horizontal,
+            size: M3EButtonSize.xs,
+            density: M3EButtonGroupDensity.compact,
+            semanticLabel: '音质',
+            selectedIndex: locked || index < 0 ? null : index,
+            onSelectedIndexChanged: (int? picked) {
+              if (locked ||
+                  picked == null ||
+                  picked < 0 ||
+                  picked >= qualities.length) {
+                return;
+              }
+              onSelected(qualities[picked]);
+            },
+            actions: [
+              for (final AudioQuality quality in qualities)
+                M3EToggleButtonGroupAction(
+                  enabled: !locked,
+                  label: Text(
+                    audioQualityShortLabel(quality),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    softWrap: false,
                   ),
-              ],
-            ),
+                ),
+            ],
           ),
         ],
       ),

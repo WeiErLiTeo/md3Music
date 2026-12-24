@@ -32,8 +32,8 @@ class _OnboardingPageState extends State<OnboardingPage>
   int _currentPage = 0;
   late final AnimationController _pageAnimController;
 
-  /// 播放器风格选择：false = MD3Music（默认），true = AppleMusic。
-  bool _useAmStylePlayer = false;
+  /// 播放器风格选择：false = MD3Music，true = AppleMusic（默认）。
+  bool _useAmStylePlayer = true;
 
   @override
   void initState() {
@@ -655,20 +655,20 @@ class _OnboardingPageState extends State<OnboardingPage>
         children: [
           _buildStyleCard(
             colorScheme: colorScheme,
-            title: 'MD3Music',
-            subtitle: 'Material 3 风格',
-            isSelected: !_useAmStylePlayer,
-            onTap: () => setState(() => _useAmStylePlayer = false),
-            preview: _Md3StylePreview(colorScheme: colorScheme),
-          ),
-          const Gap(AppSpacing.lg),
-          _buildStyleCard(
-            colorScheme: colorScheme,
             title: 'Apple Music',
             subtitle: '模糊封面 + 逐字歌词',
             isSelected: _useAmStylePlayer,
             onTap: () => setState(() => _useAmStylePlayer = true),
             preview: _AmStylePreview(colorScheme: colorScheme),
+          ),
+          const Gap(AppSpacing.lg),
+          _buildStyleCard(
+            colorScheme: colorScheme,
+            title: 'MD3Music',
+            subtitle: 'Material 3 风格',
+            isSelected: !_useAmStylePlayer,
+            onTap: () => setState(() => _useAmStylePlayer = false),
+            preview: _Md3StylePreview(colorScheme: colorScheme),
           ),
         ],
       ),

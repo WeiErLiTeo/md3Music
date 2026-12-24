@@ -1,4 +1,8 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -9,6 +13,8 @@ import 'package:md3music/modules/player/lyrics_share/lyrics_share_lines.dart';
 import 'package:md3music/modules/player/lyrics_share/lyrics_share_models.dart';
 import 'package:md3music/modules/player/lyrics_share/lyrics_share_page.dart';
 import 'package:md3music/modules/player/lyrics_share/lyrics_share_palette.dart';
+import 'package:md3music/modules/player/lyrics_share/lyrics_share_live_export.dart';
+import 'package:md3music/modules/player/lyrics_share/lyrics_share_sweep.dart';
 import 'package:md3music/modules/player/lyrics_share/lyrics_share_text.dart';
 import 'package:md3music/modules/share/share_card_visuals.dart';
 import 'package:md3music/widgets/apple_lyrics/models/lyric_line.dart';
@@ -194,6 +200,71 @@ void main() {
       expect(lines.last.durationMs, 0);
     });
 
+    test('保留逐字时间戳（words）供实况动效使用', () {
+      const words = [
+        LyricWord(startTime: 1000, duration: 200, text: '第'),
+        LyricWord(startTime: 1200, duration: 300, text: '一'),
+      ];
+      final lines = prepareLyricsShareLines(const [
+        LyricLine(
+          startTime: 1000,
+          duration: 500,
+          text: ' 第一 ',
+          words: words,
+        ),
+      ]);
+      expect(lines.single.text, '第一');
+      expect(lines.single.words, words);
+    });
+
+    test('实况时间窗：首选中行起点到末选中行结束，超 10s 尾部截断', () {
+      const lines = <LyricsShareLine>[
+        LyricsShareLine(text: 'a', startTimeMs: 1000, durationMs: 1500),
+        LyricsShareLine(text: 'b', startTimeMs: 3000, durationMs: 2000),
+        LyricsShareLine(text: 'c', startTimeMs: 6000, durationMs: 4000),
+        LyricsShareLine(text: 'd', startTimeMs: 12000, durationMs: 5000),
+        LyricsShareLine(text: 'e', startTimeMs: 20000, durationMs: 0),
+      ];
+
+      final single = lyricsShareLiveWindow(lines, {1})!;
+      expect(single.startMs, 3000);
+      expect(single.durationMs, 2000);
+      expect(single.truncated, isFalse);
+
+      final contiguous = lyricsShareLiveWindow(lines, {0, 1})!;
+      expect(contiguous.startMs, 1000);
+      expect(contiguous.durationMs, 4000);
+      expect(contiguous.endMs, 5000);
+
+      // 不连续选择：中间行也包含在窗口内
+      final skipped = lyricsShareLiveWindow(lines, {0, 3})!;
+      expect(skipped.startMs, 1000);
+      expect(skipped.durationMs, lyricsShareLiveMaxDurationMs);
+      expect(skipped.truncated, isTrue);
+
+      final clamped = lyricsShareLiveWindow(lines, {2, 3})!;
+      expect(clamped.startMs, 6000);
+      expect(clamped.durationMs, lyricsShareLiveMaxDurationMs);
+      expect(clamped.truncated, isTrue);
+
+      // 末行 duration=0：按 3000ms 兜底
+      final tail = lyricsShareLiveWindow(lines, {4})!;
+      expect(tail.startMs, 20000);
+      expect(tail.durationMs, 3000);
+
+      // duration=0 且存在下一候选行：延续到下一行开始
+      const carryLines = <LyricsShareLine>[
+        LyricsShareLine(text: 'x', startTimeMs: 1000, durationMs: 0),
+        LyricsShareLine(text: 'y', startTimeMs: 2500, durationMs: 1000),
+      ];
+      final carried = lyricsShareLiveWindow(carryLines, {0})!;
+      expect(carried.startMs, 1000);
+      expect(carried.durationMs, 1500);
+
+      expect(lyricsShareLiveWindow(lines, const <int>{}), isNull);
+      expect(lyricsShareLiveWindow(lines, {-1, 99}), isNull);
+    });
+
     test('当前行定位：明确 duration 的空隙返回 -1，duration=0 持续到下一行', () {
       const lines = <LyricsShareLine>[
         LyricsShareLine(text: 'a', startTimeMs: 0, durationMs: 1000),
@@ -237,6 +308,132 @@ void main() {
         LyricLine(startTime: 1000, duration: 0, text: '另一个改写'),
       ]);
       expect(fallback, [0, 1]);
+    });
+  });
+
+  group('lyrics_share_sweep', () {
+    test('按 words 拆出每个字符的起止时间，多字 word 内均分', () {
+      const line = LyricsShareLine(
+        text: '你好ab',
+        startTimeMs: 1000,
+        durationMs: 1000,
+        words: [
+          LyricWord(startTime: 1000, duration: 200, text: '你'),
+          LyricWord(startTime: 1200, duration: 200, text: '好'),
+          LyricWord(startTime: 1400, duration: 400, text: 'ab'),
+        ],
+      );
+      final timings = lyricsShareCharTimings(line);
+      expect(timings.length, 4);
+      expect([timings[0].startMs, timings[0].endMs], [1000, 1200]);
+      expect([timings[1].startMs, timings[1].endMs], [1200, 1400]);
+      expect([timings[2].startMs, timings[2].endMs], [1400, 1600]);
+      expect([timings[3].startMs, timings[3].endMs], [1600, 1800]);
+    });
+
+    test('无 words 或对齐失败时按行时间均摊，duration=0 兜底 3000ms', () {
+      const noWords = LyricsShareLine(
+        text: '一二',
+        startTimeMs: 500,
+        durationMs: 1000,
+      );
+      final t = lyricsShareCharTimings(noWords);
+      expect([t[0].startMs, t[0].endMs], [500, 1000]);
+      expect([t[1].startMs, t[1].endMs], [1000, 1500]);
+
+      const zero = LyricsShareLine(text: '一', startTimeMs: 0, durationMs: 0);
+      expect(lyricsShareCharTimings(zero).single.endMs, 3000);
+
+      const mismatch = LyricsShareLine(
+        text: '甲乙',
+        startTimeMs: 0,
+        durationMs: 2000,
+        words: [LyricWord(startTime: 0, duration: 1000, text: '丙')],
+      );
+      final m = lyricsShareCharTimings(mismatch);
+      expect([m[0].startMs, m[0].endMs], [0, 1000]);
+      expect([m[1].startMs, m[1].endMs], [1000, 2000]);
+    });
+  });
+
+  group('lyrics_share_live_export', () {
+    test('XMP 包含 Motion Photo 1.0 字段与 Container 目录', () {
+      final xmp = buildLivePhotoXmp(videoLength: 12345, stillTimeUs: 3200000);
+      expect(xmp, contains('GCamera:MotionPhoto="1"'));
+      expect(xmp, contains('GCamera:MotionPhotoVersion="1"'));
+      expect(
+        xmp,
+        contains('GCamera:MotionPhotoPresentationTimestampUs="3200000"'),
+      );
+      expect(xmp, contains('Item:Semantic="Primary"'));
+      expect(xmp, contains('Item:Semantic="MotionPhoto"'));
+      expect(xmp, contains('Item:Length="12345"'));
+    });
+
+    test('组装 Motion Photo：APP0 之后插 APP1 XMP，尾部追加 mp4', () {
+      final jpeg = Uint8List.fromList(<int>[
+        0xFF, 0xD8, // SOI
+        0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00, // APP0（长度 4 = 2 字节长度 + 2 字节内容）
+        0xFF, 0xD9, // EOI
+      ]);
+      final mp4 = Uint8List.fromList(<int>[1, 2, 3, 4, 5]);
+      final out = buildMotionPhotoBytes(
+        jpeg: jpeg,
+        mp4: mp4,
+        stillTimeUs: 3000000,
+      );
+
+      expect(out.sublist(0, 8), jpeg.sublist(0, 8));
+      expect(out[8], 0xFF);
+      expect(out[9], 0xE1);
+      final segLen = (out[10] << 8) | out[11];
+      expect(segLen, greaterThan(2));
+      final segEnd = 8 + 2 + segLen;
+      expect(out.sublist(segEnd, segEnd + 2), <int>[0xFF, 0xD9]);
+      expect(out.sublist(segEnd + 2), mp4);
+      expect(out.length, jpeg.length + segLen + 2 + mp4.length);
+
+      final text = latin1.decode(out.sublist(0, segEnd));
+      expect(text, contains('http://ns.adobe.com/xap/1.0/'));
+      expect(text, contains('GCamera:MotionPhoto="1"'));
+      expect(text, contains('Item:Length="5"'));
+
+      expect(
+        () => buildMotionPhotoBytes(
+          jpeg: Uint8List.fromList([0, 1]),
+          mp4: mp4,
+          stillTimeUs: 0,
+        ),
+        throwsArgumentError,
+      );
+      expect(
+        () => buildMotionPhotoBytes(
+          jpeg: jpeg,
+          mp4: Uint8List(0),
+          stillTimeUs: 0,
+        ),
+        throwsArgumentError,
+      );
+    });
+
+    test('实况文件名以 _MP.jpg 结尾且不超 60 字符，静态卡片 RGBA 可转 JPEG 封面', () {
+      final name = livePhotoFileName('晴天');
+      expect(name, endsWith('_MP.jpg'));
+      expect(name, contains('晴天'));
+      final longName = livePhotoFileName('很长的歌名' * 20);
+      expect(longName, endsWith('_MP.jpg'));
+      expect(longName.length, lessThanOrEqualTo(60));
+
+      final image = img.Image(width: 4, height: 4);
+      final rgba = Uint8List.fromList(image.getBytes(order: img.ChannelOrder.rgba));
+      final jpg = livePhotoCoverJpegFromRgba(rgba, width: 4, height: 4);
+      expect(jpg.length, greaterThan(2));
+      expect(jpg[0], 0xFF);
+      expect(jpg[1], 0xD8);
+      expect(
+        () => livePhotoCoverJpegFromRgba(Uint8List(4), width: 4, height: 4),
+        throwsArgumentError,
+      );
     });
   });
 
@@ -374,6 +571,8 @@ void main() {
       LyricsCardPalette? palette,
       int? keyLineIndex,
       ValueChanged<int>? onLineTap,
+      int? animationTimeMs,
+      String? artUri,
     }) async {
       await tester.pumpWidget(
         MaterialApp(
@@ -383,7 +582,7 @@ void main() {
                 child: LyricsShareCard(
                   title: '晴天',
                   artist: '周杰伦',
-                  artUri: null,
+                  artUri: artUri,
                   lines: lines,
                   background: style.background,
                   backgroundBlur: style.backgroundBlur,
@@ -401,6 +600,7 @@ void main() {
                   keyLineIndex: keyLineIndex,
                   onLineTap: onLineTap,
                   placeholder: '最多选择 5 行',
+                  animationTimeMs: animationTimeMs,
                 ),
               ),
             ),
@@ -409,6 +609,54 @@ void main() {
       );
       await tester.pump();
     }
+
+    testWidgets('实况模式：未唱行暗态、当前行扫光、唱完恢复静态，无布局异常', (tester) async {
+      const lines = <LyricsShareLine>[
+        LyricsShareLine(
+          text: '故事的小黄花',
+          startTimeMs: 0,
+          durationMs: 1000,
+          words: [
+            LyricWord(startTime: 0, duration: 200, text: '故'),
+            LyricWord(startTime: 200, duration: 200, text: '事'),
+            LyricWord(startTime: 400, duration: 600, text: '的小黄花'),
+          ],
+        ),
+        LyricsShareLine(
+          text: '从出生那年就飘着',
+          startTimeMs: 1000,
+          durationMs: 1000,
+        ),
+      ];
+
+      await pumpCard(
+        tester,
+        const LyricsCardStyle(),
+        lines: lines,
+        animationTimeMs: 500,
+      );
+      expect(tester.takeException(), isNull);
+      expect(find.byType(ShaderMask), findsWidgets);
+
+      await pumpCard(
+        tester,
+        const LyricsCardStyle(),
+        lines: lines,
+        animationTimeMs: 1500,
+      );
+      expect(tester.takeException(), isNull);
+      expect(find.text('故事的小黄花'), findsOneWidget);
+      expect(find.byType(ShaderMask), findsWidgets);
+
+      await pumpCard(
+        tester,
+        const LyricsCardStyle(),
+        lines: lines,
+        animationTimeMs: 2000,
+      );
+      expect(tester.takeException(), isNull);
+      expect(find.byType(ShaderMask), findsNothing);
+    });
 
     testWidgets('竖版卡片渲染歌曲信息、歌词与品牌，无布局异常', (tester) async {
       await pumpCard(tester, const LyricsCardStyle());
@@ -576,6 +824,50 @@ void main() {
       }
     });
 
+    testWidgets('封面模糊背景遮罩覆盖整卡，模糊统一 clamp', (tester) async {
+      // 遮罩只包方形盒时，ImageFiltered 溢出的模糊带不受遮罩，会在上下
+      // 沿露出横缝；mirror 还会在盒沿形成镜像缝。这里钉住两个前提。
+      for (final shape in LyricsCardShape.values) {
+        await pumpCard(
+          tester,
+          LyricsCardStyle(
+            background: LyricsCardBackground.artwork,
+            shape: shape,
+          ),
+          // file:// 指向不存在文件：走本地占位分支，不触网、不读盘。
+          artUri: 'file:///nonexistent-cover.jpg',
+        );
+        expect(tester.takeException(), isNull, reason: '$shape 渲染异常');
+        final mask = find.byKey(
+          const ValueKey<String>('lyrics_share_backdrop_mask'),
+        );
+        expect(mask, findsOneWidget, reason: '$shape 缺少整卡遮罩');
+        expect(
+          tester.getSize(mask),
+          Size(shape.width, shape.height),
+          reason: '$shape 遮罩未覆盖整卡，滤镜溢出会露出横缝',
+        );
+        final filters = tester
+            .widgetList<ImageFiltered>(
+              find.descendant(
+                of: find.byType(ShareCardBackdrop),
+                matching: find.byType(ImageFiltered),
+              ),
+            )
+            .map((widget) => widget.imageFilter.toString())
+            .toList();
+        expect(filters, isNotEmpty, reason: '$shape 缺少模糊图层');
+        for (final filter in filters) {
+          expect(filter, contains('clamp'), reason: '$shape 模糊应使用 clamp');
+          expect(
+            filter,
+            isNot(contains('mirror')),
+            reason: '$shape 模糊不应使用 mirror',
+          );
+        }
+      }
+    });
+
     testWidgets('景深取景位置改变封面图层偏移', (tester) async {
       Future<List<double?>> leftsAt(double focus) async {
         await pumpCard(
@@ -715,6 +1007,28 @@ void main() {
       );
       expect(save.onPressed, isNotNull);
       expect(submit.onPressed, isNotNull);
+    });
+
+    testWidgets('实况入口：打开实况面板显示时长与保存/分享按钮', (tester) async {
+      await pumpPage(tester);
+      final live = find.byKey(const ValueKey<String>('lyrics_share_live'));
+      expect(live, findsOneWidget);
+      await tester.tap(live);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('实况照片'), findsOneWidget);
+      expect(find.textContaining('秒实况照片'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('lyrics_share_live_save')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('lyrics_share_live_share')),
+        findsOneWidget,
+      );
+      await tester.tapAt(const Offset(8, 8));
+      await tester.pumpAndSettle();
+      expect(find.text('实况照片'), findsNothing);
     });
 
     testWidgets('选择多边形背景后样式持久化，卡片显示底纹', (tester) async {

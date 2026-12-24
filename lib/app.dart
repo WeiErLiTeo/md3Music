@@ -197,7 +197,7 @@ class MyApp extends StatelessWidget {
     this.showOnboarding = false,
     this.showSecurityNotice = false,
     this.showUserAgreement = false,
-    this.initialUseBackgroundImage = false,
+    this.initialUseBackgroundImage = true,
     this.initialThemeMode,
     this.extraProviders,
   });
@@ -447,7 +447,7 @@ class _AppViewState extends State<_AppView> {
       unawaited(MediaNotificationService.consumePendingOpenCardLyric().then((pending) {
         if (pending) _openFullPlayerOnLyrics();
       }));
-      // 当前账号登录态后台检查：首帧后开始计时，10 分钟后首次检查，
+      // 当前账号登录态后台检查：首帧后开始计时，1 分钟后首次检查，
       // 确定过期才复用账号过期弹窗（无网络/未知不弹）。
       LoginExpiryMonitor.instance.attach();
     });

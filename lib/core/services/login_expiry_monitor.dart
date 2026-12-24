@@ -8,11 +8,11 @@ import '../../main.dart' show appNavigatorKey;
 import '../../providers/kugou_provider.dart';
 import '../../modules/user/kugou_account_expired_dialog.dart';
 
-/// 后台登录态过期检查：每 10 分钟检查一次当前账号是否「确定已过期」，
+/// 后台登录态过期检查：每 1 分钟检查一次当前账号是否「确定已过期」，
 /// 过期时复用账号切换的过期弹窗，且同一账号只弹一次。
 ///
 /// 设计要点：
-/// - 首帧 attach 后才开始计时，首次检查在 10 分钟后，刚打开 app 不检查；
+/// - 首帧 attach 后才开始计时，首次检查在 1 分钟后，刚打开 app 不检查；
 /// - 定时器不随前后台切换而停止（音乐 App 常在后台播放），但弹窗只在前台显示；
 ///   后台期间发现过期先标记账号，回前台后再补弹一次；
 /// - 无网络/未知业务结果不弹窗（由 [KugouProvider.checkCurrentTokenExpired] 保证）；
@@ -23,7 +23,7 @@ class LoginExpiryMonitor with WidgetsBindingObserver {
 
   static final LoginExpiryMonitor instance = LoginExpiryMonitor._();
 
-  static const Duration checkInterval = Duration(minutes: 10);
+  static const Duration checkInterval = Duration(minutes: 1);
 
   Timer? _timer;
   bool _attached = false;
