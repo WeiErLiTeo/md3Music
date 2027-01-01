@@ -15,9 +15,6 @@ name: Sync Upstream & Build YT3 Release
 on:
   schedule:
     - cron: '30 1 * * *'
-  push:
-    branches:
-      - yt3
   workflow_dispatch:
     inputs:
       action:
@@ -246,7 +243,6 @@ jobs:
     if: >-
       always() && (
         (needs.sync-upstream.result == 'success' && needs.sync-upstream.outputs.should_release == 'true') ||
-        (github.event_name == 'push' && github.ref == 'refs/heads/yt3' && contains(github.event.head_commit.message, '[release]')) ||
         (github.event_name == 'workflow_dispatch' && inputs.action == 'build_release_now')
       )
     runs-on: ubuntu-latest
