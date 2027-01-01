@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../core/theme/app_dimens.dart';
+import 'm3e_decor.dart';
 
 /// 全站统一的空态 / 错误态展示组件。
 ///
@@ -11,8 +12,9 @@ import '../core/theme/app_dimens.dart';
 /// 有八种长相，是"换个页面像换了个 App"的主要来源之一。
 ///
 /// 这里把契约收敛成一套：
-/// - 图标：48，取 `onSurfaceVariant`（不再叠 alpha——双层减淡在浅色主题下
-///   会掉到可读阈值以下）
+/// - 图标：48 语义不变，外面统一垫一层 M3E 装饰形状底（P2-4：
+///   `M3EDecorIconPlate`，cookie 形 `primaryContainer` 底 + `onPrimaryContainer`
+///   图标，尺寸 88/40；全站空态与无封面占位共用同一形状语言）
 /// - 标题：`titleMedium`（16/w600），主色 `onSurface`
 /// - 副文案：`bodySmall`（12），`onSurfaceVariant`，可选
 /// - 间距：图标→标题 `md`(12)、标题→副文案 `xs`(4)、副文案→CTA `lg`(16)
@@ -102,11 +104,12 @@ class AppEmptyState extends StatelessWidget {
     }
 
     final children = <Widget>[
-      Icon(
-        icon,
-        size: 48,
-        // 单层减淡：不再叠 alpha，避免浅色主题下对比度不足。
-        color: cs.onSurfaceVariant,
+      // P2-4：统一装饰形状底（cookie 形 primaryContainer 底 + 图标
+      // onPrimaryContainer），不再直接裸露单色图标。
+      M3EDecorIconPlate(
+        icon: icon!,
+        plateSize: 88,
+        iconSize: 40,
       ),
       const Gap(AppSpacing.md),
       titleWidget,

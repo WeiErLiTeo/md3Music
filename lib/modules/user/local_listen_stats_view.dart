@@ -128,9 +128,13 @@ class _LocalListenStatsViewState extends State<LocalListenStatsView> {
             const Gap(AppSpacing.md),
             _buildRangeSwitch(stats.selectedRange),
             const Gap(AppSpacing.md),
-            // 已有内容后再加载（切范围/刷新）：顶部细进度条提示，不整页转圈
+            // 已有内容后再加载（切范围/刷新）：顶部细波浪进度条提示，不整页转圈
             if (stats.isLoading || _switching) ...[
-              const LinearProgressIndicator(minHeight: 2),
+              const M3ELinearWavyProgressIndicator(
+                height: 6,
+                strokeWidth: 2,
+                trackStrokeWidth: 2,
+              ),
               const Gap(AppSpacing.md),
             ],
             _buildOverview(stats.overview),
@@ -200,7 +204,9 @@ class _LocalListenStatsViewState extends State<LocalListenStatsView> {
             children: [
               Expanded(
                 child: _overviewCard(
-                  tone: _CardTone.primary,
+                  // P2-1：与云端总览同口径，主卡「播放次数」用 tertiaryContainer，
+                  // 原 tertairy 位的「活跃天数」改回 primary。
+                  tone: _CardTone.tertiary,
                   icon: Icons.play_circle_outline,
                   label: '播放次数',
                   value: '${ov.plays} 次',
@@ -225,7 +231,7 @@ class _LocalListenStatsViewState extends State<LocalListenStatsView> {
             children: [
               Expanded(
                 child: _overviewCard(
-                  tone: _CardTone.tertiary,
+                  tone: _CardTone.primary,
                   icon: Icons.local_fire_department_outlined,
                   label: '活跃天数',
                   value: '${ov.activeDays} 天',
@@ -285,13 +291,20 @@ class _LocalListenStatsViewState extends State<LocalListenStatsView> {
             ],
           ),
           const Gap(AppSpacing.xs),
-          Text(
-            value,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: Theme.of(context).textTheme.titleLarge?.copyWith(
-              fontWeight: FontWeight.w800,
-              color: fg,
+          // 编辑式落点（P2-2）：与云端总览卡同口径，主数字取 baseline
+          // displaySmall + tabularFigures（强调排版开启时字重随主题 emphasized）。
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              value,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.displaySmall?.copyWith(
+                fontWeight: FontWeight.w800,
+                color: fg,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
             ),
           ),
           if (hint != null) ...[

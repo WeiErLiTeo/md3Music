@@ -2,6 +2,7 @@ import '../../core/layout/page_layout.dart';
 import '../../core/layout/adaptive_navigator.dart';
 import '../../core/utils/app_text_context_menu.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:m3e_core/m3e_core.dart';
 import 'package:provider/provider.dart';
 
 import '../../providers/kugou_provider.dart';
@@ -62,7 +63,7 @@ class _AudiobookSearchPageState extends State<AudiobookSearchPage> {
 
     Widget body;
     if (_loading) {
-      body = const Center(child: CircularProgressIndicator());
+      body = const Center(child: M3ELoadingIndicator());
     } else if (!_searched) {
       body = _EmptyHint(
         icon: Icons.search,

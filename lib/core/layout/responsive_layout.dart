@@ -1,11 +1,10 @@
 import 'package:dpad/dpad.dart';
-import 'package:flutter/foundation.dart' show ValueListenable;
+
+import 'package:flutter/foundation.dart' show Float64List, ValueListenable;
+import 'package:flutter/physics.dart' show SpringSimulation;
 import 'package:flutter/rendering.dart' show RenderProxyBox;
 import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import 'package:m3e_core/m3e_core.dart';
-// prism 的公开 barrel（prism_ui.dart）不导出 Glyph 体系，图标 widget 只能从
-// icons/glyph_icon.dart 取（与 glass_tab_glyphs.dart 的 Glyph 同理）。
-import 'package:prism_ui/icons/glyph_icon.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
 import 'package:provider/provider.dart';
 
@@ -19,8 +18,10 @@ import '../glass/glass_mode.dart';
 import '../glass/glass_style.dart';
 import '../glass/glass_tab_glyphs.dart';
 import '../navigation/predictive_back_style.dart';
+import '../theme/ios_motion.dart';
 import '../theme/motion_constants.dart';
 import 'glass_dock_raise.dart';
+import 'glass_sink_morph_layer.dart';
 import 'glass_sink_row.dart';
 import 'glass_wide_row.dart';
 import 'tv_nav_focus_bridge.dart';
@@ -29,7 +30,6 @@ import '../utils/app_haptics.dart';
 import '../../providers/device_provider.dart';
 import '../../providers/tab_config_provider.dart';
 import '../../providers/theme_provider.dart';
-import '../../widgets/glass/glass_controls.dart';
 
 enum ScreenType { compact, medium, expanded }
 
@@ -50,7 +50,7 @@ const double twoPaneBreakpoint = 1000;
 /// `playerExpansion` 帧源上（见 `BottomChromeSink`），不新增 Ticker / Timer。
 ///
 /// **2026-11-28 由 260ms 放宽到 500ms**（用户反馈「动画太快」）。横屏玻璃形态下
-/// 胶囊要走一段很长的横向行程（Pad 横屏可达 650dp+），260ms 内跑完读起来是
+/// 胶囊要走一段很长的横向行程（Pad 横屏可达 650dp+），500ms 内跑完读起来是
 /// 「啪一下到位」，缓入与回弹都没有呼吸空间。
 ///
 /// **连带影响**：交棒飞行窗口按它校准（`resolveMorphFlightDuration` =
@@ -66,11 +66,28 @@ const Duration kBottomChromeToggleDuration = Duration(milliseconds: 500);
 /// 会切掉底部 8dp、把「底边距 = max(21, 手势条)」压成 13dp。
 const double _kDockShadowRoom = 8.0;
 
-/// 滚动跟手收起的**松手吸附**时长。
+/// 滚动收起的触发阈值（dp）：单段拖动累计上滑超过它，才起收起动画。
 ///
-/// 只有「手指松开 → 落到最近端点」这一段走这条动画；拖动期间由手指 1:1 推进，
-/// 不经过任何时长。取 180ms（比 260ms 的转场收起短）：吸附的位移通常只剩几十 dp，
-/// 再用转场那档时长会读成「手都松了底栏还在慢慢爬」。曲线仍复用底栏组的
+/// 收起程度**不再与滑动进度绑定**：阈值之内底栏纹丝不动，过阈值后整体走一段
+/// 缓动动画（iOS tab bar 的收起口径）。与旧的 1:1 跟手相比，慢滑时底栏不再
+/// 「粘着手指」半悬着。阈值取小（32dp，约 iOS 手势滞回 10pt 的三倍），一划即过。
+const double kScrollCollapseTriggerDistance = 32.0;
+
+/// 展开阈值（dp）：已收起时单段向下拖动超过它才起展开动画。与收起阈值构成
+/// 滞回，避免在阈值附近来回抖动。
+const double kScrollExpandTriggerDistance = 24.0;
+
+/// 甩动判据（dp/s）：松手瞬间的纵向滚动速度超过它即视为「甩」，按方向直接触发
+/// 收起 / 展开（动量投影）。没有这一条，轻甩一下内容已滚出很远、底栏仍停在原地。
+/// 速度在滚动位移空间度量（> 0 = 内容上行），估算见 `_dragReleaseVelocity`。
+const double kScrollFlingMinVelocity = 600.0;
+
+/// 松手速度的回看窗口（ms）：取最新采样回看这段时间内最早的一笔做差分。
+const double kScrollFlingLookbackMs = 100;
+
+/// 滚动收起动画的时长（**非玻璃档**；玻璃档走 [IosMotion.smooth] 弹簧，无固定
+/// 时长）。取 180ms（比 500ms 的转场收起短）：收起的位移只有槽位高这一段，
+/// 再用转场那档时长会读成「手都松了底栏还在慢慢爬」。曲线复用底栏组的
 /// `chromeSinkEasing` / `chromeRiseEasing`，收展语汇与转场一致。
 const Duration kScrollCollapseSettleDuration = Duration(milliseconds: 180);
 
@@ -111,13 +128,42 @@ double navigationRailReservedWidth =
 ///
 /// 与 [navigationRailReservedWidth] 同一条「布局外回填」通道：由 `_buildRailLayout`
 /// 的逐帧 builder 写入（只写字段、不触发 setState，AGENTS §10）。消费者是形态
-/// 交棒浮层的胶囊端点解析 —— 横屏 push 交棒时 rail 要等路由转场收敛才起 260ms
-/// 滑出动画，而浮层的可见形变前置在窗口开头 260ms 内走完（K1）；胶囊端点的左缘
+/// 交棒浮层的胶囊端点解析 —— 横屏 push 交棒时 rail 要等路由转场收敛才起 500ms
+/// 滑出动画，而浮层的可见形变前置在窗口开头 500ms 内走完（K1）；胶囊端点的左缘
 /// 保留若按结算快照冻结成 0，形变会在 rail 仍在场时就把胶囊推到全宽（左缘盖住
 /// rail，真机横屏报障的「点击瞬间与落定后侧边边距不一致」）。逐帧读本值，胶囊
 /// 端点即与 rail 槽位同帧同步收敛。竖屏 / rail 未布局时恒 0（初值即 0，rail
 /// builder 首帧写入后与在场事实一致）。
 double navigationRailVisibleInset = 0.0;
+
+/// 横屏 rail 布局下供双栏断点判定使用的稳定内容宽。
+///
+/// 侧栏收起/展开会改变内容区实时宽度，但双栏是否成立必须按「侧栏在场时」的
+/// 稳定宽度判断；否则详情独占触发侧栏避让后，变宽的内容区会把布局反推回双栏，
+/// 紧接着侧栏展开又把内容压回单栏，在阈值带内形成往复抽搐。实际排版几何仍由
+/// 内容区自己的实时约束决定。
+class TwoPaneBreakpointScope extends InheritedWidget {
+  const TwoPaneBreakpointScope({
+    super.key,
+    required this.stableContentWidth,
+    required super.child,
+  });
+
+  /// 横屏 rail 布局下为稳定内容宽；compact / 玻璃 / 无 rail 时为 null。
+  final double? stableContentWidth;
+
+  static double? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<TwoPaneBreakpointScope>()
+          ?.stableContentWidth;
+
+  @override
+  bool updateShouldNotify(TwoPaneBreakpointScope oldWidget) {
+    final stable = stableContentWidth;
+    final oldStable = oldWidget.stableContentWidth;
+    if (stable == null || oldStable == null) return stable != oldStable;
+    return (stable - oldStable).abs() > 0.01;
+  }
+}
 
 /// 液态玻璃悬浮 Dock 的槽位高度（dp），由 [_buildGlassDock] 逐次构建写入。
 ///
@@ -286,7 +332,7 @@ final ValueNotifier<bool> kSecondaryPlayerOnPrimaryPages =
 /// 载体 —— 由挂在 Navigator 之上的 `BottomBarMorphOverlay` 独占这一段过渡，两端
 /// 真身在过渡窗口内各自让位（让位判据见各 bar 的 `kBottomBarFormProgress` 读取）。
 ///
-/// 由 `_MainLayoutState` 的一条**一次性 260ms** 控制器写入（时长/曲线与底栏收展
+/// 由 `_MainLayoutState` 的一条**一次性 500ms** 控制器写入（时长/曲线与底栏收展
 /// 同源，见 [kBottomChromeToggleDuration]）；静止时停在端点、零帧成本，不新增任何
 /// 常驻 Ticker / repeat（AGENTS §10）。
 final ValueNotifier<double> kBottomBarFormProgress = ValueNotifier<double>(0.0);
@@ -336,10 +382,10 @@ enum BarFormFlipCause {
   /// 随后的底栏收起/恢复（时长见 `resolveMorphFlightDuration`）。
   navigation,
 
-  /// 两个形态开关的用户切换（沿用原 260ms 窗口）。
+  /// 两个形态开关的用户切换（沿用原 500ms 窗口）。
   settingsToggle,
 
-  /// 用户在主导航栏切换 tab（沿用原 260ms 窗口）。
+  /// 用户在主导航栏切换 tab（沿用原 500ms 窗口）。
   tabSwitch,
 
   /// 其余一切重建顺带的目标重算（冷启动播种 / tab 配置装载 / 转屏 /
@@ -397,6 +443,12 @@ final ValueNotifier<bool> kNavBarScrollCollapseEnabled =
 /// （2026-12-11 报障）。
 final ValueNotifier<bool> kMiniPlayerScrollSinkEnabled =
     ValueNotifier<bool>(true);
+
+/// 液态玻璃上划收起态右侧圆钮对应的主页 tab id（默认「我的」）。
+///
+/// 主布局的形变层订阅该值；设置页从 [SettingsRepository] 读入并写回，
+/// 所选 tab 被隐藏时由形变层解析函数回退到「我的」。
+final ValueNotifier<String> kGlassSinkRightTabId = ValueNotifier<String>('user');
 
 /// 把「路由转场收起」与「滚动跟手收起」合成一条逐帧收起进度：**逐帧取较大值**。
 ///
@@ -458,6 +510,19 @@ class _ChromeCollapseProgress extends Animation<double> {
 /// 只在常驻条形态（[kSecondaryPlayerEnabled] 关）下有消费方。
 final ValueNotifier<bool> kSuppressResidentMiniPlayer =
     ValueNotifier<bool>(false);
+
+/// 一级页面临时模式（发现页编辑态 / 本地音乐文件夹多选）让底部 chrome 让位。
+///
+/// 置位期间：
+/// - `_MainLayout` 把它并进 `ResponsiveScaffold.hideNavigation`：紧凑布局的
+///   底部 Dock / 导航栏按既有 500ms 通道收起（不动 `hideRailNavigation`，
+///   侧栏布局不受影响）；
+/// - 常驻 MiniPlayer 与悬浮胶囊一并隐藏（`SecondaryMiniPlayerHost` 跳过胶囊 +
+///   清底部预留），避免与页面底部的 Vibrant 悬浮工具栏重叠。
+///
+/// 只由持有者（Vibrant 悬浮工具栏的调用点）置位 / 复位，同一时刻只应有一个
+/// 持有者；页面 dispose 时必须复位，避免把底栏永久藏掉。
+final ValueNotifier<bool> kPrimaryChromeSuppressed = ValueNotifier<bool>(false);
 
 /// 悬浮播放器折叠态（圆盘）的停靠位。
 enum SecondaryPlayerDockSide {
@@ -664,6 +729,11 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
     with TickerProviderStateMixin {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
 
+  /// 上划下沉形变层的宿主槽：胶囊宿主把它插在「页面内容」与「胶囊」之间，
+  /// 让胶囊永远画在收缩中的 Dock 轮廓之上（见 [BottomChromeSinkOverlaySlot]）。
+  final BottomChromeSinkOverlaySlot _sinkOverlaySlot =
+      BottomChromeSinkOverlaySlot();
+
   /// 底栏收起进度：0 = 完整在场，1 = 已让位。
   ///
   /// 同源驱动四处：槽位高度与底栏下沉（`BottomChromeSlot`）、body 底部安全区
@@ -685,42 +755,53 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
   /// 滚动跟手收起进度：0 = 完整在场，1 = 完全收起。
   ///
   /// **与 [_chromeHide] 严格区分**：[_chromeHide] 是「进出二级页面」这类**转场**
-  /// 的 260ms 曲线动画；本进度是**跟手**量 —— 拖动期间直接由手指位移推进（线性、
-  /// 无缓动），松手后走一段吸附动画落到 0/1。两者由 [_ChromeCollapseProgress]
-  /// 逐帧取较大值合成实际收起进度，互不覆盖。
+  /// 的曲线动画；本进度由**滚动触发** —— 单段拖动累计位移超过
+  /// [kScrollCollapseTriggerDistance] 后，整体走一段缓动动画落到 0/1
+  /// （[_settleScrollCollapse]），不再与手指位移 1:1。两者由
+  /// [_ChromeCollapseProgress] 逐帧取较大值合成实际收起进度，互不覆盖。
   ///
-  /// 用 [ValueNotifier] 而不是第二个 [AnimationController]：
-  /// - 拖动期间由 [ScrollUpdateNotification] 写入，**不经 AnimationController
-  ///   的 tick**——跟手值由手指事件驱动，天然与 vsync 同步，不需要额外 Ticker；
-  /// - 吸附动画（松手后）用 [_scrollSettle] 这一个复用控制器跑。
+  /// 用 [ValueNotifier] 而不是第二个 [AnimationController]：下游（下沉圆钮、
+  /// 胶囊内收、Dock 槽位）只读这一个值；动画由 [_scrollSettle] 这一个复用
+  /// 控制器驱动，逐帧写回这里。
   ///
   /// **默认 0**：不滚动时底栏完整在场。
   final ValueNotifier<double> _scrollCollapse = ValueNotifier<double>(0.0);
 
-  /// 松手 / 惯性结束后的吸附动画控制器（**单个复用**，不每次新建）。
+  /// 滚动收起的逻辑目标（0 = 展开，1 = 收起）。阈值触发后进度只朝它动画；
+  /// 中途反向（反方向拖过阈值）时改写它并带着当前速度续接。
+  double _scrollCollapseTarget = 0.0;
+
+  /// 本段拖动自起手以来的累计位移（dp，正值 = 手指上滑 / 内容向上滚）。
+  /// 触发收起 / 展开后清零（见 [_applyScrollDelta]），所以不能拿它做速度采样。
+  double _scrollDragTravel = 0.0;
+
+  /// 速度采样的固定环形缓冲（时间 ms / 累计滚动位移 dp），拖动起手清零，
+  /// 不逐帧分配。不用框架的 [VelocityTracker]：它按真实时钟判定「指针已停」，
+  /// 松手到首个惯性更新之间只要隔过 40ms（掉帧）速度就归零。
+  static const int _kDragSampleCount = 8;
+  final Float64List _scrollDragStamps = Float64List(_kDragSampleCount);
+  final Float64List _scrollDragDists = Float64List(_kDragSampleCount);
+  int _scrollDragSamples = 0;
+
+  /// 速度采样的位置轴：自拖动起手累计的滚动位移（dp，正值 = 内容上行），
+  /// 全程不清零，否则采样序列会跳变、估出假速度。
+  double _scrollDragDistance = 0.0;
+
+  /// 收起 / 展开动画的控制器（**单个复用**，不每次新建）。
   ///
-  /// 只在 [_settleScrollCollapse] 里 forward，收敛即停（不常驻），符合
-  /// AGENTS §10「驱动能停」。手指重新接管时由 [_cancelScrollSettle] 停住 ——
-  /// 只 stop 不 dispose，下一段位移从停下的进度续接。
+  /// 只在 [_settleScrollCollapse] 里启动，收敛即停（不常驻），符合
+  /// AGENTS §10「驱动能停」。玻璃档用弹簧仿真驱动（时长由仿真决定）。
   late final AnimationController _scrollSettle;
 
-  /// 当前吸附的补间（起点 = 手指松开时的进度，终点 = 0 或 1）。
-  ///
-  /// 在 [_settleScrollCollapse] 里重建；监听器只读它，因此跟手期间不参与。
+  /// 当前动画的取值来源：玻璃档直接是 [_scrollSettle]（弹簧进度），非玻璃档是
+  /// 起于当前进度的补间。监听器 [_onScrollSettleTick] 只读它。
   Animation<double>? _settleAnimation;
 
-  /// 当前滚动轴上的可用槽位高度（dp），跟手换算的分母。
-  ///
-  /// = 底栏完整高度 + 系统手势条净空，与 [BottomChromeSlot.slotHeight] 同源。
-  /// 由 [_buildCompactLayout] 每帧回填（只写字段、不 setState）——
-  /// 文字档位切换 / 转屏后高度变化，下一次拖动自然按新值换算。
-  double _scrollSlotHeight = 0.0;
-
-  /// 本段拖动是否处于「跟手收起」的有效期（手指按下后首帧置 true，
-  /// [ScrollEndNotification] 后置 false）。
+  /// 本段拖动是否处于「滚动收起」的有效期（手指按下后首帧置 true，
+  /// 松手后置 false）。
   ///
   /// 用来挡住**非用户拖动**引起的滚动量（程序化 animateTo、列表首次布局的
-  /// 尺寸修正、下拉刷新的回弹）：只有真手指拖动才应该推动底栏。
+  /// 尺寸修正、下拉刷新的回弹）：只有真手指拖动才应该触发底栏收起。
   bool _scrollDragActive = false;
 
   /// 滚动跟手是否生效（compact 分支 + 开关打开 + 非 TV + **竖屏**）。
@@ -850,8 +931,9 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
     );
     _chromeHideCurve = CurvedAnimation(
       parent: _chromeHide,
-      curve: M3ExpressiveMotion.chromeSinkEasing,
-      reverseCurve: M3ExpressiveMotion.chromeRiseEasing,
+      // 玻璃档走 iOS smooth 弹簧（无过冲、500ms 与时长一致）；非玻璃逐值不变。
+      curve: iosGlassGatedCurve(M3ExpressiveMotion.chromeSinkEasing),
+      reverseCurve: iosGlassGatedCurve(M3ExpressiveMotion.chromeRiseEasing),
     );
     // 横屏侧栏的滑出动画：与竖屏底栏同规格（同时长/同曲线），但**独立驱动**
     // ——rail 的显隐目标（hideRailNavigation ?? hideNavigation）允许与底栏
@@ -864,16 +946,19 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
     );
     _railHideCurve = CurvedAnimation(
       parent: _railHide,
-      curve: M3ExpressiveMotion.chromeSinkEasing,
-      reverseCurve: M3ExpressiveMotion.chromeRiseEasing,
+      // 与底栏同一口径：玻璃档走 iOS smooth 弹簧，非玻璃逐值不变。
+      curve: iosGlassGatedCurve(M3ExpressiveMotion.chromeSinkEasing),
+      reverseCurve: iosGlassGatedCurve(M3ExpressiveMotion.chromeRiseEasing),
     );
-    // 吸附动画：复用同一个控制器（每个 tick 只写 [_scrollCollapse]）。
+    // 收起 / 展开动画：复用同一个控制器（每个 tick 只写 [_scrollCollapse]）。
     // 初始值 0 = 底栏完整在场。
     _scrollSettle = AnimationController(
       vsync: this,
       duration: kScrollCollapseSettleDuration,
       value: 0.0,
-    )..addListener(_onScrollSettleTick);
+    )
+      ..addListener(_onScrollSettleTick)
+      ..addStatusListener(_onScrollSettleStatus);
     // 合并进度：转场收起与滚动跟手收起逐帧取大（见 [_ChromeCollapseProgress]）。
     _collapse = _ChromeCollapseProgress(_chromeHideCurve, _scrollCollapse);
     _bounceKeys = _initBounceKeys(widget.railDestinations.length);
@@ -901,6 +986,7 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
         _cancelScrollSettle();
         _settleAnimation = null;
         _scrollCollapse.value = 0.0;
+        _scrollCollapseTarget = 0.0;
         _scrollDragActive = false;
       }
     }
@@ -915,6 +1001,7 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
       _cancelScrollSettle();
       _settleAnimation = null;
       _scrollCollapse.value = 0.0;
+      _scrollCollapseTarget = 0.0;
       _scrollDragActive = false;
     }
     // 进二级页面（hideNavigation 翻 true）：转场收起接管，底栏本来就会收到 1.0。
@@ -926,6 +1013,7 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
         _cancelScrollSettle();
         _settleAnimation = null;
         _scrollCollapse.value = 0.0;
+        _scrollCollapseTarget = 0.0;
         _scrollDragActive = false;
       }
     }
@@ -962,69 +1050,89 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
     return List.generate(count, (_) => GlobalKey<_CapsuleBounceState>());
   }
 
-  /// 滚动跟手：把这一笔滚动位移换算成底栏收起进度的增量。
+  /// 滚动触发：把这一笔滚动位移记入本段拖动的累计行程，过阈值才起动画。
   ///
-  /// **1:1 跟手**是本机制的核心 —— 进度增量 = 位移 / 槽位高。手指向上滑 x dp，
-  /// 底栏就收起 x / slotHeight（0~1）；向下滑则同比例展开。因此底栏顶缘与手指
-  /// 的相对位置在拖动全程不变，读起来是「底栏被手指推着走」而不是「滑够阈值
-  /// 就自动弹走」。**不要**在这里插缓动曲线或改成阈值触发：那会让手指与底栏
-  /// 脱节（[M3ExpressiveMotion.chromeSinkEasing] 用于 260ms 转场，与跟手不是
-  /// 一类，见 [_ChromeCollapseProgress] 的合并说明）。
+  /// **阈值触发而非跟手**：收起程度不再与滑动进度绑定。单段拖动自起手累计上滑
+  /// ≥ [kScrollCollapseTriggerDistance] 才起收起动画；已收起时累计下滑 ≥
+  /// [kScrollExpandTriggerDistance] 才起展开动画。阈值之内底栏纹丝不动，过阈值
+  /// 后整体走一段缓动（玻璃档为 [IosMotion.smooth] 弹簧），中途反向可被打断并
+  /// 带着当前速度续接（WWDC18：可打断、动量连续）。
   ///
   /// 方向约定（与 SecondaryMiniPlayerHost 的滚动收起同一口径）：
   /// - [delta] > 0 = 内容向上滚（手指上滑、浏览更靠后的内容）→ **收起**；
   /// - [delta] < 0 = 内容向下滚（手指下滑、往回翻）→ **展开**。
   ///
-  /// 两处「不跟手」的边界：
-  /// 1. **到顶恒展开**：pixels <= minScrollExtent 时直接把进度推向 0。用户已经
-  ///    滚到头还继续下滑时，跟手会把差额全吞掉，底栏留在半空；到顶展开符合
-  ///    「回到最新内容就该看见底栏」的预期；
-  /// 2. **到底不额外处理**：到底继续上滑只是 OverscrollNotification（不进这里），
-  ///    进度停在按下时的位置即可，硬把底栏推没会与回弹动画抢手感。
+  /// 「到顶恒展开」：pixels <= minScrollExtent 时直接起展开动画。用户已经滚到头
+  /// 还继续下滑时，底栏不该留在收起态 —— 回到最新内容就该看见底栏。
+  ///
+  /// 松手甩动（位移没过阈值、内容却已滚远）在 [_finishScrollDrag] 里按速度补判。
   void _applyScrollDelta(ScrollUpdateNotification n) {
     if (!_scrollCollapseActive) return;
     // 只认用户拖动产生的位移：程序化滚动（列表补批后的尺寸修正、animateTo、
-    // 下拉刷新回弹）不该推动底栏。_scrollDragActive 只在
+    // 下拉刷新回弹）不该触发底栏。_scrollDragActive 只在
     // ScrollStartNotification.dragDetails 非空时置位（见 [_onScrollNotification]）。
     if (!_scrollDragActive) return;
     if (n.metrics.axis != Axis.vertical) return;
-    final double delta = n.scrollDelta ?? 0.0;
-    if (!delta.isFinite || delta == 0.0) return;
-    final double slot = _scrollSlotHeight;
-    // 槽位高还没回填（首帧前）或退化时不换算：除以 0 会得到 inf。
-    if (!slot.isFinite || slot <= 0.0) return;
-
-    // 跟手中：手指重新接管，未跑完的吸附立即让位（否则两股力互相拉扯）。
-    _cancelScrollSettle();
-
-    final double current = _scrollCollapse.value;
-    // 到顶：无论方向，直接往展开推（见方法注释第 1 条）。
-    if (n.metrics.pixels <= n.metrics.minScrollExtent) {
-      _scrollCollapse.value = 0.0;
+    // 拖动途中出现不带 dragDetails 的更新 = 手指已带着残余速度离开、惯性滚动
+    // 接手（滚动量从此改由非拖动活动派发）。这里才是真实的松手时刻。
+    if (n.dragDetails == null) {
+      _finishScrollDrag();
       return;
     }
-    final double next = (current + delta / slot).clamp(0.0, 1.0);
-    if (next == current) return;
-    _scrollCollapse.value = next;
+    final double delta = n.scrollDelta ?? 0.0;
+    if (!delta.isFinite || delta == 0.0) return;
+    _scrollDragTravel += delta;
+    _scrollDragDistance += delta;
+    final Duration? stamp = n.dragDetails?.sourceTimeStamp;
+    if (stamp != null) {
+      _scrollDragStamps[_scrollDragSamples % _kDragSampleCount] =
+          stamp.inMicroseconds / 1000;
+      _scrollDragDists[_scrollDragSamples % _kDragSampleCount] =
+          _scrollDragDistance;
+      _scrollDragSamples++;
+    }
+
+    // 到顶：无论方向，往展开走（见方法注释）。
+    if (n.metrics.pixels <= n.metrics.minScrollExtent) {
+      if (_scrollCollapseTarget != 0.0 || _scrollCollapse.value != 0.0) {
+        _settleScrollCollapse(forceTarget: 0.0);
+      }
+      return;
+    }
+    if (_scrollCollapseTarget < 1.0 &&
+        _scrollDragTravel >= kScrollCollapseTriggerDistance) {
+      // 触发后行程清零：同一段拖动里反向时，只需再划过展开阈值即可回弹，
+      // 不必先把刚才上滑的那一段「划回去」。
+      _scrollDragTravel = 0.0;
+      _settleScrollCollapse(forceTarget: 1.0);
+    } else if (_scrollCollapseTarget >= 1.0 &&
+        _scrollDragTravel <= -kScrollExpandTriggerDistance) {
+      _scrollDragTravel = 0.0;
+      _settleScrollCollapse(forceTarget: 0.0);
+    }
   }
 
-  /// 滚动开始 / 更新的通知入口（只认纵向滚动，嵌套横向滚动不吃）。
+  /// 滚动开始 / 更新 / 结束的通知入口（只认纵向滚动，嵌套横向滚动不吃）。
   bool _onScrollNotification(ScrollNotification n) {
     if (!_scrollCollapseActive) return false;
     if (n.metrics.axis != Axis.vertical) return false;
     // 不能按 [ScrollNotification.depth] == 0 过滤：depth 统计的是冒泡路线经过的
     // **Viewport** 个数，而 TabBarView/PageView 这类横分页器本身就是一个 Viewport，
     // 夹在「tab 内纵向列表 → 壳层监听」中间，会把页面的纵向滚动通知一律抬成
-    // depth=1。按 depth 过滤会让我的收藏 / 本地音乐 / 搜索等一切以 TabBarView 为
-    // 主体的主界面永远收不起底栏（2026-11-20 用户实测反馈）。
+    // depth=1。按 depth 过滤会让我的收藏 / 本地音乐 / 搜索等一切以 TabBarView 为主
+    // 体的主界面永远收不起底栏（2026-11-20 用户实测反馈）。
     //
     // 分页器**自身**的翻页通知 metrics.axis 恒为横向，在上面的 axis 判定处已被拦下；
-    // 卡片内嵌的横向轮播同理。所以这里只管纵向：页面主体纵向滚动跟手收起，
-    // 嵌套纵向列表同样计入浏览位移（位移方向仍由 [_applyScrollDelta] 的到顶/
-    // clamp 语义兜底，不会反向推动底栏）。
+    // 卡片内嵌的横向轮播同理。所以这里只管纵向：页面主体纵向滚动触发收起，
+    // 嵌套纵向列表同样计入行程。
     if (n is ScrollStartNotification) {
       // dragDetails 非空 = 手指拖动起手；空 = 程序化滚动/惯性延续，不重置状态。
-      if (n.dragDetails != null) _scrollDragActive = true;
+      if (n.dragDetails != null) {
+        _scrollDragActive = true;
+        _scrollDragTravel = 0.0;
+        _scrollDragDistance = 0.0;
+        _scrollDragSamples = 0;
+      }
       return false;
     }
     if (n is ScrollUpdateNotification) {
@@ -1032,30 +1140,71 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
       return false;
     }
     if (n is ScrollEndNotification) {
-      // 手指已离开：收尾吸附到最近端点（见 [_settleScrollCollapse]）。
-      // 只有真的拖动过才需要吸附，静止态不启动任何动画。
-      if (_scrollDragActive) {
-        _scrollDragActive = false;
-        _settleScrollCollapse();
-      }
+      // 低速松手（不带动量）才会在这里结束拖动；带动量松手已在
+      // [_applyScrollDelta] 的首个惯性更新处结束。
+      if (_scrollDragActive) _finishScrollDrag();
       return false;
     }
     return false;
   }
 
-  /// 取消未跑完的吸附动画（手指接管时调用）。
+  /// 松手瞬间的纵向滚动速度（dp/s，> 0 = 内容上行 = 手指上滑）。
   ///
-  /// 只 `stop()` 不 dispose：吸附由复用的同一个控制器驱动（见 [_scrollSettle]），
-  /// 停在当下值后由下一笔位移直接续接，避免每次起手都新建/销毁 Ticker。
+  /// 取最新采样回看约 100ms 内最早的一笔做差分：帧率高低、按住多久都不影响，
+  /// 只反映松手前最后一段的真实快慢。采样不足两点或时间轴退化时返回 0。
+  double _dragReleaseVelocity() {
+    if (_scrollDragSamples < 2) return 0;
+    final int newest = (_scrollDragSamples - 1) % _kDragSampleCount;
+    final double tNew = _scrollDragStamps[newest];
+    final double dNew = _scrollDragDists[newest];
+    // 缓冲里最多留 [_kDragSampleCount] 笔，取其中落在回看窗口内最旧的一笔。
+    final int usable = _scrollDragSamples < _kDragSampleCount
+        ? _scrollDragSamples
+        : _kDragSampleCount;
+    int oldest = newest;
+    for (int i = 1; i < usable; i++) {
+      final int idx = (newest - i + _kDragSampleCount * 2) % _kDragSampleCount;
+      final double t = _scrollDragStamps[idx];
+      if (tNew - t > kScrollFlingLookbackMs) break;
+      oldest = idx;
+    }
+    final double dt = tNew - _scrollDragStamps[oldest];
+    if (!(dt > 0)) return 0;
+    return (dNew - _scrollDragDists[oldest]) / dt * 1000;
+  }
+
+  /// 手指离开：按松手速度补判一次，然后结束本段拖动。
+  ///
+  /// **不能等 [ScrollEndNotification] 来读速度**：带残余速度松手时框架会起惯性
+  /// 滚动，把 ScrollEnd 推迟到惯性滚完才发、且 `dragDetails` 为空（见
+  /// `ScrollEndNotification.dragDetails` 的文档）；而低速松手时
+  /// `dragDetails.primaryVelocity` 本来就低于惯性门槛。两条路都读不到「甩动」
+  /// 的速度，所以在拖动期自己采样。
+  ///
+  /// 惯性滚动之后的位移不再计入行程（拖动已结束）。
+  void _finishScrollDrag() {
+    _scrollDragActive = false;
+    if (!_scrollCollapseActive) return;
+    final double v = _dragReleaseVelocity();
+    if (!v.isFinite || v.abs() < kScrollFlingMinVelocity) return;
+    if (v > 0 && _scrollCollapseTarget < 1.0) {
+      _settleScrollCollapse(forceTarget: 1.0);
+    } else if (v < 0 && _scrollCollapseTarget >= 1.0) {
+      _settleScrollCollapse(forceTarget: 0.0);
+    }
+  }
+
+  /// 停掉在跑的收起 / 展开动画。
+  ///
+  /// 只 `stop()` 不 dispose：动画由复用的同一个控制器驱动（见 [_scrollSettle]）。
   void _cancelScrollSettle() {
     if (_scrollSettle.isAnimating) _scrollSettle.stop();
   }
 
-  /// 吸附动画逐帧回调：把补间值写进 [_scrollCollapse]。
+  /// 动画逐帧回调：把当前动画值写进 [_scrollCollapse]。
   ///
-  /// 用常驻监听 + 可替换的 [_settleAnimation]（而不是每次吸附 add/remove
-  /// 闭包）：监听器只有一个，跟手期间 [_settleAnimation] 为 null 时立刻返回，
-  /// 零分配、无泄漏。
+  /// 用常驻监听 + 可替换的 [_settleAnimation]（而不是每次动画 add/remove
+  /// 闭包）：监听器只有一个，[_settleAnimation] 为 null 时立刻返回，零分配。
   void _onScrollSettleTick() {
     final Animation<double>? animation = _settleAnimation;
     if (animation == null) return;
@@ -1063,28 +1212,59 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
     if (v.isFinite) _scrollCollapse.value = v.clamp(0.0, 1.0);
   }
 
-  /// 松手后把进度吸附到最近端点：>=50% 收起，<50% 复位。
+  /// 弹簧仿真在容差内即判定收敛，末值可能停在 0.99x：收敛那一帧钉到目标端点
+  /// —— 下游按 `>= 1.0` 判「槽位移除 / 圆钮可点」，差一点就差一截。
+  void _onScrollSettleStatus(AnimationStatus status) {
+    if (status != AnimationStatus.completed &&
+        status != AnimationStatus.dismissed) {
+      return;
+    }
+    if (!identical(_settleAnimation, _scrollSettle)) return;
+    final double target = _scrollCollapseTarget;
+    if (_scrollCollapse.value != target) _scrollCollapse.value = target;
+  }
+
+  /// 把滚动收起进度动画送到目标端点（1 = 收起，0 = 展开）。
   ///
-  /// **50% 是唯一判据**，不看甩动速度：本机制的收起量已经由手指 1:1 给足，
-  /// 引入速度预测会在「滑一点就松手」时把底栏甩走，与跟手直觉冲突。
-  /// 「减弱动态效果」下直接落端点，不播吸附。
+  /// [forceTarget] 非空时同时改写逻辑目标（阈值触发、甩动、下沉行左圆钮的
+  /// 「还原导航栏」都走这里），于是 Dock 回场 / 胶囊上抬 / 内收放开 / 圆钮淡出
+  /// 都是同一条动画通道的倒放。
   ///
-  /// [forceTarget] 非空时改用它（调用方已定好去向），其余完全同一条通道 ——
-  /// 下沉行左圆钮的「还原导航栏」就走这里（见 [_handleSinkButtonTap]），
-  /// 于是 Dock 回场 / 胶囊上抬 / 内收放开 / 圆钮淡出都是**滚动那一位**逐帧倒放，
-  /// 读起来就是上划的倒放而不是硬切。
+  /// 玻璃档走 [IosMotion.smooth] 弹簧（无过冲，点按 / 阈值触发的形变用 100%
+  /// 阻尼，WWDC18）；非玻璃档保持 180ms 三次曲线。中途反向时带着当前速度
+  /// 续接，动画不会被硬生生截断。「减弱动态效果」下直接落端点。
   void _settleScrollCollapse({double? forceTarget}) {
     if (!_scrollCollapseActive) return;
+    final double target =
+        (forceTarget ?? _scrollCollapseTarget).clamp(0.0, 1.0);
+    _scrollCollapseTarget = target;
     final double current = _scrollCollapse.value;
-    final double target = forceTarget ?? (current >= 0.5 ? 1.0 : 0.0);
-    if (current == target) return;
+    if (current == target && !_scrollSettle.isAnimating) return;
     if (_reduceMotion) {
+      _cancelScrollSettle();
+      _settleAnimation = null;
       _scrollCollapse.value = target;
       return;
     }
+    // 速度必须在 stop 之前读：停住后控制器不再持有仿真，速度读数为 0。
+    final double velocity =
+        _scrollSettle.isAnimating ? _scrollSettle.velocity : 0.0;
     _cancelScrollSettle();
-    // 起点取手指松开时的实际进度（不是 0）：吸附只是把剩下的那一段走完。
-    // 收起方向用沉底曲线、展开方向用回升曲线，与 260ms 转场同一套语汇。
+    if (kLiquidGlassSupported && kLiquidGlassEnabled.value) {
+      // 容差与形变弹簧同款（距离 0.006）：约 0.55s 落定，末值由状态监听钉到端点。
+      _settleAnimation = _scrollSettle;
+      _scrollSettle.animateWith(
+        SpringSimulation(
+          IosMotion.smooth,
+          current,
+          target,
+          velocity.isFinite ? velocity : 0.0,
+          tolerance: M3ExpressiveMotion.kMorphSpringTolerance,
+        ),
+      );
+      return;
+    }
+    // 收起方向用沉底曲线、展开方向用回升曲线，与转场收展同一套语汇。
     _settleAnimation = Tween<double>(begin: current, end: target).animate(
       CurvedAnimation(
         parent: _scrollSettle,
@@ -1222,46 +1402,68 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
                     ? MediaQuery.sizeOf(context).width
                     : constraints.maxWidth;
             final bool rail = !glass && usesNavigationRail(breakpointWidth);
-            // 先建布局（Dock 分支会回填 [glassDockSlotHeight]），再算圆钮几何。
+            // 先建布局（Dock 分支会回填 [glassDockSlotHeight]），再算下沉形变层。
             final Widget layout = rail
                 ? _buildRailLayout(getScreenType(breakpointWidth))
                 : _buildCompactLayout();
-            final List<Widget>? sinkButtons = _buildGlassSinkButtons();
-            return BottomChromeScope(
-              // 坞位存在性：收起动画期间底栏仍在槽位里（collapse < 1），
-              // 播放条据此把净空口径线性过渡（见 BottomChromeScope 的说明）。
-              hasBottomChrome: !rail && collapse < 1.0,
-              bottomChromeCollapse: collapse,
-              // 逐帧进度源：同一份收起动画本体（含滚动跟手那位写入者），供消费方
-              // **订阅**（而不是对本 InheritedWidget 建立依赖）—— 后者会让整棵
-              // 消费子树逐帧重建。
-              collapseProgress: _collapse,
-              // 只含**滚动跟手**那一位的独立出口：胶囊左右内收 / 只留播放键 /
-              // 补位圆钮都只许由用户上划驱动，进二级页的转场不得触发
-              // （见 glass_sink_row.dart）。
-              //
-              // 胶囊的**竖直**抬升不读这一位，读合并进度：它跟随的是「Dock 到底
-              // 收起了多少」，不管收起是路由转场还是滚动触发的（见
-              // `SecondaryMiniPlayerHost._dockRaiseOf`）。
-              scrollCollapseProgress: _scrollCollapse,
-              // 方向：只服务「胶囊水平回弹包络」（见 glass_wide_row.dart）。
-              // 横屏玻璃形态下本进度只由路由转场驱动（滚动收起在横屏下关掉、
-              // 见 `_scrollCollapseActive`），故方向与底栏显隐目标同源：
-              //   `hideNavigation` 变 true = 底栏要躲开 = 进度递增（去程）；
-              //   变 false = 底栏要回来 = 进度递减（返程）。
-              // 用 `_chromeHide.status` 不行：动画停在端点时它是 dismissed /
-              // completed，与「此刻往哪走」无关。
-              collapseAscending: widget.hideNavigation,
-              // 圆钮挂在 Scaffold **之上**（Stack 的兄弟节点）：Dock 沉出屏幕后
-              // 底栏槽位整段移除，圆钮只能走这条不受槽位影响的层。
-              // **只有玻璃态才包这层 Stack**：非玻璃没有圆钮，子树与改动前逐字节
-              // 相同（玻璃态恒包、类型不随滚动翻转，body 不会被换型重建）。
-              child: glass
-                  ? Stack(
-                      fit: StackFit.loose,
-                      children: <Widget>[layout, ...?sinkButtons],
-                    )
-                  : layout,
+            // 下沉形变层只在「玻璃 + 已滚动 + 有页签」时存在：builder 交给子树里
+            // 的胶囊宿主挂在胶囊**下面**（参考视频：胶囊浮在收缩中的轮廓之上）。
+            // 没有宿主时（单测裸挂 / 非标准壳）才回落到外层 Stack（胶囊之上，
+            // 仅兜底；视觉上会被胶囊压住但功能完整）。
+            final bool sinkActive =
+                glass &&
+                _scrollCollapse.value > 0.0 &&
+                widget.destinations.isNotEmpty;
+            _sinkOverlaySlot.builder = sinkActive ? _buildGlassSinkOverlay : null;
+            final Widget? sinkFallback =
+                sinkActive && !_sinkOverlaySlot.hasHost
+                ? _buildGlassSinkOverlay(context)
+                : null;
+            final double? twoPaneBreakpointWidth = rail
+                ? (constraints.maxWidth -
+                        MediaQuery.paddingOf(context).horizontal -
+                        navigationRailReservedWidth)
+                    .clamp(0.0, double.infinity)
+                    .toDouble()
+                : null;
+            return TwoPaneBreakpointScope(
+              stableContentWidth: twoPaneBreakpointWidth,
+              child: BottomChromeScope(
+                // 坞位存在性：收起动画期间底栏仍在槽位里（collapse < 1），
+                // 播放条据此把净空口径线性过渡（见 BottomChromeScope 的说明）。
+                hasBottomChrome: !rail && collapse < 1.0,
+                bottomChromeCollapse: collapse,
+                // 逐帧进度源：同一份收起动画本体（含滚动跟手那位写入者），供消费方
+                // **订阅**（而不是对本 InheritedWidget 建立依赖）—— 后者会让整棵
+                // 消费子树逐帧重建。
+                collapseProgress: _collapse,
+                // 只含**滚动跟手**那一位的独立出口：胶囊左右内收 / 只留播放键 /
+                // 补位圆钮都只许由用户上划驱动，进二级页的转场不得触发
+                // （见 glass_sink_row.dart）。
+                //
+                // 胶囊的**竖直**抬升不读这一位，读合并进度：它跟随的是「Dock 到底
+                // 收起了多少」，不管收起是路由转场还是滚动触发的（见
+                // `SecondaryMiniPlayerHost._dockRaiseOf`）。
+                scrollCollapseProgress: _scrollCollapse,
+                // 方向：只服务「胶囊水平回弹包络」（见 glass_wide_row.dart）。
+                // 横屏玻璃形态下本进度只由路由转场驱动（滚动收起在横屏下关掉、
+                // 见 `_scrollCollapseActive`），故方向与底栏显隐目标同源：
+                //   `hideNavigation` 变 true = 底栏要躲开 = 进度递增（去程）；
+                //   变 false = 底栏要回来 = 进度递减（返程）。
+                // 用 `_chromeHide.status` 不行：动画停在端点时它是 dismissed /
+                // completed，与「此刻往哪走」无关。
+                collapseAscending: widget.hideNavigation,
+                // 形变层宿主槽：胶囊宿主（子树里）把它插在页面之上、胶囊之下。
+                sinkOverlaySlot: _sinkOverlaySlot,
+                // 兜底层只在没有宿主时出现；有宿主时本层为空（胶囊之下由宿主挂）。
+                // **只有玻璃态才包这层 Stack**：非玻璃子树与改动前逐字节相同。
+                child: glass
+                    ? Stack(
+                        fit: StackFit.loose,
+                        children: <Widget>[layout, ?sinkFallback],
+                      )
+                    : layout,
+              ),
             );
           },
         );
@@ -1283,9 +1485,6 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
         ? BottomChromeDimens.navBarIconOnlyHeight
         : BottomChromeDimens.navBarWithLabelHeight;
     final double slotHeight = barHeight + MediaQuery.paddingOf(context).bottom;
-    // 跟手换算的分母：只允许写字段，不 setState（本方法本就逐帧重建，
-    // 槽位高在此处即刻可用）。
-    _scrollSlotHeight = slotHeight;
     // 液态玻璃模式：底部换成 prism 悬浮 Dock（槽位高度/内容见 [_buildGlassDock]）。
     final bool glass = kLiquidGlassSupported && kLiquidGlassEnabled.value;
     final double collapse = _collapse.value;
@@ -1381,7 +1580,7 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
             ? null
             // 液态玻璃：prism 悬浮 Dock（自带左右 21dp 边距与底部安全区）。
             : glass
-            ? _buildGlassDock(collapse)
+            ? _buildGlassDock(collapse, _scrollCollapse.value)
             // 底栏必须在**有歌/无歌、任何主题**下都与今天逐像素一致：本分支只把
             // 原有 NavigationBar 包进"收起槽位 + 面板下沉"两层，内部一行未改。
             : BottomChromeSlot(
@@ -1407,7 +1606,10 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
   /// SafeArea，外层也不包，避免重复扣净空。
   ///
   /// TV 已被 [kLiquidGlassSupported] 排除，故这里不接 TV 焦点包装。
-  Widget _buildGlassDock(double collapse) {
+  ///
+  /// [collapse] 为转场位与滚动位的合并进度，[scrollT] 为**滚动那一位**的进度：
+  /// 竖屏堆叠形态下水珠形变只跟滚动位走（见方法末尾），路由转场仍按合并进度收槽。
+  Widget _buildGlassDock(double collapse, double scrollT) {
     // 宿主 SecondaryMiniPlayerHost 为了给悬浮胶囊预留内容空间，会在整棵子树
     // （含本 Scaffold）注入 `padding.bottom + 76`（见 _buildHost 的 Positioned.fill
     // 与 _kReservedBottom）。prism.NavigationDock.insetOf / heightOf 读到的正是
@@ -1499,135 +1701,113 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
             child: dock,
           )
         : dock;
-    return BottomChromeSlot(
-      collapse: collapse,
+    final Widget sunk = BottomChromeSink(
       slotHeight: slotHeight,
-      child: BottomChromeSink(
-        slotHeight: slotHeight,
-        // **同排形态下 Dock 不参与面板下沉**：胶囊与 Dock 并排一行时，拖动胶囊
-        // 展开播放页把 Dock 一起往下推，读起来是「右边那块先跳下去一段、再跟着
-        // 手指滑」——右侧并不是被拖动的对象，不该有任何位移
-        // （用户实测反馈 2026-11-27）。故同排时传 null（= 不接下沉），堆叠形态
-        // 仍由 `PlayerPanelSignal.expansion` 驱动，逐帧行为不变。
-        progress: row.active ? null : PlayerPanelSignal.expansion,
-        // 只给 Dock 局部套 prism 主题：包住整页会改掉全站 Material 图标颜色。
-        // 内层 MediaQuery 把 padding.bottom 剥回系统真实值，Dock 与槽位同口径。
-        child: MediaQuery(data: dockData, child: positionedDock),
-      ),
+      // **同排形态下 Dock 不参与面板下沉**：胶囊与 Dock 并排一行时，拖动胶囊
+      // 展开播放页把 Dock 一起往下推，读起来是「右边那块先跳下去一段、再跟着
+      // 手指滑」——右侧并不是被拖动的对象，不该有任何位移
+      // （用户实测反馈 2026-11-27）。故同排时传 null（= 不接下沉），堆叠形态
+      // 仍由 `PlayerPanelSignal.expansion` 驱动，逐帧行为不变。
+      progress: row.active ? null : PlayerPanelSignal.expansion,
+      // 只给 Dock 局部套 prism 主题：包住整页会改掉全站 Material 图标颜色。
+      // 内层 MediaQuery 把 padding.bottom 剥回系统真实值，Dock 与槽位同口径。
+      child: MediaQuery(data: dockData, child: positionedDock),
     );
-  }
-
-  /// 上划下沉终态补位的两颗圆钮（左 = 当前页，右 = 「我的」）。
-  ///
-  /// 只在「液态玻璃 + 滚动进度 > 0」时出现；**只由滚动那一位驱动**，进二级页的
-  /// 路由转场不会让它们冒出来（见 `glass_sink_row.dart` 的硬约束 1）。
-  ///
-  /// **左钮 = 还原导航栏**：点击把滚动收起进度平滑送回 0（见
-  /// [_handleSinkButtonTap]），效果与上划那一下的倒放等价；右钮只切到「我的」。
-  ///
-  /// 几何与胶囊宿主读同一个表达式：胶囊可见本体底边 = `max(Dock 抬升, 系统净空)`
-  /// + 卡片自带的 12dp 底内边距，圆钮在其上垂直居中；左右外缘取
-  /// [BottomChromeDimens.capsuleSideInset]，胶囊则按
-  /// [resolveGlassSinkCapsuleInset] 内收到两钮之间。
-  ///
-  /// 返回 null = 本帧不渲染（不玻璃 / 开关关 / 还没滚 / 透明度仍为 0）。
-  List<Widget>? _buildGlassSinkButtons() {
-    if (!(kLiquidGlassSupported && kLiquidGlassEnabled.value)) return null;
-    // **不看 [kMiniPlayerScrollSinkEnabled]**：滚动收起一旦真的发生（无论由本开关
-    // 还是旧的「滚动时收起导航栏」触发），Dock 就沉走了，两端必须补位 —— 否则
-    // 屏幕底部只剩一条没有导航入口的胶囊。开关只决定「玻璃下是否启用滚动收起」。
-    final double opacity = resolveGlassSinkButtonOpacity(_scrollCollapse.value);
-    if (opacity <= 0.0) return null;
-    final MediaQueryData mq = MediaQuery.of(context);
-    final double raise = resolveGlassDockRaise(
-      glassShell: true,
-      chromeCollapse: _collapse.value,
-      dockSlotHeight: glassDockSlotHeight,
-    );
-    final double safeBottom = glassSystemBottomInset(mq);
-    final double bottom = resolveGlassSinkButtonBottom(
-      capsuleBottom:
-          (raise > safeBottom ? raise : safeBottom) + kGlassCapsuleRestGap,
-    );
-    final List<String> tabIds = _dockTabIds();
-    final int selected = widget.selectedIndex;
-    final ColorScheme cs = Theme.of(context).colorScheme;
-
-    Widget button({
-      required String tabId,
-      required String tooltip,
-      required bool isCurrent,
-      required int index,
-      required bool alignLeft,
-    }) {
-      final Widget fab = GlassFab(
-        tooltip: tooltip,
-        onPressed: () => _handleSinkButtonTap(index, restoreChrome: alignLeft),
-        icon: GlyphIcon(
-          glassGlyphForTab(tabId),
-          size: 24,
-          // 当前页用选中态（加粗 + 主色），与 Dock 里被选中的那一项同一读法；
-          // 「我的」恒为未选中的描边态。
-          fill: isCurrent ? 1.0 : 0.0,
-          color: isCurrent ? cs.primary : cs.onSurfaceVariant,
-        ),
-      );
-      return Positioned(
-        left: alignLeft ? BottomChromeDimens.capsuleSideInset : null,
-        right: alignLeft ? null : BottomChromeDimens.capsuleSideInset,
-        bottom: bottom,
-        child: IgnorePointer(
-          // 透明度没过半时不让它抢点击（此时 Dock 还在场）。
-          ignoring: opacity < 0.5,
-          child: prism.LiquidGlassFade(
-            // 玻璃面板必须走 prism 自己的淡出层：普通 Opacity 会把它判为离屏、
-            // 采不到正确背景（见 secondary_mini_player.dart 的同类说明）。
-            opacity: AlwaysStoppedAnimation<double>(opacity),
-            child: fab,
-          ),
-        ),
-      );
+    if (row.active) {
+      // 宽屏同排：Dock 与胶囊并排，沿用收起槽位（不走水珠形变）。
+      return BottomChromeSlot(collapse: collapse, slotHeight: slotHeight, child: sunk);
     }
 
-    return <Widget>[
-      button(
-        tabId: selected >= 0 && selected < tabIds.length
-            ? tabIds[selected]
-            : 'default',
-        // 左钮的动作已不是「切到当前页」（本来就停在当前页），而是把导航栏还原，
-        // 语义标签按动作给（图标仍表明它是当前页）。
-        tooltip: '还原导航栏',
-        isCurrent: true,
-        index: selected,
-        alignLeft: true,
-      ),
-      // 「我的」tab 恒不可移除（见 TabConfigProvider），取不到只可能发生在
-      // 单测裸挂 Scaffold（没有 Provider）的场景，此时宁可不画。
-      if (tabIds.contains('user'))
-        button(
-          tabId: 'user',
-          tooltip: '我的',
-          isCurrent: false,
-          index: tabIds.indexOf('user'),
-          alignLeft: false,
-        ),
-    ];
+    // —— 滚动收起接管（竖屏堆叠形态，只由**滚动**那一位驱动）——
+    // [collapse] 是转场位与滚动位的合并进度；转场位单独解出来，路由转场仍按它
+    // 整体收槽（进二级页时 Dock 照旧下沉）。
+    //
+    // 滚动收起时 Dock 的**视觉本体**（轮廓收缩成左圆钮 / 右圆钮浮现 / 图标
+    // 连续过渡）由外层 Stack 的 [GlassSinkMorphLayer] 接管：它是屏幕坐标的
+    // 独立层，不受底栏槽位裁剪影响，并且与胶囊宿主共用 `glass_sink_row.dart`
+    // 的同一组表达式（胶囊先收窄降高、后落入两钮走廊，不会互相遮挡）。
+    // 这里只保留空槽位并沿用旧节奏：前 60% 保持满高，后 40% 收尽，到 1 时槽位
+    // 移除（`chromeHidden`）、body 取回系统净空。
+    final double routeT = collapse > scrollT ? collapse : 0.0;
+    final double heightFactor =
+        (1.0 - routeT) * resolveGlassDockSlotFactor(scrollT);
+    if (scrollT > 0.0) {
+      return SizedBox(height: slotHeight * heightFactor);
+    }
+    // 路由转场（进 / 出二级页面）：与 Material 底栏同一套「槽位连续收缩 +
+    // 硬裁下推」——Dock 本体被整条推出屏外，而不是原地停到 collapse 到 1 后
+    // 瞬间消失（2026-12-26 用户报障「进入二级页面 navbar 不会下移收起」：
+    // 旧的 OverflowBox 底对齐会把 Dock 钉在屏幕底边，槽位收缩时它纹丝不动）。
+    // 滚动那一位参与时（scrollT > 0）视觉已由形变层接管，只留空槽位。
+    return BottomChromeSlot(
+      collapse: routeT,
+      slotHeight: slotHeight,
+      child: SizedBox(height: slotHeight, child: sunk),
+    );
   }
 
-  /// 下沉行圆钮的点击入口：转发选择；左钮额外把导航栏**还原**。
+  /// 上划收起形变叠加层（滚动进度 > 0 时接管 Dock 视觉）。
   ///
-  /// [restoreChrome] 为真（左 = 当前页）时，先把滚动收起进度平滑送回 0
-  /// （[_settleScrollCollapse] 的 `forceTarget: 0`）：Dock 回场、胶囊上抬回
-  /// Dock 上方、左右内收放开、圆钮淡出，走的是与上划**同一条逐帧通道**的倒放，
-  /// 所以「点一下左钮」读起来就是「把上划那一下倒回去」。
+  /// **只由滚动那一位驱动**：进二级页的路由转场不会让它冒出来（见
+  /// `glass_sink_row.dart` 的硬约束 1）。[overlayContext] 是实际挂载位置的
+  /// BuildContext（通常是胶囊宿主，或兜底时的壳层）：MediaQuery / Theme 取它，
+  /// 几何坐标仍是屏幕坐标（宿主 Stack 与壳层同为全屏）。
+  Widget _buildGlassSinkOverlay(BuildContext overlayContext) {
+    final double t = _scrollCollapse.value;
+    final MediaQueryData mq = MediaQuery.of(overlayContext);
+    final List<String> tabIds = _dockTabIds();
+    final List<GlassSinkTab> tabs = <GlassSinkTab>[
+      for (int i = 0; i < widget.destinations.length; i++)
+        GlassSinkTab(
+          // 拿不到 tab id 时（单测直接 pump 本组件）回落兜底图标，与
+          // `_buildGlassDock` 的 glyph 取值同源。
+          glyph: glassGlyphForTab(
+            i < tabIds.length ? tabIds[i] : 'default',
+          ),
+          label: widget.destinations[i].label,
+          tabId: i < tabIds.length ? tabIds[i] : '',
+        ),
+    ];
+    final double safeBottom = glassSystemBottomInset(mq);
+    final double barHeight = prism.NavigationDock.heightOf(overlayContext);
+    final prism.LiquidGlassStyle style = glassPillStyleOf(overlayContext);
+    // 形变层逐帧自绘，独立重绘边界避免把整页内容拖进每帧 raster。
+    return RepaintBoundary(
+      child: ValueListenableBuilder<String>(
+        valueListenable: kGlassSinkRightTabId,
+        builder: (BuildContext context, String rightTabId, _) =>
+            GlassSinkMorphLayer(
+              key: const ValueKey<String>('glass-sink-morph-layer'),
+              progress: t,
+              screen: mq.size,
+              safeBottom: safeBottom,
+              barHeight: barHeight,
+              tabs: tabs,
+              selectedIndex: widget.selectedIndex,
+              rightTabId: rightTabId,
+              onTap: _handleSinkButtonTap,
+              style: style,
+            ),
+      ),
+    );
+  }
+
+  /// 下沉行圆钮的点击入口：**无论左右钮**都先把导航栏还原，再转发选择。
+  ///
+  /// 左钮 = 当前页（还原导航栏，语义同旧行为）；右钮 = 设置里选中的主页
+  /// tab（默认「我的」）—— 点它既要跳到该 tab，也要让 Dock 回场（否则切到
+  /// 新 tab 后页面底部还停在收起行，用户 2026-12-26 报障「右侧按钮点击后
+  /// 不仅要跳转还要显示 navbar」）。
+  /// 还原走 [_settleScrollCollapse] 的 `forceTarget: 0`，与上划收起同一条
+  /// 逐帧通道的倒放：Dock 回场、胶囊升起、左右轮廓各自归位。
   ///
   /// 不走 [_handleDestinationSelected] —— 那条路要触发 Material 底栏的
   /// `_CapsuleBounce`（玻璃态下没有那条底栏，key 池按 railDestinations 建，
   /// 长度对不上会越界）。
-  void _handleSinkButtonTap(int index, {required bool restoreChrome}) {
+  void _handleSinkButtonTap(int index) {
     if (index < 0 || index >= widget.destinations.length) return;
     AppHaptics.tick(HapticCategory.navigation);
-    if (restoreChrome) _settleScrollCollapse(forceTarget: 0.0);
+    _settleScrollCollapse(forceTarget: 0.0);
     widget.onDestinationSelected(index);
   }
 
@@ -1787,10 +1967,10 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
   ///
   /// 而这个补偿本质上是个**阶跃**：底栏在槽位里时 Scaffold 已把 body 的
   /// `padding.bottom` 整段移除（应为 0），槽位移除后应由 Scaffold 自己补回
-  /// 真实值。260ms 的渐变只是为了不让这个阶跃被看见。所以：
+  /// 真实值。500ms 的渐变只是为了不让这个阶跃被看见。所以：
   ///
   /// - **路由转场**（进出二级页）：沿用 [_chromeHideCurve] 逐帧渐变 —— 一次性、
-  ///   260ms，且此刻页面本就随路由转场在动，重建不可避免；
+  ///   500ms，且此刻页面本就随路由转场在动，重建不可避免；
   /// - **滚动跟手**：只在「彻底收起」那一刻阶跃到 1，过程中恒 0。因为列表的
   ///   底部 padding 只影响**滚动余量**，不影响当前视口内任何内容的位置 ——
   ///   用户正在滚动时那一格跳变在视觉上不可见，却能省下每帧整页重建。
@@ -1799,6 +1979,13 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
     if (_scrollCollapse.value >= 1.0) return 1.0;
     // 其余情况只认路由转场那一位（滚动跟手期间恒 0，不逐帧改 MediaQuery）。
     return _chromeHideCurve.value;
+  }
+
+  double _railHideProgress() {
+    final hideRail = widget.hideRailNavigation ?? widget.hideNavigation;
+    return kTvBuild
+        ? (hideRail ? 1.0 : 0.0)
+        : _railHideCurve.value.clamp(0.0, 1.0);
   }
 
   Widget _buildRailLayout(ScreenType screenType) {
@@ -1910,9 +2097,7 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
               builder: (context, _) {
                 final hideRail =
                     widget.hideRailNavigation ?? widget.hideNavigation;
-                final double c = kTvBuild
-                    ? (hideRail ? 1.0 : 0.0)
-                    : _railHideCurve.value.clamp(0.0, 1.0);
+                final double c = _railHideProgress();
                 // 同帧回填「当前可见的左缘保留宽」（_MeasureWidth 同款只写字段
                 // 通道）：滑出全程逐帧收缩，供形态交棒浮层的胶囊端点跟随 rail
                 // 滑出进度（见 navigationRailVisibleInset 的说明）。
@@ -2016,9 +2201,7 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
               builder: (context, _) {
                 final hideRail =
                     widget.hideRailNavigation ?? widget.hideNavigation;
-                final double c = kTvBuild
-                    ? (hideRail ? 1.0 : 0.0)
-                    : _railHideCurve.value.clamp(0.0, 1.0);
+                final double c = _railHideProgress();
                 return Visibility(
                   visible: !(hideRail && c >= 1.0),
                   maintainState: true,
@@ -2142,16 +2325,18 @@ class _CapsuleBounce extends StatefulWidget {
 
 class _CapsuleBounceState extends State<_CapsuleBounce>
     with TickerProviderStateMixin {
-  /// 选中展开 / 离场收窄共用的空间弹簧：m3e_core 官方 MD3E 预设
-  /// [M3EMotion.expressiveSpatialDefault]（stiffness 380 / damping 0.8，
-  /// 过冲 ~1.5%），与 Mornye `M3ESelectionIndicator` 默认 scaleSpring 同源。
-  static final _scaleMotion = M3EMotion.expressiveSpatialDefault.toMotion();
+  /// 选中展开 / 离场收窄共用的空间弹簧：引用 P2-3 命名出口
+  /// [M3ExpressiveMotion.kSpatialDefault]（即 m3e_core 预设
+  /// [M3EMotion.expressiveSpatialDefault]，stiffness 380 / damping 0.8，
+  /// 过冲 ~1.5%）。预设对象与改前逐字节相同，只收口命名。
+  static final _scaleMotion = M3ExpressiveMotion.kSpatialDefault.toMotion();
 
   /// 离场淡出弹簧：[M3EMotion.expressiveEffectsFast]（stiffness 3800 / damping 1）。
   static final _fadeMotion = M3EMotion.expressiveEffectsFast.toMotion();
 
-  /// 选中图标轻弹：[M3EMotion.expressiveSpatialFast]（stiffness 800 / damping 0.6）。
-  static final _iconPopMotion = M3EMotion.expressiveSpatialFast.toMotion();
+  /// 选中图标轻弹：引用 P2-3 命名出口 [M3ExpressiveMotion.kSpatialFast]
+  /// （即 [M3EMotion.expressiveSpatialFast]，stiffness 800 / damping 0.6）。
+  static final _iconPopMotion = M3ExpressiveMotion.kSpatialFast.toMotion();
 
   /// 重按脉冲：m3e_core 官方预设 [M3ExpressiveMotion.kFeedbackSpring]
   /// （standardPopup：stiffness 1000 / damping 0.6，过冲 ~9.5%，「反馈=轻弹确认」）。

@@ -21,9 +21,9 @@ import '../../core/layout/adaptive_content_grid.dart';
 import '../../core/remote/tv_card_focus.dart';
 import '../../core/remote/tv_scroll_region.dart';
 import '../../core/theme/app_dimens.dart';
+import '../../core/theme/ios_motion.dart';
 import '../../core/utils/app_text_context_menu.dart';
 import '../../core/utils/app_toast.dart';
-import '../../core/utils/tab_snap_physics.dart';
 import '../../providers/theme_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../services/kugou_api/cloud_song_mapper.dart';
@@ -91,6 +91,9 @@ class _SearchPageState extends State<SearchPage>
   String? _cloudError;
 
   static const _historyKey = 'search_history';
+
+  /// 搜索历史标签组增删时的交叉过渡时长。
+  static const _kHistoryChipAnim = Duration(milliseconds: 250);
 
   @override
   void initState() {
@@ -512,6 +515,7 @@ class _SearchPageState extends State<SearchPage>
 
   /// 「搜索历史 + 热搜榜单」段:空态与建议态回落共用。
   List<Widget> _buildHistoryAndHotSearch() {
+    final colorScheme = Theme.of(context).colorScheme;
     return [
       if (_searchHistory.isNotEmpty) ...[
         // 三段(历史/热搜/探索)统一段落头:同字号、同内边距、同规格动作按钮。
@@ -533,33 +537,67 @@ class _SearchPageState extends State<SearchPage>
         ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
-          child: Wrap(
-            spacing: AppSpacing.sm,
-            runSpacing: AppSpacing.sm,
-            children: [
-              for (final history in _searchHistory)
-                // tv: 历史词条单停点(OK = 以该词发起搜索)。
-                // 长按删除单条:非 TV 触屏走 GestureDetector;
-                // TV 遥控无长按手势,单条删除暂不覆盖 TV 端。
-                TvCardFocus(
-                  onSelect: () => _searchFromKeyword(history),
-                  debugLabel: 'search-history-$history',
-                  child: GestureDetector(
-                    onLongPress: () => _removeSearchHistoryItem(history),
-                    child: ActionChip(
-                      label: Text(history),
-                      onPressed: () => _searchFromKeyword(history),
-                    ),
-                  ),
-                ),
-            ],
-          ),
+          child: _buildHistoryChips(colorScheme),
         ),
       ],
       HotSearchBoardCard(
         onKeywordTap: _searchFromKeyword,
       ),
     ];
+  }
+
+  /// 搜索历史标签组。
+  ///
+  /// 样式：纯色底、无描边的圆角标签。全局 `chipTheme` 带描边，这里必须在 chip 上
+  /// 显式写 `BorderSide.none` —— 把主题的 side 置 null 会回落 M3 默认描边。
+  ///
+  /// 增删词条时新旧两组标签交叉淡入、整组高度平滑收放（iOS 平滑弹簧）。TV 不做
+  /// 交叉过渡：过渡期新旧两棵树并存，被删词条的焦点停点会多留一小段时间。
+  Widget _buildHistoryChips(ColorScheme colorScheme) {
+    final Widget chips = Wrap(
+      key: ValueKey(_searchHistory.join('\u0001')),
+      spacing: AppSpacing.sm,
+      runSpacing: AppSpacing.sm,
+      children: [
+        for (final history in _searchHistory)
+          // tv: 历史词条单停点(OK = 以该词发起搜索)。
+          // 长按删除单条:非 TV 触屏走 GestureDetector;
+          // TV 遥控无长按手势,单条删除暂不覆盖 TV 端。
+          TvCardFocus(
+            onSelect: () => _searchFromKeyword(history),
+            debugLabel: 'search-history-$history',
+            child: GestureDetector(
+              onLongPress: () => _removeSearchHistoryItem(history),
+              child: ActionChip(
+                label: Text(history),
+                backgroundColor: colorScheme.surfaceContainerHigh,
+                side: BorderSide.none,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(AppRadius.sm),
+                ),
+                onPressed: () => _searchFromKeyword(history),
+              ),
+            ),
+          ),
+      ],
+    );
+    if (kTvBuild) return chips;
+    final Curve curve = IosMotion.curve(IosMotion.smooth, seconds: 0.25);
+    return AnimatedSize(
+      duration: _kHistoryChipAnim,
+      curve: curve,
+      alignment: Alignment.topLeft,
+      child: AnimatedSwitcher(
+        duration: _kHistoryChipAnim,
+        switchInCurve: curve,
+        switchOutCurve: curve,
+        layoutBuilder: (current, previous) => Stack(
+          alignment: Alignment.topLeft,
+          children: [...previous, if (current != null) current],
+        ),
+        child: chips,
+      ),
+    );
   }
 
   /// 点历史 / 热搜词发起搜索:回填输入框并走统一的 _performSearch。
@@ -571,7 +609,8 @@ class _SearchPageState extends State<SearchPage>
   Widget _buildSearchResults() {
     return TabBarView(
       controller: _tabController,
-      physics: const TabSnapPhysics(),
+      // 一级横滑切底部 tab 优先，子标签改点顶部导航按钮选择。
+      physics: const NeverScrollableScrollPhysics(),
       children: [
         TvScrollRegion(
           memoryKey: 'tv/search-song',

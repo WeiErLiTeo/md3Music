@@ -21,8 +21,6 @@ const double _kThumbInset = 3.0;
 const double _kIconSize = 18.0;
 const double _kIconGap = 6.0;
 const double _kDividerHeight = 16.0;
-const Duration _kSlideDuration = Duration(milliseconds: 320);
-const Duration _kPressDuration = Duration(milliseconds: 140);
 const double _kPressedScale = 0.96;
 
 /// 等宽分段控件：选中项由一个在段间滑动的指示器承载。
@@ -96,6 +94,10 @@ class _SlidingSegmentedControlState extends State<SlidingSegmentedControl> {
     if (_count == 0) return const SizedBox.shrink();
     final cs = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
+    // 交互弹簧（P2-3）：指示器滑动走 kSpatialDefault、按压缩放走
+    // kSpatialFast、前景/分隔线颜色淡出走 kEffectsDefault；减弱动态效果时
+    // 全部落零时长（曲线仍用弹簧曲线，t=0 直接落终态）。
+    final bool reduceMotion = MediaQuery.disableAnimationsOf(context);
 
     Widget control = Semantics(
       container: true,
@@ -122,9 +124,9 @@ class _SlidingSegmentedControlState extends State<SlidingSegmentedControl> {
                   // 三层都是叠满的，没有 child 能给 Stack 定尺寸。
                   fit: StackFit.expand,
                   children: [
-                    _buildThumb(cs),
-                    ..._buildDividers(cs),
-                    _buildSegments(cs, textTheme),
+                    _buildThumb(cs, reduceMotion),
+                    ..._buildDividers(cs, reduceMotion),
+                    _buildSegments(cs, textTheme, reduceMotion),
                   ],
                 ),
               ),
@@ -166,7 +168,7 @@ class _SlidingSegmentedControlState extends State<SlidingSegmentedControl> {
 
   /// 指示器。等分下第 i 段的中心落在 Alignment.x = -1 + 2i/(n-1)，
   /// 换档时靠 [AnimatedAlign] 插值滑过去。
-  Widget _buildThumb(ColorScheme cs) {
+  Widget _buildThumb(ColorScheme cs, bool reduceMotion) {
     final x = _count > 1
         ? -1.0 + 2.0 * widget.selectedIndex / (_count - 1)
         : 0.0;
@@ -175,15 +177,19 @@ class _SlidingSegmentedControlState extends State<SlidingSegmentedControl> {
       padding: const EdgeInsets.all(_kThumbInset),
       child: AnimatedAlign(
         alignment: Alignment(x, 0),
-        duration: _kSlideDuration,
-        curve: M3ExpressiveMotion.expressiveEasing,
+        duration: reduceMotion
+            ? Duration.zero
+            : M3ExpressiveMotion.kSpatialDefaultDuration,
+        curve: M3ExpressiveMotion.kSpatialDefaultCurve,
         child: FractionallySizedBox(
           widthFactor: 1 / _count,
           heightFactor: 1,
           child: AnimatedScale(
             scale: _pressedIndex == widget.selectedIndex ? _kPressedScale : 1.0,
-            duration: _kPressDuration,
-            curve: Curves.easeOut,
+            duration: reduceMotion
+                ? Duration.zero
+                : M3ExpressiveMotion.kSpatialFastDuration,
+            curve: M3ExpressiveMotion.kSpatialFastCurve,
             child: DecoratedBox(
               decoration: BoxDecoration(
                 color: cs.primary,
@@ -204,7 +210,7 @@ class _SlidingSegmentedControlState extends State<SlidingSegmentedControl> {
   }
 
   /// 段边界上的竖线，只分隔两段都没选中的地方；紧贴指示器的那条淡出。
-  List<Widget> _buildDividers(ColorScheme cs) {
+  List<Widget> _buildDividers(ColorScheme cs, bool reduceMotion) {
     final selected = widget.selectedIndex;
     return [
       for (var i = 1; i < _count; i++)
@@ -212,8 +218,10 @@ class _SlidingSegmentedControlState extends State<SlidingSegmentedControl> {
           alignment: Alignment(2.0 * i / _count - 1.0, 0),
           child: AnimatedOpacity(
             opacity: (i == selected || i == selected + 1) ? 0.0 : 1.0,
-            duration: _kSlideDuration,
-            curve: Curves.easeInOut,
+            duration: reduceMotion
+                ? Duration.zero
+                : M3ExpressiveMotion.kEffectsDefaultDuration,
+            curve: M3ExpressiveMotion.kEffectsDefaultCurve,
             child: SizedBox(
               width: 1,
               height: _kDividerHeight,
@@ -226,7 +234,7 @@ class _SlidingSegmentedControlState extends State<SlidingSegmentedControl> {
 
   /// 文字层与手势层。透明 Material 必须叠在指示器**上面**：涟漪画在它所属
   /// Material 的表面上，放在下面会被不透明的指示器整个挡住。
-  Widget _buildSegments(ColorScheme cs, TextTheme textTheme) {
+  Widget _buildSegments(ColorScheme cs, TextTheme textTheme, bool reduceMotion) {
     return Material(
       color: Colors.transparent,
       shape: const StadiumBorder(),
@@ -234,13 +242,14 @@ class _SlidingSegmentedControlState extends State<SlidingSegmentedControl> {
       child: Row(
         children: [
           for (var i = 0; i < _count; i++)
-            Expanded(child: _buildSegment(cs, textTheme, i)),
+            Expanded(child: _buildSegment(cs, textTheme, i, reduceMotion)),
         ],
       ),
     );
   }
 
-  Widget _buildSegment(ColorScheme cs, TextTheme textTheme, int index) {
+  Widget _buildSegment(
+      ColorScheme cs, TextTheme textTheme, int index, bool reduceMotion) {
     final segment = widget.segments[index];
     final isSelected = index == widget.selectedIndex;
     final foreground = isSelected ? cs.onPrimary : cs.onSurfaceVariant;
@@ -259,12 +268,16 @@ class _SlidingSegmentedControlState extends State<SlidingSegmentedControl> {
         child: AnimatedScale(
           // 选中段的形变由指示器那层做，两层都缩会缩两次。
           scale: (_pressedIndex == index && !isSelected) ? _kPressedScale : 1.0,
-          duration: _kPressDuration,
-          curve: Curves.easeOut,
+          duration: reduceMotion
+              ? Duration.zero
+              : M3ExpressiveMotion.kSpatialFastDuration,
+          curve: M3ExpressiveMotion.kSpatialFastCurve,
           child: TweenAnimationBuilder<Color?>(
             tween: ColorTween(end: foreground),
-            duration: _kSlideDuration,
-            curve: Curves.easeInOut,
+            duration: reduceMotion
+                ? Duration.zero
+                : M3ExpressiveMotion.kEffectsDefaultDuration,
+            curve: M3ExpressiveMotion.kEffectsDefaultCurve,
             builder: (context, color, child) => IconTheme.merge(
               data: IconThemeData(size: _kIconSize, color: color),
               child: DefaultTextStyle.merge(

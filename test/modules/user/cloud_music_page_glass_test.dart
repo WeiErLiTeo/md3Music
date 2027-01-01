@@ -20,6 +20,7 @@ import 'package:md3music/core/glass/glass_layer.dart';
 import 'package:md3music/core/glass/glass_localizations.dart';
 import 'package:md3music/core/glass/glass_mode.dart';
 import 'package:md3music/core/glass/glass_style.dart';
+import 'package:md3music/core/layout/responsive_layout.dart';
 import 'package:md3music/modules/user/cloud_capacity_card.dart';
 import 'package:md3music/modules/user/cloud_music_page.dart';
 import 'package:md3music/providers/cloud_upload_provider.dart';
@@ -34,6 +35,7 @@ import 'package:md3music/services/kugou_api/kugou_api_client.dart';
 import 'package:md3music/services/kugou_api/kugou_endpoints.dart';
 import 'package:md3music/widgets/glass/glass_controls.dart';
 import 'package:md3music/widgets/glass/glass_top_mask.dart';
+import 'package:md3music/widgets/m3e_floating_toolbar.dart';
 import 'package:md3music/widgets/song_list_item.dart';
 
 import '../../test_helpers/fake_secure_storage.dart';
@@ -519,6 +521,40 @@ void main() {
       expect(find.byTooltip('播放全部'), findsOneWidget);
       // 非玻璃态：搜索框与容量卡都不套玻璃
       expect(find.byType(prism.LiquidGlass), findsNothing);
+    });
+
+    testWidgets('多选态（液态玻璃）：底部 Vibrant 悬浮工具栏 + chrome 让位', (tester) async {
+      addTearDown(() {
+        kPrimaryChromeSuppressed.value = false;
+        kLiquidGlassEnabled.value = false;
+      });
+      await pumpDetail(tester, page: const CloudMusicPage(), glass: true);
+      // 进入多选：顶栏动作收起，底部浮出玻璃胶囊工具栏。
+      await tester.tap(find.byTooltip('多选删除'));
+      await pumpFrames(tester, frames: 30);
+      expect(kPrimaryChromeSuppressed.value, isTrue);
+      expect(find.byType(M3EFloatingToolbar), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(M3EFloatingToolbar),
+          matching: find.byType(prism.LiquidGlass),
+        ),
+        findsWidgets,
+        reason: '液态玻璃档悬浮工具栏应走 prism 玻璃胶囊与玻璃圆钮',
+      );
+      expect(find.text('已选 0 首'), findsOneWidget);
+      expect(find.byKey(const ValueKey('cloud-select-all')), findsOneWidget);
+      expect(find.byKey(const ValueKey('cloud-select-delete')), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('cloud-select-all')));
+      await pumpFrames(tester, frames: 20);
+      expect(find.text('已选 2 首'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('cloud-select-exit')));
+      await pumpFrames(tester, frames: 30);
+      expect(find.byType(M3EFloatingToolbar), findsNothing);
+      expect(kPrimaryChromeSuppressed.value, isFalse);
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('运行时翻转开关：两态即时互换', (tester) async {

@@ -7,11 +7,12 @@ import 'package:m3e_core/m3e_core.dart';
 import 'package:motor/motor.dart';
 
 import '../core/utils/app_haptics.dart';
+import 'scroll_aware_app_bar.dart';
 
 /// 本地 fork 版 [M3EPullToRefreshIndicator]（m3e_core 1.1.4 原样复制 +
-/// 一处修复），供收藏页歌单 tab 等对 touch 通知链敏感的场景使用。
+/// 若干修复），供收藏页歌单 tab 等对 touch 通知链敏感的场景使用。
 ///
-/// **修复点**：`_handleScrollNotification` 的 [OverscrollNotification] /
+/// **修复点 1**：`_handleScrollNotification` 的 [OverscrollNotification] /
 /// [ScrollUpdateNotification] 分支中，原实现遇到 `dragDetails == null`
 /// 就判定"松手"并提前结束拖拽（`_isDragging = false; _onDragEnd()`）。
 /// 本项目设备/输入管道在下拉拖动中发出的 Overscroll 通知 `dragDetails`
@@ -20,9 +21,18 @@ import '../core/utils/app_haptics.dart';
 /// 无反应"。修复为：`dragDetails == null` 时**忽略该通知、保持拖拽状态**
 /// （松手仍由 [ScrollEndNotification] 判定），距离正常累积。
 ///
-/// 其余代码与 m3e_core 1.1.4 完全一致；依赖（[M3EContainedLoadingIndicator]、
-/// [M3EMotion]、[Shapes]、[M3EHapticFeedback]、[M3EPullToRefreshStyle]、
-/// [M3EPullToRefreshController]、applyHaptic）均从 `package:m3e_core` 引入。
+/// **修复点 2（浮顶栏避让）**：模糊 / 液态玻璃档顶栏浮在 body 上
+/// （`extendBodyBehindAppBar`，body 从 y=0 铺起），原实现把指示器画在
+/// body 顶部，会被顶栏 / 毛玻璃层 / 浮层头部（页签条、筛选栏、搜索框）
+/// 遮住。浮顶栏（`appBarFloats`）下自动按 body 的
+/// `MediaQuery.padding.top - viewPadding.top`（= 顶栏 / 浮层头部总高）
+/// 把指示器改由 Stack 叠层画到顶栏下方；列表让位占位与下拉手感不变。
+/// 需要自定义头部让位（未走 `GlassFloatingHeader` 的浮层头部）时传 [topOffset]。
+///
+/// 其余代码与 m3e_core 1.1.4 完全一致（另含 W8 滚轮下拉支持）；依赖
+/// （[M3EContainedLoadingIndicator]、[M3EMotion]、[Shapes]、
+/// [M3EHapticFeedback]、[M3EPullToRefreshStyle]、[M3EPullToRefreshController]、
+/// applyHaptic）均从 `package:m3e_core` 引入。
 class M3EPullToRefreshIndicator extends StatefulWidget {
   /// Callback executed when the pull-to-refresh is triggered.
   ///
@@ -98,6 +108,15 @@ class M3EPullToRefreshIndicator extends StatefulWidget {
   /// Defaults to `0.0`.
   final double edgeOffset;
 
+  /// 指示器顶部在上方的让位高度（dp）。null 表示自动：处于浮顶栏（模糊 /
+  /// 液态玻璃档）页面时按 `MediaQuery.padding.top - viewPadding.top`
+  /// （顶栏 / `GlassFloatingHeader` 浮层头部总高）把指示器画到顶栏下方，
+  /// 其余情况为 0（经典档逐像素不变）。
+  ///
+  /// 页面有未注入 `MediaQuery` 的自定义浮层头部（如一起听页搜索框）时，
+  /// 可显式传入与列表顶部内衬同源的高度。
+  final double? topOffset;
+
   const M3EPullToRefreshIndicator({
     super.key,
     required this.onRefresh,
@@ -116,6 +135,7 @@ class M3EPullToRefreshIndicator extends StatefulWidget {
     this.maxDragMultiplier,
     this.notificationPredicate,
     this.edgeOffset = 0.0,
+    this.topOffset,
   });
 
   @override
@@ -412,6 +432,22 @@ class _M3EPullToRefreshIndicatorState extends State<M3EPullToRefreshIndicator>
     }
   }
 
+  /// 浮顶栏（模糊 / 液态玻璃档）下指示器的顶部避让高度。
+  ///
+  /// 浮顶栏页面用 `extendBodyBehindAppBar`，body 铺到 y=0；Scaffold 把
+  /// 「状态栏 + 工具栏 + AppBar.bottom」总高写进 body 的
+  /// `MediaQuery.padding.top` 并清掉 `viewPadding.top`，`GlassFloatingHeader`
+  /// 再把浮层头部的实测高度追加进 `padding.top`。两者之差即顶栏与浮层头部的
+  /// 总高。非浮顶栏页 / 底部弹层里 padding 与 viewPadding 相抵（或同为 0），
+  /// 差为 0，保持原有布局。
+  double _resolveTopOffset(BuildContext context) {
+    if (!appBarFloats(context)) return 0.0;
+    final MediaQueryData? mq = MediaQuery.maybeOf(context);
+    if (mq == null) return 0.0;
+    final double inset = mq.padding.top - mq.viewPadding.top;
+    return inset > 0 ? inset : 0.0;
+  }
+
   @override
   Widget build(BuildContext context) {
     final style = widget.style;
@@ -477,6 +513,61 @@ class _M3EPullToRefreshIndicatorState extends State<M3EPullToRefreshIndicator>
       );
     }
 
+    final double topOffset = widget.topOffset ?? _resolveTopOffset(context);
+    final bool overlayIndicator = topOffset > 0.0;
+
+    final Widget indicator = ClipRect(
+      child: Center(
+        child: OverflowBox(
+          minWidth: 0.0,
+          maxWidth: double.infinity,
+          minHeight: 0.0,
+          maxHeight: double.infinity,
+          child: Opacity(
+            opacity: visualProgress,
+            child: Transform.scale(
+              scale: 0.6 + (0.4 * visualProgress),
+              child: containerWidget,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    Widget content = Column(
+      children: [
+        if (widget.edgeOffset > 0) SizedBox(height: widget.edgeOffset),
+        if (headerHeight > 0.5)
+          SizedBox(
+            height: headerHeight,
+            width: double.infinity,
+            // 浮顶栏下指示器改由 Stack 叠层画到顶栏下方（见下），这里只保留
+            // 下拉推挤占位，列表让位手感不变。
+            child: overlayIndicator ? null : indicator,
+          ),
+        Expanded(child: widget.child),
+      ],
+    );
+
+    if (overlayIndicator) {
+      // Stack 必须常驻（只增减 Positioned 子项）：索引 0 的 Column 保持同类型
+      // 复用，避免下拉途中切换子树类型重建滚动视图、丢手势状态。
+      content = Stack(
+        fit: StackFit.passthrough,
+        children: [
+          content,
+          if (headerHeight > 0.5)
+            Positioned(
+              top: widget.edgeOffset + topOffset,
+              left: 0,
+              right: 0,
+              height: headerHeight,
+              child: IgnorePointer(child: indicator),
+            ),
+        ],
+      );
+    }
+
     return NotificationListener<ScrollNotification>(
       onNotification: (notification) {
         _handleScrollNotification(notification);
@@ -487,34 +578,7 @@ class _M3EPullToRefreshIndicatorState extends State<M3EPullToRefreshIndicator>
       child: Listener(
         behavior: HitTestBehavior.opaque,
         onPointerSignal: _handlePointerSignal,
-        child: Column(
-          children: [
-            if (widget.edgeOffset > 0) SizedBox(height: widget.edgeOffset),
-            if (headerHeight > 0.5)
-              SizedBox(
-                height: headerHeight,
-                width: double.infinity,
-                child: ClipRect(
-                  child: Center(
-                    child: OverflowBox(
-                      minWidth: 0.0,
-                      maxWidth: double.infinity,
-                      minHeight: 0.0,
-                      maxHeight: double.infinity,
-                      child: Opacity(
-                        opacity: visualProgress,
-                        child: Transform.scale(
-                          scale: 0.6 + (0.4 * visualProgress),
-                          child: containerWidget,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            Expanded(child: widget.child),
-          ],
-        ),
+        child: content,
       ),
     );
   }

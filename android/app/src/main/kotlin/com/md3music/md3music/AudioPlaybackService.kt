@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
+import android.content.ComponentCallbacks2
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -2730,6 +2731,7 @@ class AudioPlaybackService : Service() {
             // 适配 CarWith：headless 引擎同样要能读连接态/车机深浅色（主题跟随、
             // 歌词心跳都靠 Dart 侧这条通道取快照），与 MainActivity 用同一注册函数。
             CarWithState.register(engine, applicationContext)
+            CarProjectionGuard.register(engine, applicationContext)
             // 魅族状态栏歌词：headless 引擎同样需要，否则后台切歌时收不到歌词行推送
             FlymeLyricBridge.registerChannel(engine, applicationContext)
             restoreLyriconStateIfNeeded()
@@ -3151,8 +3153,13 @@ class AudioPlaybackService : Service() {
     }
 
     /// v69：推进「会话身份账本」——showNotification 与 FGS 被拒兜底分支共用同一口径。
-    /// 仅真换歌（mediaId 非空且变化）才自增代次并清 lyric 缓存；随后缓存稳定歌曲元数据
+    /// 仅真换歌（mediaId 非空且变化）才推进代次并清 lyric 缓存；随后缓存稳定歌曲元数据
     /// （originalTitle/originalArtist/lastArtUrl，蓝牙歌词不能覆盖此处）。返回推进后的代次。
+    /// v71：代次改为向 fork 的进程级单调分配器领取（`AudioPlayer.nextSessionMetadataGeneration`）。
+    /// 硬规则：**禁止 Service 实例内自增**——AudioPlayer/latest 水位随 FlutterEngine 进程内常驻，
+    /// 而本 Service 会被 idle keepalive / 前台启动被拒 / 系统回收独立销毁重建；实例内从 0 重计
+    /// 会让新请求长期小于旧水位，被 fork 的 registerExternalMetadataGeneration 静默拒绝，
+    /// 表现为偶发不补传 MediaSession 封面，直到服务侧计数重新追平旧水位（手动切几首）才恢复。
     private fun advanceSessionIdentity(
         mediaId: String,
         title: String,
@@ -3161,7 +3168,7 @@ class AudioPlaybackService : Service() {
     ): Long {
         if (mediaId.isNotEmpty() && mediaId != originalMediaId) {
             originalMediaId = mediaId
-            metadataGeneration++
+            metadataGeneration = AudioPlayer.nextSessionMetadataGeneration()
             if (currentLyricInfoMediaId.isNotEmpty() &&
                 currentLyricInfoMediaId != mediaId) {
                 currentLyricInfo = ""
@@ -3617,6 +3624,23 @@ class AudioPlaybackService : Service() {
         mediaId.isNotEmpty() &&
             mediaId == originalMediaId &&
             generation == metadataGeneration
+
+    /**
+     * 系统内存回收回调（低内存 32 位 TV 设备内存治理）：
+     * 按级别收缩在线封面内存缓存（默认上限 16 MiB）。只移出缓存引用、不 recycle——
+     * 通知 / MediaSession 可能仍引用同一张 Bitmap（见 coverMemoryCache 注释）；
+     * 缓存 accessOrder=true，当前播放封面是最近访问项，会优先保留。
+     */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        val budgetBytes = when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> 2L * 1024 * 1024
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> 4L * 1024 * 1024
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> 8L * 1024 * 1024
+            else -> return
+        }
+        coverMemoryCache.trimTo(budgetBytes)
+    }
 
     override fun onDestroy() {
         if (activeInstance === this) activeInstance = null

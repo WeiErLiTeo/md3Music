@@ -76,6 +76,25 @@ void main() {
       await tester.pumpAndSettle();
       expect(_thumbAlignment(tester), const Alignment(1, 0));
     });
+    testWidgets('减弱动态效果时指示器与按压动画时长归零（P2-3）', (tester) async {
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(disableAnimations: true),
+          child: _host(selectedIndex: 0, onSelected: (_) {}),
+        ),
+      );
+      expect(
+        tester.widget<AnimatedAlign>(find.byType(AnimatedAlign)).duration,
+        Duration.zero,
+      );
+      expect(
+        tester.widget<AnimatedScale>(
+          find.byType(AnimatedScale).first,
+        ).duration,
+        Duration.zero,
+      );
+    });
+
     testWidgets('实色轨道上的标签不跟随全局文字阴影', (tester) async {
       final base = ThemeData();
       const shadows = [Shadow(blurRadius: 4, offset: Offset(0, 1))];

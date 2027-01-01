@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:md3music/widgets/apple_lyrics/apple_lyrics_view.dart';
@@ -25,6 +26,9 @@ void main() {
     List<LyricLine> testLines = const [],
     bool doubleTapToJump = false,
     ValueChanged<List<LyricLine>>? onShareSelection,
+    int currentTimeMs = 0,
+    bool isPlaying = false,
+    ValueListenable<Duration>? positionListenable,
   }) async {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(
@@ -37,7 +41,9 @@ void main() {
               height: 600,
               child: AppleLyricsView(
                 lines: testLines.isEmpty ? lines : testLines,
-                currentTimeMs: 0,
+                currentTimeMs: currentTimeMs,
+                isPlaying: isPlaying,
+                positionListenable: positionListenable,
                 doubleTapToJump: doubleTapToJump,
                 onShareSelection: onShareSelection,
               ),
@@ -345,6 +351,246 @@ void main() {
       await tester.pump(const Duration(milliseconds: 1000));
 
       expect(clipboardText, 'Main line\n主行翻译');
+    });
+
+    testWidgets('开启翻译且播放中长按复制：选择期预启动不得改写回弹目标行', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      await LyricPreferences.instance.setShowTranslation(true);
+      await LyricPreferences.instance.setStaggerFromCurrentLine(false);
+      addTearDown(() => LyricPreferences.instance.reset());
+
+      final transLines = <LyricLine>[
+        for (int i = 0; i < 12; i++)
+          LyricLine(
+            startTime: i * 2000,
+            duration: 2000,
+            text: '第${i + 1}行',
+            translation: '第${i + 1}行翻译',
+          ),
+      ];
+      final pos = ValueNotifier<Duration>(const Duration(milliseconds: 1400));
+      addTearDown(() => pos.dispose());
+      await pumpView(
+        tester,
+        testLines: transLines,
+        currentTimeMs: 1400,
+        isPlaying: true,
+        positionListenable: pos,
+      );
+      mockClipboardAndToast(tester);
+
+      final dynamic state = tester.state(find.byType(AppleLyricsView));
+      expect(state.currentLineIndexForTest, 0);
+      final settledTarget = state.scrollTargetForTest as double;
+
+      // 长按行 0 进入选择模式后，播放推进到下一行（startTime=2000）的预启动窗口内，
+      // 但未真正切行（currentLineIndex 仍为 0）。
+      await tester.longPressAt(lineZeroCenter(tester));
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(selectionOf(tester).isActive, isTrue);
+      expect(state.currentLineIndexForTest, 0);
+
+      pos.value = const Duration(milliseconds: 1800);
+      for (int i = 0; i < 20; i++) {
+        pos.value = Duration(milliseconds: 1800 + i * 3);
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(state.currentLineIndexForTest, 0, reason: '播放位置尚未跨到下一行');
+
+      await tester.tap(find.text('复制歌词'));
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(selectionOf(tester).isActive, isFalse);
+      expect(
+        state.scrollTargetForTest as double,
+        closeTo(settledTarget, 2.0),
+        reason: '退出复制界面必须回到当前行目标，不能被选择期的下一行预启动改写',
+      );
+
+      for (int i = 0; i < 60; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(state.scrollPosYForTest as double, closeTo(settledTarget, 2.0));
+
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets('长按识别期间歌词滚动/行高变化：仍选中按下瞬间那行，选择期画面静止', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      await LyricPreferences.instance.setShowTranslation(true);
+      addTearDown(() => LyricPreferences.instance.reset());
+
+      final transLines = <LyricLine>[
+        for (int i = 0; i < 16; i++)
+          LyricLine(
+            startTime: i * 2000,
+            duration: 2000,
+            text: 'Line ${i + 1}',
+            translation: '翻译 ${i + 1}',
+          ),
+      ];
+      final pos = ValueNotifier<Duration>(const Duration(milliseconds: 4000));
+      addTearDown(() => pos.dispose());
+      await pumpView(
+        tester,
+        testLines: transLines,
+        currentTimeMs: 4000,
+        isPlaying: true,
+        positionListenable: pos,
+      );
+      mockClipboardAndToast(tester);
+
+      final dynamic state = tester.state(find.byType(AppleLyricsView));
+      expect(state.currentLineIndexForTest, 2);
+
+      // 手指按下行 2 中心（此时长按识别还没触发，处于 500ms 时限内）。
+      final viewTop = tester.getTopLeft(find.byType(AppleLyricsView)).dy;
+      final line2Top = state.lineScreenYForTest(2) as double;
+      final line2H = state.lineHeightForTest(2) as double;
+      final pressGlobal = Offset(
+        tester.getCenter(find.byType(AppleLyricsView)).dx,
+        viewTop + line2Top + line2H / 2,
+      );
+      final gesture = await tester.startGesture(pressGlobal);
+
+      // 按住不放期间播放推进一行 + 弹簧尚未到位，行 2 在 500ms 内向上移开原位。
+      pos.value = const Duration(milliseconds: 6050);
+      for (int i = 0; i < 40; i++) {
+        pos.value = Duration(milliseconds: 6050 + i * 2);
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await gesture.up();
+      await tester.pump(const Duration(milliseconds: 16));
+
+      expect(selectionOf(tester).isActive, isTrue);
+      expect(selectionOf(tester).anchorIndex, 2,
+          reason: '应选中手指刚按下时的第 3 行，而不是按旧屏幕坐标命中到的偏下行');
+
+      // 选择期间滚动位置保持静止（既有契约：画面冻结供逐行选择）
+      final frozenPosY = state.scrollPosYForTest as double;
+      for (int i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(state.scrollPosYForTest as double, closeTo(frozenPosY, 0.01));
+
+      // 退出选择回到真实当前行的标准锚点（35% 视口高度），不残留预启动/切行污染
+      final exitLineIndex = state.currentLineIndexForTest as int;
+      expect(exitLineIndex, 3);
+      await tester.tap(find.byIcon(Icons.close));
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(selectionOf(tester).isActive, isFalse);
+      for (int i = 0; i < 90; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(
+        state.scrollPosYForTest as double,
+        closeTo(state.scrollTargetForTest as double, 0.5),
+        reason: '退出选择后滚动应收敛到当前行目标位置',
+      );
+      expect(state.scrollControllerForTest.isUserScrolling, isFalse);
+      expect(tester.takeException(), isNull);
+
+      await tester.pump(const Duration(milliseconds: 400));
+    });
+
+    testWidgets('仅当前行展开翻译时进选择：全部翻译行槽位完整预留、不重叠且按下顶位不动',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      await LyricPreferences.instance.setShowTranslation(true);
+      await LyricPreferences.instance.setAuxScope(LyricAuxScope.currentLine);
+      addTearDown(() => LyricPreferences.instance.reset());
+
+      final transLines = <LyricLine>[
+        for (int i = 0; i < 20; i++)
+          LyricLine(
+            startTime: i * 2000,
+            duration: 2000,
+            text: 'Lyric line ${i + 1}',
+            translation: '第 ${i + 1} 行翻译文本',
+          ),
+      ];
+      final pos = ValueNotifier<Duration>(const Duration(milliseconds: 4000));
+      addTearDown(() => pos.dispose());
+      await pumpView(
+        tester,
+        testLines: transLines,
+        currentTimeMs: 4000,
+        isPlaying: true,
+        positionListenable: pos,
+      );
+
+      final dynamic state = tester.state(find.byType(AppleLyricsView));
+      // 长按行 3（非当前行，普通模式下翻译收起、槽位里没有翻译空间）
+      final viewTop = tester.getTopLeft(find.byType(AppleLyricsView)).dy;
+      final line3TopBefore = state.lineScreenYForTest(3) as double;
+      final line3NormalH = state.lineHeightForTest(3) as double;
+      await tester.longPressAt(Offset(
+        tester.getCenter(find.byType(AppleLyricsView)).dx,
+        viewTop + line3TopBefore + line3NormalH / 2,
+      ));
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(selectionOf(tester).isActive, isTrue);
+      expect(selectionOf(tester).anchorIndex, 3);
+
+      // 关键：在「仅当前行」副行尚未通过动画展开的第一帧就校验槽位，
+      // 不能依赖强制 allLines 动画跑完才腾位置（过渡期内盒子和副行已按全高绘制）。
+      void expectSlotsConsistent() {
+        for (int i = 1; i <= 6; i++) {
+          final selH = state.selectionSlotHeightForTest(i) as double;
+          final mainH = state.lineHeightForTest(i) as double;
+          expect(selH, greaterThan(mainH + 20),
+              reason: '行 $i 带翻译，选择态槽位必须含完整翻译高度（不依赖普通态展开进度）');
+          final nextTop = state.lineScreenYForTest(i + 1) as double;
+          final curTop = state.lineScreenYForTest(i) as double;
+          expect(nextTop - curTop, greaterThanOrEqualTo(selH - 0.5),
+              reason: '行 $i 与行 ${i + 1} 的槽位区间不得重叠');
+        }
+      }
+
+      expectSlotsConsistent();
+      expect(state.lineScreenYForTest(3) as double, closeTo(line3TopBefore, 2.0),
+          reason: '进入选择后按下行顶位置不得跳动');
+
+      // 动画展开结束后仍保持一致
+      for (int i = 0; i < 60; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expectSlotsConsistent();
+
+      // 命中测试与选择槽位一致：每行槽内多点都命中本行，不串到相邻行
+      for (int i = 1; i <= 6; i++) {
+        final localTop = state.lineScreenYForTest(i) as double;
+        final selH = state.selectionSlotHeightForTest(i) as double;
+        expect(state.hitTestLineAtForTest(localTop + selH * 0.25), i);
+        expect(state.hitTestLineAtForTest(localTop + selH * 0.75), i);
+      }
+
+      // 找一个中心落在视口中段（避开顶栏/底栏覆盖）的非锚点行做一次真实点选
+      var tapLine = -1;
+      for (int i = 1; i <= 8; i++) {
+        if (i == 3) continue;
+        final top = state.lineScreenYForTest(i) as double;
+        final h = state.selectionSlotHeightForTest(i) as double;
+        final centerLocal = top + h / 2;
+        if (centerLocal > 120 && centerLocal < 480) {
+          tapLine = i;
+          break;
+        }
+      }
+      expect(tapLine, greaterThan(0), reason: '应存在位于视口中段的可见翻译行供点选');
+      final tapTop = state.lineScreenYForTest(tapLine) as double;
+      final tapH = state.selectionSlotHeightForTest(tapLine) as double;
+      await tester.tapAt(Offset(
+        tester.getCenter(find.byType(AppleLyricsView)).dx,
+        viewTop + tapTop + tapH / 2,
+      ));
+      for (int i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(selectionOf(tester).selected.contains(tapLine), isTrue,
+          reason: '点击选择态 index $tapLine 中心应准确命中并选中它');
+
+      await tester.pump(const Duration(milliseconds: 400));
     });
 
     testWidgets('副行显示范围不影响复制（仅当前行下仍复制所有行翻译）', (tester) async {

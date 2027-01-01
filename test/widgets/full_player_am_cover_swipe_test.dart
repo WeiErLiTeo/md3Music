@@ -311,4 +311,22 @@ void main() {
       await tearDownPlayer(tester);
     }
   });
+
+  testWidgets('封面 40° 斜下拖拽不误触切歌，也不切页签', (tester) async {
+    await pumpAmPlayer(tester, songs: [_song(0), _song(1), _song(2)]);
+    try {
+      expect(find.byType(CoverFlipCrossfade), findsOneWidget);
+      // (-200, +168) ≈ 40° 斜下：超过 30° 归竖向，不进入翻转切歌路径；
+      // 本 host 的路由不是 DraggablePlayerRoute，下拉收起早返回，页签也不被抢。
+      await tester.drag(find.byType(CoverFlipCrossfade), const Offset(-200, 168));
+      for (var i = 0; i < 12; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(player.currentSong?.id, 'am-swipe-0');
+      expect(player.currentIndex, 0);
+      expect(playerTabIndex.value, 1);
+    } finally {
+      await tearDownPlayer(tester);
+    }
+  });
 }

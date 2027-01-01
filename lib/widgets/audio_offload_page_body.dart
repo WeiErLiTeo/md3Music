@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:dpad/dpad.dart';
 import 'package:flutter/material.dart';
+import 'package:m3e_core/m3e_core.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
@@ -244,11 +245,7 @@ class _AudioOffloadPageBodyState extends State<AudioOffloadPageBody> {
               FilledButton.tonalIcon(
                 onPressed: _probeBusy || !_svc.userEnabled ? null : _reprobe,
                 icon: _probeBusy
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
+                    ? const M3ECircularProgressIndicator(size: 16, strokeWidth: 2)
                     : const Icon(Icons.radar_outlined, size: 18),
                 label: Text(_probeBusy ? '探测中…' : '重新探测'),
               ),

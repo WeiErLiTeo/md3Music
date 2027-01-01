@@ -214,7 +214,7 @@ class _AudiobookFreeLibraryPageState extends State<AudiobookFreeLibraryPage> {
       if (_firstLoading) {
         return Padding(
           padding: EdgeInsets.only(top: topInset),
-          child: const Center(child: CircularProgressIndicator()),
+          child: const Center(child: M3ELoadingIndicator()),
         );
       }
       if (albums.isEmpty) {
@@ -239,11 +239,10 @@ class _AudiobookFreeLibraryPageState extends State<AudiobookFreeLibraryPage> {
                               return const Padding(
                                 padding: EdgeInsets.symmetric(vertical: 16),
                                 child: Center(
-                                  child: SizedBox(
-                                    width: 20,
-                                    height: 20,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
+                                  child: M3ELoadingIndicator(
+                                    constraints: BoxConstraints.tightFor(
+                                      width: 20,
+                                      height: 20,
                                     ),
                                   ),
                                 ),

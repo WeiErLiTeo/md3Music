@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/build_flags.dart';
 import '../../widgets/glass/glass_controls.dart';
 
 /// 本地音乐「文件夹」页的多选工具条状态：是否多选 / 选中集合 / 移除进行中。
@@ -154,6 +155,9 @@ class FoldersToolbarActions extends StatelessWidget {
             onPressed: controller.removing ? null : controller.toggleSelecting,
           );
         }
+        // 非 TV：多选态由页面底部 Vibrant 悬浮工具栏承载（已选 N 项 / 全选 /
+        // 移除所选 / 退出），顶栏不再重复一排按钮；TV 遥控器不接浮栏，原样保留。
+        if (!kTvBuild) return const SizedBox.shrink();
         final bool all = controller.allSelected;
         return Row(
           mainAxisSize: MainAxisSize.min,

@@ -9,6 +9,7 @@ import 'package:provider/provider.dart';
 import '../../core/glass/glass_mode.dart';
 import '../../core/glass/glass_style.dart';
 import '../../core/layout/glass_dock_raise.dart';
+import '../../core/theme/ios_motion.dart';
 import '../../core/layout/ime_collapse.dart';
 import '../../core/navigation/predictive_back_transition_builder.dart';
 import '../../main.dart' show appNavigatorKey;
@@ -455,19 +456,21 @@ class _GlassSheetPane extends StatelessWidget {
             // 路由动画值，避免面板提交首帧跳回原位再重播下落。
             final double v = 1.0 - gestureProgress;
             // 位移：预测性返回走整屏线性跟手（无固定 140dp 回弹曲线）；内部
-            // 拖拽走 1:1 线性；其余（入场/松手弹回）走 easeOut。
+            // 拖拽走 1:1 线性；其余（入场/松手弹回）走 glass 门控的 iOS smooth
+            // 弹簧（非玻璃逐值回落 easeOut）。
+            final Curve easeOut = iosGlassGatedCurve(Curves.easeOut);
             final double slide;
             if (predictive) {
               slide = (1 - v.clamp(0.0, 1.0)) * mq.size.height;
             } else if (isDragging) {
               slide = (1 - v) * 600.0;
             } else {
-              final double eased = Curves.easeOut.transform(v.clamp(0.0, 1.0));
+              final double eased = easeOut.transform(v.clamp(0.0, 1.0));
               slide = (1 - eased) * 140.0;
             }
             final double fade = predictive
                 ? 1.0
-                : Curves.easeOut.transform(v.clamp(0.0, 1.0));
+                : easeOut.transform(v.clamp(0.0, 1.0));
             return Transform.translate(
               offset: Offset(0, slide),
               child: prism.LiquidGlassFade(

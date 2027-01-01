@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:m3e_core/m3e_core.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -330,11 +331,7 @@ class _PlaylistEditDialogState extends State<_PlaylistEditDialog> {
         FilledButton(
           onPressed: _saving ? null : _save,
           child: _saving
-              ? const SizedBox(
-                  width: 20,
-                  height: 20,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
+              ? const M3ECircularProgressIndicator(size: 20, strokeWidth: 2)
               : const Text('保存'),
         ),
       ],
@@ -371,13 +368,10 @@ class _PlaylistEditDialogState extends State<_PlaylistEditDialog> {
                       radius: 14,
                       backgroundColor: cs.primary,
                       child: _uploadingCover
-                          ? SizedBox(
-                              width: 14,
-                              height: 14,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: cs.onPrimary,
-                              ),
+                          ? M3ECircularProgressIndicator(
+                              size: 14,
+                              strokeWidth: 2,
+                              color: cs.onPrimary,
                             )
                           : Icon(Icons.camera_alt, size: 15, color: cs.onPrimary),
                     ),

@@ -75,9 +75,11 @@ class DiscoverSectionFadeSwap extends StatelessWidget {
                           child: Padding(
                             padding: const EdgeInsets.symmetric(
                                 vertical: AppSpacing.xs),
+                            // 与真实内容 _SectionBlock 标题同规格（P2-2：
+                            // baseline headlineSmall），骨架与内容交叉淡入时不跳字。
                             child: Text(
                               title,
-                              style: tt.titleMedium
+                              style: tt.headlineSmall
                                   ?.copyWith(fontWeight: FontWeight.w600),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,

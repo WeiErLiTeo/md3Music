@@ -12,6 +12,7 @@ import '../../core/build_flags.dart';
 import '../../core/glass/glass_mode.dart';
 import '../../core/glass/glass_style.dart';
 import '../../core/layout/page_layout.dart';
+import '../../core/layout/responsive_layout.dart';
 import '../../core/remote/tv_sheet_focus.dart';
 import '../../core/theme/app_dimens.dart';
 import '../../core/utils/app_text_context_menu.dart';
@@ -31,6 +32,7 @@ import '../../widgets/glass/glass_controls.dart';
 import '../../widgets/glass/glass_dialog.dart';
 import '../../widgets/glass/glass_sheet.dart';
 import '../../widgets/md3_pull_to_refresh.dart';
+import '../../widgets/m3e_floating_toolbar.dart';
 import '../../widgets/glass_floating_header.dart';
 import '../../widgets/song_list_item.dart';
 import '../player/secondary_mini_player.dart';
@@ -54,6 +56,24 @@ class _CloudMusicPageState extends State<CloudMusicPage> {
   /// 批量删除多选模式：true 时列表进入勾选态（按当前过滤列表下标选中）。
   bool _isSelectMode = false;
   final Set<int> _selectedIndices = {};
+
+  /// 是否由本页持有「底部 chrome 让位」开关（见 [kPrimaryChromeSuppressed]）。
+  bool _holdsChromeSuppression = false;
+
+  /// 多选态 ↔ 底部 chrome 让位：非 TV 多选时隐藏二级迷你播放器并释放底部
+  /// 预留，把底部让给 Vibrant 悬浮工具栏。
+  void _syncSelectChromeSuppressed() {
+    final bool want = !kTvBuild && _isSelectMode;
+    if (want == _holdsChromeSuppression) return;
+    _holdsChromeSuppression = want;
+    kPrimaryChromeSuppressed.value = want;
+  }
+
+  void _releaseChromeSuppression() {
+    if (!_holdsChromeSuppression) return;
+    _holdsChromeSuppression = false;
+    kPrimaryChromeSuppressed.value = false;
+  }
 
   /// 云盘已用容量（按列表条目 filesize 求和）与云端歌曲总数。
   int _usedBytes = 0;
@@ -86,6 +106,8 @@ class _CloudMusicPageState extends State<CloudMusicPage> {
     _refreshDebounce?.cancel();
     _searchController.dispose();
     _tvUploadMenuFirstNode.dispose();
+    // 页面卸载必须放开底部 chrome 让位，避免后续页面的播放器被全局开关藏掉。
+    _releaseChromeSuppression();
     super.dispose();
   }
 
@@ -659,23 +681,31 @@ class _CloudMusicPageState extends State<CloudMusicPage> {
       // 五件套统一走 [glassAppBar]；本页顶栏没有 bottom，遮罩铺满整条栏。
       appBar: glassAppBar(
         context,
-        leading: glassBackLeading(context),
+        // 多选态：返回键先退出多选（非 TV 顶栏不再挤动作按钮，计数与动作在
+        // 底部 Vibrant 悬浮工具栏；TV 保留原顶栏路径）。
+        leading: _isSelectMode
+            ? AppBackButton(onPressed: _exitSelectMode)
+            : glassBackLeading(context),
         title: Text(
-          _isSelectMode ? '已选 ${_selectedIndices.length} 首' : '云盘音乐',
+          kTvBuild && _isSelectMode
+              ? '已选 ${_selectedIndices.length} 首'
+              : '云盘音乐',
         ),
         actions: _isSelectMode
-            ? [
-                AppIconButton(
-                  tooltip: '全选',
-                  icon: const Icon(Icons.select_all),
-                  onPressed: _toggleSelectAll,
-                ),
-                AppIconButton(
-                  tooltip: '取消',
-                  icon: const Icon(Icons.close),
-                  onPressed: _exitSelectMode,
-                ),
-              ]
+            ? (kTvBuild
+                  ? [
+                      AppIconButton(
+                        tooltip: '全选',
+                        icon: const Icon(Icons.select_all),
+                        onPressed: _toggleSelectAll,
+                      ),
+                      AppIconButton(
+                        tooltip: '取消',
+                        icon: const Icon(Icons.close),
+                        onPressed: _exitSelectMode,
+                      ),
+                    ]
+                  : const <Widget>[])
             : [
                 AppIconButton(
                   tooltip: '多选删除',
@@ -689,9 +719,11 @@ class _CloudMusicPageState extends State<CloudMusicPage> {
                 ),
               ],
       ),
-      body: ContentWidth(
-        child: SecondaryMiniPlayerHost(
-          child: _isLoading
+      body: Stack(
+        children: [
+          ContentWidth(
+            child: SecondaryMiniPlayerHost(
+              child: _isLoading
               ? const Center(child: M3ELoadingIndicator())
               : _error != null
               ? _buildError()
@@ -711,29 +743,39 @@ class _CloudMusicPageState extends State<CloudMusicPage> {
                     children: [_buildEmpty()],
                   ),
                 )
-              : Md3PullToRefresh(
-                  onRefresh: () => _loadCloudSongs(showLoading: false),
+              : floats
+              ? GlassFloatingHeader(
+                  // 内衬在**页面 context** 算好传进去：组件在 body 内读
+                  // `viewPadding.top` 会被 Scaffold 清成 0，少一整个
+                  // 状态栏高度（实测 56 而非 80）。
+                  topInset: glassTopContentInset(context),
                   // 头部（上传横幅 / 容量卡 / 计数行 / 搜索框）在玻璃态**浮**在
                   // 列表之上：占位时列表从头部下方才开始，玻璃背后永远是空白的
                   // 页面底，内容透不出来（真机反馈「底下无法透过内容」）。
                   // 浮层实现见 [GlassFloatingHeader]（全仓统一）。
-                  child: floats
-                      ? GlassFloatingHeader(
-                          // 内衬在**页面 context** 算好传进去：组件在 body 内读
-                          // `viewPadding.top` 会被 Scaffold 清成 0，少一整个
-                          // 状态栏高度（实测 56 而非 80）。
-                          topInset: glassTopContentInset(context),
-                          header: _buildHeaderStack(glass),
-                          child: _buildSongList(glass),
-                        )
-                      : Column(
-                          children: [
-                            _buildHeaderStack(glass),
-                            Expanded(child: _buildSongList(glass)),
-                          ],
-                        ),
+                  header: _buildHeaderStack(glass),
+                  // 下拉刷新必须放在 GlassFloatingHeader 子树内：让 ambient
+                  // MediaQuery.padding.top 带上浮层头部实测高度，浮顶栏 / 毛玻璃
+                  // 档下的刷新指示器才会避让到头部的下方（放在外面只读到顶栏高，
+                  // 指示器会压在头部上）。
+                  child: Md3PullToRefresh(
+                    onRefresh: () => _loadCloudSongs(showLoading: false),
+                    child: _buildSongList(glass),
+                  ),
+                )
+              : Md3PullToRefresh(
+                  onRefresh: () => _loadCloudSongs(showLoading: false),
+                  child: Column(
+                    children: [
+                      _buildHeaderStack(glass),
+                      Expanded(child: _buildSongList(glass)),
+                    ],
+                  ),
                 ),
-        ),
+            ),
+          ),
+          if (!kTvBuild && _isSelectMode) _buildSelectToolbar(),
+        ],
       ),
     );
   }
@@ -792,7 +834,8 @@ class _CloudMusicPageState extends State<CloudMusicPage> {
     return Column(
       children: [
         Expanded(child: list),
-        if (_isSelectMode) _buildSelectActionBar(),
+        // TV 保留旧底部按钮；非 TV 走页面底部的 Vibrant 悬浮工具栏。
+        if (kTvBuild && _isSelectMode) _buildSelectActionBar(),
       ],
     );
   }
@@ -807,6 +850,7 @@ class _CloudMusicPageState extends State<CloudMusicPage> {
       _isSelectMode = true;
       _selectedIndices.clear();
     });
+    _syncSelectChromeSuppressed();
   }
 
   /// 退出多选模式并清空选中。
@@ -815,6 +859,7 @@ class _CloudMusicPageState extends State<CloudMusicPage> {
       _isSelectMode = false;
       _selectedIndices.clear();
     });
+    _syncSelectChromeSuppressed();
   }
 
   /// 切换某一下标的选中状态。
@@ -880,7 +925,56 @@ class _CloudMusicPageState extends State<CloudMusicPage> {
     );
   }
 
-  /// 多选模式底部操作栏：删除所选。
+  /// 多选态 Vibrant 悬浮工具栏（非 TV）：已选 N 首 + 全选 / 删除所选 + 主操作
+  /// 「退出」；左右 16、底 = 手势条净空 + 12。玻璃开时由 [M3EFloatingToolbar]
+  /// 内部换 prism 玻璃胶囊与玻璃圆钮。
+  Widget _buildSelectToolbar() {
+    final int total = _filteredSongs.length;
+    final int selectedCount = _selectedIndices.length;
+    final bool allSelected = total > 0 && selectedCount == total;
+    return Positioned(
+      left: AppSpacing.lg,
+      right: AppSpacing.lg,
+      bottom: MediaQuery.viewPaddingOf(context).bottom + AppSpacing.md,
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 480),
+          child: M3EFloatingToolbar(
+            label: '已选 $selectedCount 首',
+            primaryLabel: '退出',
+            primaryIcon: Icons.close,
+            primaryTooltip: '退出多选',
+            primaryKey: const ValueKey('cloud-select-exit'),
+            onPrimary: _exitSelectMode,
+            actions: <M3EFloatingToolbarAction>[
+              M3EFloatingToolbarAction(
+                icon: allSelected ? Icons.deselect : Icons.select_all,
+                tooltip: allSelected ? '取消全选' : '全选',
+                widgetKey: const ValueKey('cloud-select-all'),
+                onPressed: total == 0 ? null : _toggleSelectAll,
+              ),
+              M3EFloatingToolbarAction(
+                icon: Icons.delete_outline,
+                tooltip: '删除所选',
+                destructive: true,
+                widgetKey: const ValueKey('cloud-select-delete'),
+                onPressed: selectedCount == 0
+                    ? null
+                    : () {
+                        final songs = _selectedIndices
+                            .map((i) => _filteredSongs[i])
+                            .toList();
+                        _confirmDelete(songs);
+                      },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 多选模式底部操作栏（仅 TV 保留旧路径）：删除所选。
   Widget _buildSelectActionBar() {
     final colorScheme = Theme.of(context).colorScheme;
     return SafeArea(

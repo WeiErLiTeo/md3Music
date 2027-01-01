@@ -33,8 +33,8 @@ enum AccompanySource {
 
   /// 设置项副标题。
   String get description => switch (this) {
-    AccompanySource.online => '酷狗匹配这首歌的伴奏曲目（纯伴奏，原曲静音）',
-    AccompanySource.onDevice => '本机实时分离人声与伴奏（需模型，仅 Android）',
+    AccompanySource.online => '酷狗匹配的伴奏曲目',
+    AccompanySource.onDevice => '本机实时分离人声与伴奏',
   };
 
   /// 从持久化字符串解析；无法识别时回退 [online]（老数据/损坏值）。

@@ -1,5 +1,6 @@
 import 'package:dpad/dpad.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:m3e_core/m3e_core.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 
@@ -308,11 +309,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
               padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
             ),
             child: _saving
-                ? const SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
+                ? const M3ECircularProgressIndicator(size: 20, strokeWidth: 2)
                 : const Text('保存'),
           ),
         ],
@@ -343,13 +340,10 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
                 radius: 14,
                 backgroundColor: cs.primary,
                 child: _uploadingAvatar
-                    ? SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: cs.onPrimary,
-                        ),
+                    ? M3ECircularProgressIndicator(
+                        size: 14,
+                        strokeWidth: 2,
+                        color: cs.onPrimary,
                       )
                     : Icon(Icons.camera_alt, size: 15, color: cs.onPrimary),
               ),

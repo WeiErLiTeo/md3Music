@@ -50,7 +50,7 @@ Future<int> waitUntilEntrySettled(
 ///
 /// 背景：二级态上报已推迟到进场转场收敛（`ResponsiveShellState
 /// ._scheduleDepthReport` 的转场闸门，为了让框架 Hero 飞行期间 Tab 栈高度恒定），
-/// 底栏收起动画（[kBottomChromeToggleDuration]，约 260ms）恰好在转场结束时启动；
+/// 底栏收起动画（[kBottomChromeToggleDuration]，约 500ms）恰好在转场结束时启动；
 /// 列表加载若在 [waitUntilEntrySettled] 后立刻开跑，正好撞上收起动画
 /// （真机反馈：进歌单详情，列表首屏构建让底栏收起掉帧）。
 ///

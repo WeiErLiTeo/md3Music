@@ -116,6 +116,37 @@ void main() {
     );
   });
 
+  for (final (int index, String label) in <(int, String)>[
+    (0, '上一首'),
+    (2, '下一首'),
+  ]) {
+    testWidgets('AM 传输簇：点击$label 的实心切歌动画不再连坐同页兄弟重绘', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        host(
+          AMTransportControls(
+            isPlaying: false,
+            onPrevious: () {},
+            onPlayPause: () {},
+            onNext: () {},
+          ),
+        ),
+      );
+
+      final int paints = await tapsAndCount(
+        tester,
+        find.byType(IconButton).at(index),
+      );
+
+      expect(
+        paints,
+        lessThanOrEqualTo(1),
+        reason: '$label 的按压水波与实心切歌形变必须锁在传输簇自己的重绘边界内',
+      );
+    });
+  }
+
   testWidgets('MD3 传输行自带重绘边界', (tester) async {
     await tester.pumpWidget(
       host(

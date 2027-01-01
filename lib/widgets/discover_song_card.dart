@@ -9,6 +9,7 @@ import 'package:provider/provider.dart';
 
 import '../core/build_flags.dart';
 import '../core/theme/app_dimens.dart';
+import '../core/theme/motion_constants.dart';
 import '../core/utils/app_haptics.dart';
 import '../core/utils/artwork_color_extractor.dart';
 import '../data/models/song.dart';
@@ -561,7 +562,8 @@ class _HeroActionBar extends StatelessWidget {
 /// 带按压反馈的操作按钮段（播放 / 收藏）。
 ///
 /// 反馈三层，参考深色模式控件的观感：
-/// 1. **缩放**：按下 0.96、松手回弹（120ms easeOut / 180ms 回弹）；
+/// 1. **缩放**：按下 0.96、松手回弹（交互弹簧 kSpatialFast，P2-3：stiffness 800 /
+///    阻尼比 0.6，按下与回弹同一根 350ms SpringCurve，松手自带轻微过冲）；
 /// 2. **提亮**：按下时叠一层 onPrimary 12% 的白，暗色主题下尤其明显；
 /// 3. **水波**：InkWell 自带 splash（用 clip 保持胶囊圆角）。
 ///
@@ -592,11 +594,15 @@ class _DiscoverPressableSegmentState extends State<DiscoverPressableSegment> {
     final colorScheme = Theme.of(context).colorScheme;
     const height = _HeroActionBar._height;
     final radius = BorderRadius.circular(height / 2);
+    // 卡片按压走交互弹簧（P2-3）：kSpatialFast 350ms；减弱动态效果时直落终态。
+    final bool reduceMotion = MediaQuery.disableAnimationsOf(context);
 
     return AnimatedScale(
       scale: _pressed ? 0.96 : 1.0,
-      duration: Duration(milliseconds: _pressed ? 120 : 180),
-      curve: _pressed ? Curves.easeOut : Curves.easeOutBack,
+      duration: reduceMotion
+          ? Duration.zero
+          : M3ExpressiveMotion.kSpatialFastDuration,
+      curve: M3ExpressiveMotion.kSpatialFastCurve,
       child: Material(
         color: widget.background,
         borderRadius: radius,

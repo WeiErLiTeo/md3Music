@@ -107,6 +107,7 @@ class WindowsSettingsRuntime {
     kMiniPlayerScrollSinkEnabled.value = kNavBarScrollCollapseEnabled.value
         ? false
         : await repo.getMiniPlayerScrollSinkEnabled();
+    kGlassSinkRightTabId.value = await repo.getGlassSinkRightTabId();
     final isPad =
         device?.deviceType == DeviceType.pad ||
         (device?.deviceType != DeviceType.phone &&

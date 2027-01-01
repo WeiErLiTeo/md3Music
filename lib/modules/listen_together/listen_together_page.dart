@@ -361,6 +361,9 @@ class _ListenTogetherPageState extends State<ListenTogetherPage> {
         // 这里绝不能再套一层固定 Padding —— 那会让玻璃后面只剩一片空白。
         Positioned.fill(
           child: Md3PullToRefresh(
+            // 搜索框是自定义 Stack 浮层、没进 MediaQuery：显式把指示器让到
+            // 浮层头部（含页签条 + 搜索行）下方，与列表 listPadding.top 同源。
+            topOffset: _glassTopInset(context),
             onRefresh: _scopeIndex == 0
                 ? () => provider.loadSquare(refresh: true)
                 : () async {

@@ -10,6 +10,7 @@ import '../../core/navigation/predictive_back_style.dart';
 import '../../core/services/app_icon_service.dart';
 import '../../core/services/artwork_quality_gate.dart';
 import '../../core/services/audio_service_io.dart';
+import '../../core/services/device_memory_info.dart';
 import '../../core/services/spectrum_service.dart';
 import '../../core/services/volume_normalization_service.dart';
 import '../../modules/player/car_mode_layout.dart';
@@ -85,7 +86,7 @@ class SettingsRepository {
         throw StateError('还原设置失败：$key');
       }
     }
-    artwork400OnlyEnabled.value = false;
+    artwork400OnlyEnabled.value = isLowMemoryDevice;
     if (Platform.isWindows) windowsSettingsResetRevision.value++;
   }
 
@@ -328,6 +329,20 @@ class SettingsRepository {
   Future<void> setLiquidGlassStyleOverrides(String value) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_keyLiquidGlassStyleOverrides, value);
+  }
+
+  /// 液态玻璃上划收起态右侧圆钮对应的主页 tab id，默认「我的」。
+  static const String glassSinkRightTabPreferenceKey =
+      'settings_glass_sink_right_tab';
+
+  Future<String> getGlassSinkRightTabId() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(glassSinkRightTabPreferenceKey) ?? 'user';
+  }
+
+  Future<void> setGlassSinkRightTabId(String tabId) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(glassSinkRightTabPreferenceKey, tabId);
   }
 
   /// 云盘上传「匹配官方曲库」开关（云盘页上传菜单/上传队列面板内切换）。
@@ -1790,6 +1805,21 @@ class SettingsRepository {
     );
   }
 
+  // ===== 无缝衔接（gapless）=====
+  static const String _keyGaplessEnabled = 'settings_gapless_enabled';
+
+  /// 提前把下一首交给播放器排队，当前曲播完后直接衔接。
+  /// 与“歌曲淡入淡出”互斥，由设置页保证不同时开启。
+  Future<bool> getGaplessEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_keyGaplessEnabled) ?? false;
+  }
+
+  Future<void> setGaplessEnabled(bool value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyGaplessEnabled, value);
+  }
+
   // ===== 自动混音（AutoMix）=====
   static const String _keyAutomixEnabled = 'settings_automix_enabled';
 
@@ -2270,10 +2300,12 @@ class SettingsRepository {
   static const String _keyReduceArtworkQualityTo400 =
       'settings_reduce_artwork_quality_400';
 
-  /// 是否把播放页高清封面降为 400x400；默认关闭（ready 后使用 1440 档）。
+  /// 是否把播放页高清封面降为 400x400；低内存设备（总 RAM < 2GB 档位）默认开启，
+  /// 其余设备默认关闭（ready 后使用 1440 档）。用户显式选择优先。
   Future<bool> getReduceArtworkQualityTo400Enabled() async {
     final prefs = await SharedPreferences.getInstance();
-    final value = prefs.getBool(_keyReduceArtworkQualityTo400) ?? false;
+    final value =
+        prefs.getBool(_keyReduceArtworkQualityTo400) ?? isLowMemoryDevice;
     artwork400OnlyEnabled.value = value;
     return value;
   }
@@ -2753,6 +2785,20 @@ class SettingsRepository {
   Future<void> setCarModePowerOffPause(bool value) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_keyCarModePowerOffPause, value);
+  }
+
+  /// 「投屏断连自动暂停 / 重连续播」开关（默认 true，避免下车断连后手机外放）。
+  static const String _keyCarProjectionPauseEnabled =
+      'settings_car_projection_pause_enabled';
+
+  Future<bool> getCarProjectionPauseEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_keyCarProjectionPauseEnabled) ?? true;
+  }
+
+  Future<void> setCarProjectionPauseEnabled(bool value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyCarProjectionPauseEnabled, value);
   }
 
   /// 常驻播放器面板的宽度占比，默认 0.30。

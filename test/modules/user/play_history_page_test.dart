@@ -9,6 +9,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:md3music/core/layout/responsive_layout.dart';
+import 'package:md3music/data/models/song.dart';
+import 'package:md3music/data/repositories/history_repository.dart';
 import 'package:md3music/modules/user/play_history_page.dart';
 import 'package:md3music/providers/kugou_provider.dart';
 import 'package:md3music/providers/listen_stats_provider.dart';
@@ -16,6 +19,7 @@ import 'package:md3music/providers/player_provider.dart';
 import 'package:md3music/providers/favorites_provider.dart';
 import 'package:md3music/providers/local_favorites_provider.dart';
 import 'package:md3music/services/kugou_api/kugou_api_client.dart';
+import 'package:md3music/widgets/m3e_floating_toolbar.dart';
 
 import '../../test_helpers/fake_secure_storage.dart';
 
@@ -166,6 +170,49 @@ void main() {
       expect(adapter.youthHistoryQueries, hasLength(1));
       expect(find.text('概念版'), findsOneWidget);
       expect(find.text('概念新歌'), findsOneWidget);
+    });
+
+    testWidgets('本地 Tab 编辑态：底部 Vibrant 悬浮工具栏 + chrome 让位', (tester) async {
+      final repo = HistoryRepository();
+      await repo.addHistory(
+        const Song(id: 'local-1', title: '本地一', artist: '甲', album: '', duration: Duration(seconds: 100)),
+      );
+      await repo.addHistory(
+        const Song(id: 'local-2', title: '本地二', artist: '乙', album: '', duration: Duration(seconds: 100)),
+      );
+      await repo.flush();
+      addTearDown(() => kPrimaryChromeSuppressed.value = false);
+
+      await pumpPage(tester);
+      await tester.tap(find.text('本地歌曲').first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('本地一'), findsOneWidget);
+
+      await tester.longPress(find.text('本地一'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(kPrimaryChromeSuppressed.value, isTrue);
+      expect(find.byType(M3EFloatingToolbar), findsOneWidget);
+      expect(find.text('已选 1 首'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('history-edit-select-all')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('history-edit-delete')), findsOneWidget);
+      expect(find.byKey(const ValueKey('history-edit-exit')), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('history-edit-select-all')));
+      await tester.pump();
+      expect(find.text('已选 2 首'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('history-edit-exit')));
+      await tester.pump();
+      expect(find.byType(M3EFloatingToolbar), findsNothing);
+      expect(kPrimaryChromeSuppressed.value, isFalse);
+      expect(tester.takeException(), isNull);
+      // 长按进入编辑态会触发手势类震动反馈，冲掉其 300ms 收尾计时器。
+      await tester.pump(const Duration(milliseconds: 400));
     });
   });
 }

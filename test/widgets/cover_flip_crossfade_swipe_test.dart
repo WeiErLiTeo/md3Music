@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:md3music/modules/player/cover_switch_physics.dart';
 import 'package:md3music/modules/player/widgets/cover_flip_crossfade.dart';
+import 'package:md3music/modules/player/widgets/cover_swipe_gesture.dart';
 import 'package:md3music/modules/player/widgets/low_res_blur.dart';
 
 const Duration _frame = Duration(milliseconds: 16);
@@ -32,6 +33,44 @@ Widget _swipeHost({
         swipeTargetBuilder: targetBuilder,
         readinessProbe: (_, _, _) async => true,
         child: child,
+      ),
+    ),
+  ),
+);
+
+/// 角度用例宿主：外层包 [CoverPullGestureDetector] 提供竞争识别器
+/// （点击 + 竖向拖动）。竞技场只有单个识别器时 pointerDown 即认领，
+/// 30° 角度判据不会生效。
+Widget _angleSwipeHost({
+  required String? version,
+  required Widget child,
+  required void Function(CoverSwitchIntent) onCommit,
+  required void Function(DragStartDetails) onVerticalDragStart,
+  required void Function(DragUpdateDetails) onVerticalDragUpdate,
+}) => MaterialApp(
+  home: Center(
+    child: SizedBox.square(
+      dimension: 300,
+      child: CoverPullGestureDetector(
+        onTap: () {},
+        onVerticalDragStart: onVerticalDragStart,
+        onVerticalDragUpdate: onVerticalDragUpdate,
+        onVerticalDragEnd: (_) {},
+        onVerticalDragCancel: () {},
+        child: CoverFlipCrossfade(
+          version: version,
+          fallbackFilePath: null,
+          iconSize: 48,
+          radius: 16,
+          enabled: true,
+          swipeEnabled: true,
+          canGoPrevious: true,
+          canGoNext: true,
+          onSwipeCommit: onCommit,
+          swipeTargetBuilder: (direction) => const SizedBox.expand(),
+          readinessProbe: (_, _, _) async => true,
+          child: child,
+        ),
       ),
     ),
   ),
@@ -471,5 +510,52 @@ void main() {
     expect(find.byType(Transform), findsOneWidget); // 回弹仍在飞
     await tester.pumpAndSettle();
     expect(find.byType(Transform), findsNothing);
+  });
+
+  testWidgets('≤30° 斜向横滑仍提交：20° 左拖切下一首', (tester) async {
+    CoverSwitchIntent? intent;
+    var verticalStarts = 0;
+    await tester.pumpWidget(
+      _angleSwipeHost(
+        version: 'a',
+        child: const SizedBox.expand(),
+        onCommit: (i) => intent = i,
+        onVerticalDragStart: (_) => verticalStarts++,
+        onVerticalDragUpdate: (_) {},
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // (-200, +73) ≈ 20°：越过 slop 时仍归横滑，剩余位移照常跟手并提交。
+    await tester.drag(find.byType(CoverFlipCrossfade), const Offset(-200, 73));
+    await tester.pumpAndSettle();
+
+    expect(verticalStarts, 0);
+    expect(intent, CoverSwitchIntent.next);
+  });
+
+  testWidgets('>30° 斜下拖拽不切歌，归竖向拖拽', (tester) async {
+    CoverSwitchIntent? intent;
+    var verticalStarts = 0;
+    var verticalDy = 0.0;
+    await tester.pumpWidget(
+      _angleSwipeHost(
+        version: 'a',
+        child: const SizedBox.expand(),
+        onCommit: (i) => intent = i,
+        onVerticalDragStart: (_) => verticalStarts++,
+        onVerticalDragUpdate: (details) => verticalDy += details.delta.dy,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // (-200, +168) ≈ 40°：竖直接管，不进入翻转手势路径、不提交切歌。
+    await tester.drag(find.byType(CoverFlipCrossfade), const Offset(-200, 168));
+    await tester.pumpAndSettle();
+
+    expect(intent, isNull);
+    expect(verticalStarts, 1);
+    expect(verticalDy, greaterThan(100));
+    expect(_layers(), findsNothing);
   });
 }

@@ -261,7 +261,9 @@ class _ListenStatsPageState extends State<ListenStatsPage> {
         children: [
           Expanded(
             child: _overviewCard(
-              tone: _CardTone.primary,
+              // P2-1：「累计听歌」是统计页主卡，用 tertiaryContainer 作主强调；
+              // 原 primary 让给下方「本周播放」，保持每片网格只有一张 tertiary。
+              tone: _CardTone.tertiary,
               icon: Icons.schedule_outlined,
               label: '累计听歌',
               value: _formatTotalDuration(sec),
@@ -295,7 +297,7 @@ class _ListenStatsPageState extends State<ListenStatsPage> {
         children: [
           Expanded(
             child: _overviewCard(
-              tone: _CardTone.tertiary,
+              tone: _CardTone.primary,
               icon: Icons.local_fire_department_outlined,
               label: '本周播放',
               value: '${agg.weekTotalPlays} 次',
@@ -321,37 +323,50 @@ class _ListenStatsPageState extends State<ListenStatsPage> {
   ///
   /// 无数字或目标值为 0 时直接原样显示，不套动画（避免 0→0 空转）。
   Widget _animatedValueText(String value, Color fg) {
-    final style = Theme.of(context).textTheme.titleLarge?.copyWith(
+    // 编辑式落点（P2-2）：主数字取 baseline displaySmall（36 / w800），
+    // 强调排版开启时主题把 displaySmall 切到 emphasized 档（wght 500），
+    // 这里只锁字号与基线字重；tabularFigures 等宽数字避免计数滚动时抖动。
+    final style = Theme.of(context).textTheme.displaySmall?.copyWith(
       fontWeight: FontWeight.w800,
       color: fg,
+      fontFeatures: const [FontFeature.tabularFigures()],
     );
     // 分组：前缀 / 数字 / 后缀（"LV.5" → "LV." / 5 / ""，"123 次" → "" / 123 / " 次"）
     final match = RegExp(r'^(\D*)(\d+)(.*)$').firstMatch(value);
     final numericValue = match == null ? 0 : int.parse(match.group(2)!);
+    // 窄卡里长文案（如「12小时34分」）按比例缩小，不让 displaySmall 被省略号截断。
     if (match == null || numericValue == 0) {
-      return Text(
-        value,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: style,
+      return FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: Alignment.centerLeft,
+        child: Text(
+          value,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: style,
+        ),
       );
     }
     // 必须用 IntTween：Tween<int> 的默认 lerp 会算出 double 而抛
     // "Cannot lerp between" 异常（IntTween 内部会 round）。
     // 时长取 M3 standard 400ms：进场动画需在既有测试 harness 的
     // 400ms pump 窗口内收敛到终值（assert 断言的是终值文本）。
-    return TweenAnimationBuilder<int>(
-      tween: IntTween(begin: 0, end: numericValue),
-      duration: M3ExpressiveMotion.defaultDuration,
-      curve: Curves.easeOutCubic,
-      builder: (context, current, _) {
-        return Text(
-          '${match.group(1)}$current${match.group(3)}',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: style,
-        );
-      },
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      alignment: Alignment.centerLeft,
+      child: TweenAnimationBuilder<int>(
+        tween: IntTween(begin: 0, end: numericValue),
+        duration: M3ExpressiveMotion.defaultDuration,
+        curve: Curves.easeOutCubic,
+        builder: (context, current, _) {
+          return Text(
+            '${match.group(1)}$current${match.group(3)}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: style,
+          );
+        },
+      ),
     );
   }
 
@@ -397,14 +412,14 @@ class _ListenStatsPageState extends State<ListenStatsPage> {
           _animatedValueText(value, fg),
           if (progress != null) ...[
             const Gap(AppSpacing.xs),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(99),
-              child: LinearProgressIndicator(
-                value: progress,
-                minHeight: 4,
-                backgroundColor: fg.withValues(alpha: 0.15),
-                valueColor: AlwaysStoppedAnimation<Color>(fg),
-              ),
+            // MD3E 波浪进度（确定值）：静止波形、waveSpeed: 0 不常驻滚动，
+            // 避免多张统计卡各自跑动画控制器白耗帧。
+            M3ELinearWavyProgressIndicator(
+              value: progress,
+              width: double.infinity,
+              waveSpeed: 0,
+              color: fg,
+              backgroundColor: fg.withValues(alpha: 0.15),
             ),
           ],
           if (hint != null) ...[

@@ -131,6 +131,28 @@ public class DefaultAudioSinkSourceTest {
     }
   }
 
+  @Test
+  public void offloadStallWatchdogCallsControllerFallback() throws IOException {
+    // issue #319 接线契约：DefaultAudioSink 无法在 JVM 实例化（依赖 AudioTrack 等 200+ 原生调用），
+    // 停滞判定纯逻辑由 OffloadStallTrackerTest 覆盖；这里钉住 sink 把停滞结果交给
+    // AudioOffloadController.onStallFallback（关全局 offload 走 PCM），而不是 flush 后原地重建 offload。
+    File src = media3Source();
+    assertTrue("找不到 DefaultAudioSink.java，源码断言失效", src != null);
+    List<String> lines = Files.readAllLines(src.toPath(), StandardCharsets.UTF_8);
+    boolean callsTrackerUpdate = false;
+    boolean callsOnStallFallback = false;
+    for (String line : lines) {
+      String code = line.trim();
+      if (code.startsWith("//") || code.startsWith("*") || code.startsWith("/*")) {
+        continue;
+      }
+      if (code.contains("offloadStallTracker.update(")) callsTrackerUpdate = true;
+      if (code.contains("AudioOffloadController.onStallFallback(")) callsOnStallFallback = true;
+    }
+    assertTrue("DefaultAudioSink 必须采样 offloadStallTracker.update 判定播放头停滞", callsTrackerUpdate);
+    assertTrue("offload 停滞必须调用 AudioOffloadController.onStallFallback 回退软解 PCM", callsOnStallFallback);
+  }
+
   private static int count(String s, char c) {
     int n = 0;
     for (int i = 0; i < s.length(); i++) {

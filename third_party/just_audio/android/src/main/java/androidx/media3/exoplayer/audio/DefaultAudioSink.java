@@ -74,6 +74,7 @@ import com.ryanheise.just_audio.StemSeparateProcessor;
 // 以及 @hide API（setPerformanceMode / getLatency）的反射封装。
 import com.ryanheise.just_audio.DirectPcmController;
 import com.ryanheise.just_audio.AudioOffloadController;
+import com.ryanheise.just_audio.OffloadStallTracker;
 import com.ryanheise.just_audio.DirectPcmCapabilities;
 import com.ryanheise.just_audio.OutputLatencyProbe;
 import com.google.common.collect.ImmutableList;
@@ -566,6 +567,38 @@ public final class DefaultAudioSink implements AudioSink {
   private long lastFeedElapsedRealtimeMs;
   private boolean offloadDisabledUntilNextConfiguration;
   private boolean isWaitingForOffloadEndOfStreamHandled;
+  // MD3Music fork: offload 播放头停滞看门狗（issue #319）。部分机型蓝牙 AAC offload 会把缓冲
+  // 灌满后 HAL 停读且不上报错误（耳机长期无声），播放头在仍有待播数据时持续不走则关 offload 回软解。
+  private static final long OFFLOAD_STALL_CHECK_INTERVAL_MS = 2000L;
+  private final OffloadStallTracker offloadStallTracker = new OffloadStallTracker();
+  @Nullable private Handler offloadStallHandler;
+  private final Runnable offloadStallCheckRunnable =
+      new Runnable() {
+        @Override
+        public void run() {
+          AudioTrack track = audioTrack;
+          boolean shouldMonitor =
+              playing
+                  && track != null
+                  && isOffloadedPlayback(track)
+                  && track.getPlayState() == AudioTrack.PLAYSTATE_PLAYING
+                  && !handledEndOfStream
+                  && !isWaitingForOffloadEndOfStreamHandled
+                  && hasPendingData();
+          long headFrames = shouldMonitor ? track.getPlaybackHeadPosition() : 0L;
+          if (offloadStallTracker.update(shouldMonitor, headFrames, SystemClock.elapsedRealtime())) {
+            Log.w(TAG, "Offload playback head stalled, falling back to software PCM");
+            stopOffloadStallWatchdog();
+            offloadDisabledUntilNextConfiguration = true;
+            AudioOffloadController.onStallFallback(
+                configuration != null ? configuration.inputFormat.sampleMimeType : null);
+            return;
+          }
+          if (playing) {
+            scheduleOffloadStallCheck();
+          }
+        }
+      };
   @Nullable private Looper playbackLooper;
   private long skippedOutputFrameCountAtLastPosition;
   private long accumulatedSkippedSilenceDurationUs;
@@ -934,6 +967,7 @@ public final class DefaultAudioSink implements AudioSink {
       audioTrackPositionTracker.start();
       audioTrack.play();
     }
+    startOffloadStallWatchdog();
   }
 
   @Override
@@ -1337,6 +1371,27 @@ public final class DefaultAudioSink implements AudioSink {
     }
   }
 
+  private void startOffloadStallWatchdog() {
+    stopOffloadStallWatchdog();
+    if (offloadStallHandler == null && Looper.myLooper() != null) {
+      offloadStallHandler = new Handler(Looper.myLooper());
+    }
+    scheduleOffloadStallCheck();
+  }
+
+  private void scheduleOffloadStallCheck() {
+    if (offloadStallHandler != null) {
+      offloadStallHandler.postDelayed(offloadStallCheckRunnable, OFFLOAD_STALL_CHECK_INTERVAL_MS);
+    }
+  }
+
+  private void stopOffloadStallWatchdog() {
+    offloadStallTracker.reset();
+    if (offloadStallHandler != null) {
+      offloadStallHandler.removeCallbacks(offloadStallCheckRunnable);
+    }
+  }
+
   private void maybeDisableOffload() {
     if (!configuration.outputModeIsOffload()) {
       return;
@@ -1518,6 +1573,7 @@ public final class DefaultAudioSink implements AudioSink {
   @Override
   public void pause() {
     playing = false;
+    stopOffloadStallWatchdog();
     if (isAudioTrackInitialized()
         && (audioTrackPositionTracker.pause() || isOffloadedPlayback(audioTrack))) {
       audioTrack.pause();
@@ -1612,6 +1668,7 @@ public final class DefaultAudioSink implements AudioSink {
 
   @Override
   public void release() {
+    stopOffloadStallWatchdog();
     if (audioCapabilitiesReceiver != null) {
       audioCapabilitiesReceiver.unregister();
     }

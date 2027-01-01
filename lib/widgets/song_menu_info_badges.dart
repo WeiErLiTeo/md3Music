@@ -418,6 +418,8 @@ class _SongMenuInfoBadgesState extends State<SongMenuInfoBadges> {
     }
 
     // 音质：本地即时推断；在线用接口结果。
+    // 音质徽章取 tertiaryContainer / onTertiaryContainer（P2-1：特别强调的小元素
+    // 交给 tertiary 家族，不再与普通 secondary 容器混用）。
     final qualityLabel =
         song.isOnline ? _info?.qualityLabel : localQualityLabel(song.quality);
     if (qualityLabel != null) {
@@ -425,8 +427,8 @@ class _SongMenuInfoBadgesState extends State<SongMenuInfoBadges> {
         _buildChip(
           context,
           qualityLabel,
-          background: colorScheme.secondaryContainer,
-          foreground: colorScheme.onSecondaryContainer,
+          background: colorScheme.tertiaryContainer,
+          foreground: colorScheme.onTertiaryContainer,
           bold: true,
         ),
       );
@@ -445,7 +447,9 @@ class _SongMenuInfoBadgesState extends State<SongMenuInfoBadges> {
       );
     }
 
-    // VIP 要求：仅在线歌曲。
+    // VIP 要求：仅在线歌曲。需要会员是用 tab 档的强提醒：实底 tertiary /
+    // onTertiary（成对角色、仅小徽章面积），与音质徽章的 tertiaryContainer
+    // 同族不同级；付费/无版权/不可用仍走 errorContainer 报错语义。
     final vipLabel = song.isOnline ? _info?.vipLabel : null;
     if (vipLabel != null) {
       final isBad = vipLabel == '付费' || vipLabel == '无版权' || vipLabel == '不可用';
@@ -455,10 +459,10 @@ class _SongMenuInfoBadgesState extends State<SongMenuInfoBadges> {
           vipLabel,
           background: isBad
               ? colorScheme.errorContainer
-              : colorScheme.tertiaryContainer,
+              : colorScheme.tertiary,
           foreground: isBad
               ? colorScheme.onErrorContainer
-              : colorScheme.onTertiaryContainer,
+              : colorScheme.onTertiary,
           bold: true,
         ),
       );

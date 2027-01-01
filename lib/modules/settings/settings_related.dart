@@ -48,10 +48,10 @@ class SettingsRelation {
 ///
 /// category / subpage 均已按 P1 收敛后的新结构填写，见附录 A.1。
 const List<SettingsRelation> kSettingsRelations = [
-  // 歌词辉光/模糊/动态颜色的开关在「歌词效果」，强度参数在独立整屏页「歌词动画」。
+  // 歌词辉光/模糊/动态颜色的开关在「歌词显示与交互」，强度参数在独立整屏页「歌词动画」。
   SettingsRelation(
     anchor: SettingsTarget(
-      category: '播放页样式', subpage: '歌词效果', label: '歌词辉光效果',
+      category: '播放页样式', subpage: '歌词显示与交互', label: '歌词辉光效果',
     ),
     related: SettingsTarget(
       category: '播放页样式', subpage: '', label: '辉光强度',
@@ -60,7 +60,7 @@ const List<SettingsRelation> kSettingsRelations = [
   ),
   SettingsRelation(
     anchor: SettingsTarget(
-      category: '播放页样式', subpage: '歌词效果', label: '歌词高斯模糊',
+      category: '播放页样式', subpage: '歌词显示与交互', label: '歌词高斯模糊',
     ),
     related: SettingsTarget(
       category: '播放页样式', subpage: '', label: '歌词模糊强度',
@@ -69,27 +69,27 @@ const List<SettingsRelation> kSettingsRelations = [
   ),
   SettingsRelation(
     anchor: SettingsTarget(
-      category: '播放页样式', subpage: '歌词效果', label: '歌词动态颜色',
+      category: '播放页样式', subpage: '歌词显示与交互', label: '歌词动态颜色',
     ),
     related: SettingsTarget(
       category: '播放页样式', subpage: '', label: '动态颜色混色比例',
     ),
     reason: '混色比例在「歌词动画」里调',
   ),
-  // 显示哪些行（歌词内容）与怎么渲染（歌词效果）是两个不同子页。
+  // 显示哪些行（歌词显示与同步）与怎么渲染（歌词显示与交互）是两个不同子页。
   SettingsRelation(
     anchor: SettingsTarget(
-      category: '播放页样式', subpage: '歌词效果', label: '男女对唱歌词优化',
+      category: '播放页样式', subpage: '歌词显示与交互', label: '男女对唱歌词优化',
     ),
     related: SettingsTarget(
-      category: '歌词', subpage: '歌词内容', label: '歌词内容',
+      category: '歌词', subpage: '歌词显示与同步', label: '歌词显示与同步',
     ),
-    reason: '显示哪些行在「歌词内容」里设',
+    reason: '显示哪些行在「歌词显示与同步」里设',
   ),
   // 副行显示范围要先开翻译/罗马音才有内容。
   SettingsRelation(
     anchor: SettingsTarget(
-      category: '歌词', subpage: '歌词内容', label: '副行显示范围',
+      category: '歌词', subpage: '歌词显示与同步', label: '副行显示范围',
     ),
     related: SettingsTarget(
       category: '歌词', subpage: '歌词推送', label: '翻译歌词',
@@ -98,7 +98,7 @@ const List<SettingsRelation> kSettingsRelations = [
   ),
   SettingsRelation(
     anchor: SettingsTarget(
-      category: '歌词', subpage: '歌词内容', label: '副行显示范围',
+      category: '歌词', subpage: '歌词显示与同步', label: '副行显示范围',
     ),
     related: SettingsTarget(
       category: '歌词', subpage: '歌词推送', label: '罗马音歌词',
@@ -109,12 +109,12 @@ const List<SettingsRelation> kSettingsRelations = [
   // 但都属于「歌词上显示哪些附加文字」，互相指路避免用户找错地方。
   SettingsRelation(
     anchor: SettingsTarget(
-      category: '歌词', subpage: '歌词内容', label: '注音（Ruby）',
+      category: '歌词', subpage: '歌词显示与同步', label: '注音（Ruby）',
     ),
     related: SettingsTarget(
-      category: '歌词', subpage: '歌词内容', label: '副行显示范围',
+      category: '歌词', subpage: '歌词显示与同步', label: '副行显示范围',
     ),
-    reason: '副行是正文下方的翻译/罗马音，注音是正文上方的假名',
+    reason: '副行在正文下方，注音在正文上方',
   ),
   // 桌面歌词字号独立于全局字体。
   SettingsRelation(
@@ -126,16 +126,13 @@ const List<SettingsRelation> kSettingsRelations = [
     ),
     reason: '桌面歌词字号独立于此',
   ),
-  // 液态玻璃档位开关 vs 自定义参数入口。
-  // 「液态玻璃 UI → 自定义调节」不建卡：自定义入口本身只在选了自定义档后
-  // 才出现在「主题与配色」页底部，再挂一张卡片指向它属重复引导。
   // 背景莫奈取色会改写主题色种子。
   SettingsRelation(
     anchor: SettingsTarget(
       category: '外观', subpage: '界面背景', label: '按背景图莫奈取色',
     ),
     related: SettingsTarget(
-      category: '外观', subpage: '主题与配色', label: '主题色',
+      category: '外观', subpage: '主题与质感', label: '主题色',
     ),
     reason: '会改写主题色种子',
   ),
@@ -154,14 +151,14 @@ const List<SettingsRelation> kSettingsRelations = [
       category: '播放', subpage: '硬件解码播放', label: '硬件解码播放',
     ),
     related: SettingsTarget(
-      category: '播放', subpage: '播放行为', label: '划掉后台自动退出',
+      category: '播放', subpage: '后台播放可靠性', label: '划掉后台自动退出',
     ),
     reason: '划掉退出时硬解让路',
   ),
   // 32bit 输出与 USB 高规格输出是同一链路。
   SettingsRelation(
     anchor: SettingsTarget(
-      category: '播放', subpage: '音质与输出', label: '32bit 播放支持',
+      category: '播放', subpage: '音质、VIP 与输出', label: '32bit 播放支持',
     ),
     related: SettingsTarget(
       category: '播放', subpage: 'USB 独占', label: '高规格输出',

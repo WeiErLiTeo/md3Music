@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:dpad/dpad.dart';
 import 'package:flutter/material.dart';
+import 'package:m3e_core/m3e_core.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/build_flags.dart';
@@ -214,7 +215,7 @@ class _SongAccompanyViewState extends State<SongAccompanyView> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const CircularProgressIndicator(),
+            const M3ELoadingIndicator(),
             const SizedBox(height: 12),
             Text('伴奏加载中…',
                 style: textTheme.bodySmall

@@ -47,11 +47,23 @@ class LyricScrollController {
 
   /// 歌词选择模式期间抑制自动跟随与自动回弹。
   ///
-  /// 置 true 时 [setCurrentLine] 不再夺取滚动位置（等价用户滚动中），
-  /// [tick] 不再推进 5s 自动回弹倒计时——选择模式需要画面静止供逐行
-  /// 选择；退出选择模式后置回 false 恢复原语义（若选择期间滚过，
-  /// 剩余倒计时到期后照常回弹到当前行）。
-  bool suppressFollow = false;
+  /// 置 true 时立即停住弹簧残余运动、保持当前画面位置不动，[setCurrentLine]
+  /// 不再夺取滚动目标，[tick] 不再推进 5s 自动回弹倒计时——选择模式画面
+  /// 静止供逐行选择；退出选择模式后置回 false 并清掉拖动标记。
+  bool _suppressFollow = false;
+  bool get suppressFollow => _suppressFollow;
+  set suppressFollow(bool value) {
+    if (_suppressFollow == value) return;
+    _suppressFollow = value;
+    if (value) {
+      _posYSpring.setPosition(_posYSpring.position, 0);
+    } else {
+      // 选择期边缘自动滚动走 onUserScroll（置 _isUserScrolling），而长按松手
+      // 不走垂直拖拽的 onUserScrollEnd；退出时必须清掉，否则后续 setCurrentLine
+      // 会一直以为用户在拖动而拒绝跟随。
+      _isUserScrolling = false;
+    }
+  }
 
   /// 自动回弹剩余倒计时（毫秒），<=0 且 _autoReturned=false 时表示等待回弹
   double _autoReturnRemainingMs = 0;
@@ -308,7 +320,7 @@ class LyricScrollController {
     // 距离 = velocity * 0.3s，clamp 到 ±300px（AMLL 标准 200-400px）
     final double inertiaDistance =
         (velocity * 0.3).clamp(-300.0, 300.0);
-    if (inertiaDistance.abs() > 5) {
+    if (!suppressFollow && inertiaDistance.abs() > 5) {
       // 用当前位置 + 惯性距离作为新 target，并注入速度
       // setPosition 会把 target 设为 position，所以先 setPosition 注入速度，
       // 再 setTarget 偏移 target（setTarget 会保留当前 velocity）
@@ -362,6 +374,13 @@ class LyricScrollController {
   /// 退出歌词选择模式时使用：选择期间画面静止（[suppressFollow] 冻结了
   /// 跟随与回弹），关闭后应立即回到当前行而非等倒计时到期。弹簧平滑滚回
   /// （setTarget，非瞬移）；[onAutoReturn] 照常触发（模糊恢复等挂此回调）。
+  /// 选择模式切层重排行位时整体平移滚动位置（保持按下行在屏幕上原位不动），
+  /// 仅在抑制跟随期间生效，平移后目标同步为当前位置。
+  void shiftPosition(double delta) {
+    if (!_suppressFollow || delta == 0) return;
+    _posYSpring.setPosition(_posYSpring.position + delta, 0);
+  }
+
   void returnToCurrentLineNow() {
     _returnToCurrentLine();
     _autoReturnRemainingMs = 0;
@@ -396,5 +415,6 @@ class LyricScrollController {
     suppressFollow = false;
     _autoReturnRemainingMs = 0;
     _initialJumpDone = false;
+    _suppressFollow = false;
   }
 }

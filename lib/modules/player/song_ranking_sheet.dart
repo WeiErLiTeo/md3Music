@@ -1,6 +1,7 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:dpad/dpad.dart';
 import 'package:flutter/material.dart';
+import 'package:m3e_core/m3e_core.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/build_flags.dart';
@@ -179,7 +180,7 @@ class _SongRankingViewState extends State<SongRankingView> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const CircularProgressIndicator(),
+            const M3ELoadingIndicator(),
             const SizedBox(height: 12),
             Text('成绩单加载中…',
                 style: textTheme.bodySmall
@@ -362,10 +363,8 @@ class _SongRankingViewState extends State<SongRankingView> {
         padding: const EdgeInsets.all(16),
         child: Row(
           children: [
-            const SizedBox(
-              width: 16,
-              height: 16,
-              child: CircularProgressIndicator(strokeWidth: 2),
+            const M3ELoadingIndicator(
+              constraints: BoxConstraints.tightFor(width: 20, height: 20),
             ),
             const SizedBox(width: 12),
             Text('榜单明细加载中…',

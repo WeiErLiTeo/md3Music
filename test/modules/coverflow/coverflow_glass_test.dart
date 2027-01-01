@@ -115,6 +115,28 @@ void main() {
       expect(find.byType(GlassTopMask), findsNothing);
     });
 
+    testWidgets('玻璃开：右上角数据源按钮走正圆玻璃钮', (tester) async {
+      await pumpPage(tester, glass: true, viewport: portrait);
+
+      final dropdown = find.byKey(const ValueKey('coverflow-source-dropdown'));
+      expect(dropdown, findsOneWidget);
+      expect(
+        find.descendant(
+          of: dropdown,
+          matching: find.byType(prism.LiquidGlass),
+        ),
+        findsOneWidget,
+        reason: '玻璃态数据源按钮必须是正圆玻璃 AppIconButton，不能是实色控件',
+      );
+      expect(
+        find.descendant(
+          of: dropdown,
+          matching: find.byIcon(Icons.auto_awesome_motion),
+        ),
+        findsOneWidget,
+      );
+    });
+
     testWidgets('运行时翻转开关：两态即时互换', (tester) async {
       await pumpPage(tester, glass: false, viewport: portrait);
       expect(

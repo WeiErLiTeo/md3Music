@@ -42,6 +42,17 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(ListTile, '界面背景'));
     await tester.pumpAndSettle();
+    // 模糊 / 透明度 / 文字阴影三条滑轨左右起止一致（文字阴影曾因左侧
+    // 50px 空白比上方两条短 38px）。
+    final sliders = find.byType(M3ESlider);
+    expect(sliders, findsNWidgets(3));
+    final blurWidth = tester.getSize(sliders.at(0)).width;
+    expect(tester.getSize(sliders.at(1)).width, closeTo(blurWidth, 0.01));
+    expect(
+      tester.getSize(sliders.at(2)).width,
+      closeTo(blurWidth, 0.01),
+      reason: '文字阴影滑轨应与上方的模糊、透明度滑轨等长',
+    );
     final slider = find.byType(M3ESlider).first;
     final rect = tester.getRect(slider);
     final gesture = await tester.startGesture(

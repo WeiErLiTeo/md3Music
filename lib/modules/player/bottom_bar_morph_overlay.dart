@@ -117,7 +117,7 @@ class BottomBarMorphRegistry {
   ///
   /// **结算快照存档**：驱动方在 [freezeResidentRectForFlight] 时写入（横屏二级页
   /// rail 已收 → 0，一级页 → rail 保留宽，竖屏恒 0）。**浮层已不再消费它** ——
-  /// rail 的滑出发生在窗口后段（转场收敛后才起 260ms 动画），冻结常量会让前置
+  /// rail 的滑出发生在窗口后段（转场收敛后才起 500ms 动画），冻结常量会让前置
   /// 完成的可见形变把胶囊提前推到全宽、盖在仍在场的 rail 上（真机横屏跳变）；
   /// 浮层改为逐帧读 rail 的实时可见保留宽（[navigationRailVisibleInset]，由
   /// `_buildRailLayout` 同帧回填），rail 静止在场时两者同值。保留字段供冻结
@@ -355,7 +355,8 @@ Rect resolveCapsuleBodyRect({
 /// [resolveMorphFlightDuration]）；可见形态另按帧时钟前置到窗口开头的
 /// [kBarFormVisibleMorphDuration] 内完成（见 [resolveVisibleBarFormProgress]）。
 /// 两端真身的让位/登记门控必须继续读这条，**不要**改用可见形变进度 —— 那会让
-/// 窗口在 260ms 处提前关闭、真身在转场未结束时接管那根条。
+/// 窗口在 [kBarFormVisibleMorphDuration]（260ms）处提前关闭、真身在转场未结束
+/// 时接管那根条。
 bool inBottomBarFormFlight() => kBarFormFlightActive.value;
 
 /// 窗口内**某一形态的真身**是否应让位（`Offstage`）。
@@ -403,7 +404,7 @@ Duration resolveMorphFlightDuration({
 
 /// 可见形态变形要在**飞行窗口开头**走完的时长（K1：「变形太慢」的提速口径）。
 ///
-/// **为什么是"前置完成"而不是缩短窗口**：窗口（= 转场 + 底栏收起 260ms + 2 帧
+/// **为什么是"前置完成"而不是缩短窗口**：窗口（= 转场 + 底栏收起 500ms + 2 帧
 /// 容差，Android 默认转场 450ms 下 ≈740ms；见 [resolveMorphFlightDuration]）的
 /// 时长与三个职责都保留 —— ① 浮层独占渲染；② 覆盖整段路由转场（窗口一短，
 /// 两端真身会在转场未结束时接管那根条，条跟着页面继续滑，正是前几轮修掉的
@@ -412,9 +413,11 @@ Duration resolveMorphFlightDuration({
 /// [resolveVisibleBarFormProgress]），窗口本身的判据（[inBottomBarFormFlight]
 /// 读的未缓动进度）一帧不差。
 ///
-/// 取值 = 底栏收起/恢复同一档（`kBottomChromeToggleDuration`，260ms）：形态
-/// 交棒与底栏动效手感同源。**注意它必须 ≤ 最短的飞行窗口**（设置切换 / 切 tab
-/// 线的窗口恰为 260ms），否则可见形变会被窗口提前掐断。
+/// 取值 260ms：底栏收展在 2026-11-28 放宽到 500ms（`kBottomChromeToggleDuration`）
+/// 后**它没有跟着改** —— 提速的方向是把可见形变前置到窗口开头，而不是拉长。
+/// **注意它必须 ≤ 最短的飞行窗口**：设置切换 / 切 tab 线的窗口 = 500ms，导航线
+/// 窗口更长为 转场 + 500ms + 容差；若窗口被缩到比 260ms 还短，可见形变会被
+/// 窗口提前掐断。
 const Duration kBarFormVisibleMorphDuration = Duration(milliseconds: 260);
 
 /// 可见形态进度（0 = 常驻条端点，1 = 悬浮胶囊端点）：把窗口进度折成"前置完成"
@@ -466,8 +469,6 @@ class MorphBarLayout {
     required this.rowTop,
     required this.rowBottom,
     required this.progressHeight,
-    required this.lyricOpacity,
-    required this.lyricWidthFactor,
     required this.rowOpacity,
     required this.coverRotation,
   });
@@ -495,10 +496,6 @@ class MorphBarLayout {
 
   /// 进度盒高：常驻条 = 贴顶 2dp 直线，胶囊 = 整条 64（内缘包边）。
   final double progressHeight;
-
-  /// 「桌面歌词」按钮（常驻条有、胶囊无）：不透明度与宽度收缩系数。
-  final double lyricOpacity;
-  final double lyricWidthFactor;
 
   /// 内容行（文字 + 按钮）整体不透明度：常驻端 1；胶囊端 = 1 − 收缩进度
   /// （圆盘态文字行已淡出，形变时随展开连续浮现）。
@@ -597,10 +594,8 @@ MorphBarLayout resolveMorphBarLayout({
     rowTop: l(kMorphResidentCoverTop, 0.0),
     rowBottom: l(2.0, 0.0),
     progressHeight: l(kPlayerBarProgressLineStroke, barHeight),
-    lyricOpacity: 1.0 - t,
-    lyricWidthFactor: 1.0 - t,
     // 圆盘态文字行已淡出（真身 `textOpacity = 1 − t/0.6` 在 t=1 时为 0）：
-    // 端点取 1 − c，形变中随 t 连续浮现。胶囊端歌词按钮本就随 t 淡出，不叠乘。
+    // 端点取 1 − c，形变中随 t 连续浮现。
     rowOpacity: lerpDouble(1.0, 1.0 - c, t)!,
     // 起飞帧与旋转中的圆盘逐角度对齐（端点 = 冻结角 × t），向常驻端归零。
     coverRotation: capsuleDiscAngle * t,
@@ -667,8 +662,6 @@ class PlayerBarText extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final lineAlign = lineAlignment;
-    Widget line(Text text) =>
-        lineAlign == null ? text : Align(alignment: lineAlign, child: text);
     // 行级插值时把「行盒」收缩到**该行文字自己的宽度**（`longestLine`）：
     // 否则被省略号截断的行会撑满容器宽（`TextAlign` 才有事可做的唯一场景），
     // 连续插值的 `Align` 反而没有可摆位的余量 —— 摆位权被迫交回离散的
@@ -680,36 +673,37 @@ class PlayerBarText extends StatelessWidget {
     final textWidthBasis = lineAlign == null
         ? TextWidthBasis.parent
         : TextWidthBasis.longestLine;
-    final column = Column(
-      mainAxisSize: MainAxisSize.min,
-      // stretch 让每行占满容器宽，行级 Align 才有可摆位的余量；两端真身
-      // （常驻条 start / 胶囊 center + 紧宽列）不受影响。
-      crossAxisAlignment: lineAlign != null
-          ? CrossAxisAlignment.stretch
-          : crossAxisAlignment,
-      children: [
-        line(
-          Text(
-            song.displayName,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            textAlign: textAlign,
-            textWidthBasis: textWidthBasis,
-            style: titleStyle,
-          ),
-        ),
-        line(
-          Text(
-            song.artist,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            textAlign: textAlign,
-            textWidthBasis: textWidthBasis,
-            style: subtitleStyle,
-          ),
-        ),
-      ],
-    );
+    Widget line(String value, TextStyle? style) {
+      final text = Text(
+        value,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        textAlign: textAlign,
+        textWidthBasis: textWidthBasis,
+        style: style,
+      );
+      if (lineAlign == null) return text;
+      // 行盒宽取 `min(自然宽, 可用宽)`，**按自然宽定心**：被省略号截断时行盒恒为
+      // 可用宽、左缘钉在 0，不再随截断字符数量子化（否则容器每收窄一个字符，
+      // 居中的行就横跳半个字宽，形变中段留一条可见台阶）。未截断时行盒 = 自然宽，
+      // 与上面的 `longestLine` 口径逐值相同。
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          final double available = constraints.maxWidth;
+          if (!available.isFinite) {
+            return Align(alignment: lineAlign, child: text);
+          }
+          final double natural = _naturalLineWidth(context, value, style);
+          return Align(
+            alignment: lineAlign,
+            child: SizedBox(
+              width: math.min(natural, available),
+              child: text,
+            ),
+          );
+        },
+      );
+    }
     // 探针包在文字块外层：上报本块的屏幕矩形作为形变起点（与两端同源）。
     return MiniPlayerTextSlot(
       title: song.displayName,
@@ -717,8 +711,40 @@ class PlayerBarText extends StatelessWidget {
       titleStyle: titleStyle,
       subtitleStyle: subtitleStyle,
       lineAlign: miniLineAlign,
-      child: column,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        // stretch 让每行占满容器宽，行级 Align 才有可摆位的余量；两端真身
+        // （常驻条 start / 胶囊 center + 紧宽列）不受影响。
+        crossAxisAlignment: lineAlign != null
+            ? CrossAxisAlignment.stretch
+            : crossAxisAlignment,
+        children: [
+          line(song.displayName, titleStyle),
+          line(song.artist, subtitleStyle),
+        ],
+      ),
     );
+  }
+
+  /// 单行文字不截断时的自然宽度。输入与 [Text] 自身排版逐项相同（合并后的
+  /// 样式、文字缩放、方向、语言、行高行为），量出的宽度与真实布局一致。
+  double _naturalLineWidth(
+    BuildContext context,
+    String value,
+    TextStyle? style,
+  ) {
+    final defaults = DefaultTextStyle.of(context);
+    final painter = TextPainter(
+      text: TextSpan(text: value, style: defaults.style.merge(style)),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+      maxLines: 1,
+      textHeightBehavior: defaults.textHeightBehavior,
+      locale: Localizations.maybeLocaleOf(context),
+    )..layout();
+    final double width = painter.width;
+    painter.dispose();
+    return width;
   }
 }
 
@@ -727,11 +753,22 @@ class PlayerBarText extends StatelessWidget {
 /// [showNext] 为 false 时只渲染播放/暂停——TV 顶栏迷你条的下一首入口移出
 /// （完整播放页与通知栏均有等价入口，需求口径）。默认 true，既有调用点
 /// （常驻条 / 交叉过渡浮层）逐像素不变。
+///
+/// [nextOpacity] / [nextWidthFactor] 供悬浮胶囊在滚动收起时把「下一首」随进度
+/// 收宽淡出（见 `PlayerBarLyricButton` 的同名参数）；默认 1.0 即不参与。
 class PlayerBarTransport extends StatelessWidget {
-  const PlayerBarTransport({super.key, required this.player, this.showNext = true});
+  const PlayerBarTransport({
+    super.key,
+    required this.player,
+    this.showNext = true,
+    this.nextOpacity = 1.0,
+    this.nextWidthFactor = 1.0,
+  });
 
   final PlayerProvider player;
   final bool showNext;
+  final double nextOpacity;
+  final double nextWidthFactor;
 
   @override
   Widget build(BuildContext context) {
@@ -759,14 +796,18 @@ class PlayerBarTransport extends StatelessWidget {
             },
           ),
           if (showNext)
-            IconButton(
-              visualDensity: VisualDensity.compact,
-              tooltip: '下一首',
-              icon: const Icon(Icons.skip_next),
-              onPressed: () {
-                AppHaptics.click(HapticCategory.transport);
-                player.next();
-              },
+            _fadingSlot(
+              opacity: nextOpacity,
+              widthFactor: nextWidthFactor,
+              child: IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: '下一首',
+                icon: const Icon(Icons.skip_next),
+                onPressed: () {
+                  AppHaptics.click(HapticCategory.transport);
+                  player.next();
+                },
+              ),
             ),
         ],
       ),
@@ -774,11 +815,31 @@ class PlayerBarTransport extends StatelessWidget {
   }
 }
 
+/// 把一颗按钮按 [widthFactor] 收宽、按 [opacity] 淡出，布局槽位随之收空。
+///
+/// 两者任一归零即整颗让位；都是 1 时原样返回（既有调用点零变化）。
+Widget _fadingSlot({
+  required double opacity,
+  required double widthFactor,
+  required Widget child,
+}) {
+  if (widthFactor <= 0.001 || opacity <= 0.001) {
+    return const SizedBox.shrink();
+  }
+  if (opacity >= 1.0 && widthFactor >= 1.0) return child;
+  return ClipRect(
+    child: Align(
+      alignment: Alignment.centerLeft,
+      widthFactor: widthFactor.clamp(0.0, 1.0),
+      child: Opacity(opacity: opacity.clamp(0.0, 1.0), child: child),
+    ),
+  );
+}
+
 /// 底栏「桌面歌词」按钮，常驻条、悬浮胶囊与交叉过渡浮层共用。
 ///
-/// [opacity]/[widthFactor] 供交叉过渡浮层在常驻条→胶囊形变途中把它淡出并收掉宽度
-/// （浮层交棒给胶囊真身，胶囊行内已有独立的本按钮，避免叠画）。常驻条与胶囊真身
-/// 侧两个参数保持 1.0，逐像素与改动前一致。
+/// [opacity]/[widthFactor] 把按钮淡出并收掉宽度：悬浮胶囊在滚动收起时随进度
+/// 收起它（见 `glass_sink_row.dart`）；常驻条与交叉过渡浮层恒传 1.0。
 class PlayerBarLyricButton extends StatelessWidget {
   const PlayerBarLyricButton({
     super.key,
@@ -805,14 +866,7 @@ class PlayerBarLyricButton extends StatelessWidget {
       ),
       onPressed: () => toggleDesktopLyricFromBar(context),
     );
-    if (opacity >= 1.0 && widthFactor >= 1.0) return button;
-    return ClipRect(
-      child: Align(
-        alignment: Alignment.centerLeft,
-        widthFactor: widthFactor.clamp(0.0, 1.0),
-        child: Opacity(opacity: opacity.clamp(0.0, 1.0), child: button),
-      ),
-    );
+    return _fadingSlot(opacity: opacity, widthFactor: widthFactor, child: button);
   }
 }
 
@@ -939,7 +993,7 @@ class _MorphBarLayerState extends State<_MorphBarLayer> {
   ///
   /// 横屏 rail 布局下胶囊端点的 leadingReserve 不再是冻结常量，而是逐帧跟随
   /// rail 槽位的实时保留宽（[navigationRailVisibleInset]，见 `_buildBar`）——
-  /// 该值在窗口**后段**（rail 转场收敛后才起 260ms 滑出）仍在变化，而那时
+  /// 该值在窗口**后段**（rail 转场收敛后才起 500ms 滑出）仍在变化，而那时
   /// [kBottomBarFormProgress] 对应的可见形变早已饱和在端点、[_visibleNotifier]
   /// 不再 notify。若子树只听 visible，浮层会冻在「inset 尚未收缩」的画面里，
   /// rail 滑完后真身接管瞬间左缘跳回全宽（跳变）。因此把每帧的 live inset 也写
@@ -1027,7 +1081,7 @@ class _MorphBarLayerState extends State<_MorphBarLayer> {
   /// 横屏（rail 布局）= rail 槽位+分隔线的实时可见保留宽（[navigationRailVisibleInset]，
   /// 由 rail 的逐帧 builder 回填，滑出/滑入全程跟随）；竖屏恒 0。旧口径读驱动方
   /// 在导航时刻冻结的结算快照（[BottomBarMorphRegistry.capsuleBodyLeadingInset]），
-  /// 但 rail 的滑出发生在窗口**后段**（转场收敛后才起 260ms 动画），冻结常量会让
+  /// 但 rail 的滑出发生在窗口**后段**（转场收敛后才起 500ms 动画），冻结常量会让
   /// 前置完成的可见形变把胶囊提前推到全宽、盖在仍在场的 rail 上（真机横屏跳变）。
   double _currentLeadingInset(BuildContext context) =>
       usesNavigationRail(MediaQuery.sizeOf(context).width)
@@ -1099,7 +1153,7 @@ class _MorphBarLayerState extends State<_MorphBarLayer> {
         );
     // 胶囊端点：解析计算（不测量），口径与真身可见本体一致（见 resolveCapsuleBodyRect）。
     // 内容区左缘保留宽 = rail 槽位的**实时可见**保留宽（横屏 push 交棒时 rail 等
-    // 转场收敛才起 260ms 滑出，端点逐帧跟随才不会在 rail 在场时把胶囊推到全宽；
+    // 转场收敛才起 500ms 滑出，端点逐帧跟随才不会在 rail 在场时把胶囊推到全宽；
     // 竖屏 / rail 已收 = 0）。旧的冻结结算快照（capsuleBodyLeadingInset）正是
     // 「点击瞬间即全宽」跳变的根源，已由逐帧跟随取代；rail 静止在场时本值恒等于
     // 旧快照（一级页交棒），行为不变。Pad 布局轨道限宽到 discTrackMaxWidth
@@ -1247,8 +1301,11 @@ class _MorphBarLayerState extends State<_MorphBarLayer> {
                         ),
                       ),
                     ),
-                    // 内容行：文字块 + 桌面歌词按钮（渐隐收缩）+ 播放控制。
+                    // 内容行：文字块 + 桌面歌词按钮 + 播放控制。
                     // 圆盘端整行已隐（rowOpacity = 1 − collapse），随形变连续浮现。
+                    // 歌词按钮全程常显：两端真身（常驻条 / 悬浮胶囊）行内都有它，
+                    // 浮层若在途中淡出收空，交棒那一帧按钮会整颗弹出、文字横移半个
+                    // 槽位（旧实现的真实缺陷）。
                     Positioned(
                       left: layout.rowLeft,
                       right: layout.barWidth - layout.rowRight,
@@ -1278,10 +1335,7 @@ class _MorphBarLayerState extends State<_MorphBarLayer> {
                               ),
                             ),
                           ),
-                          PlayerBarLyricButton(
-                            opacity: layout.lyricOpacity,
-                            widthFactor: layout.lyricWidthFactor,
-                          ),
+                          const PlayerBarLyricButton(opacity: 1.0, widthFactor: 1.0),
                           _transportFor(player),
                         ],
                         ),

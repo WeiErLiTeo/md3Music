@@ -13,7 +13,6 @@ import '../../widgets/glass/glass_controls.dart';
 import 'discover_card_shape.dart';
 
 export 'discover_grid.dart' show DiscoverSectionsSliver, DiscoverSectionsSliverState;
-export 'discover_tile.dart' show DiscoverEditController;
 export 'discover_card_shape.dart' show DiscoverCardShape;
 
 enum DiscoverSection {
@@ -231,16 +230,16 @@ class DiscoverSectionConfig {
     this.availableCardCount = -1,
   });
 
-  /// 全平台默认：五个主区块全部显示；概念新歌速递默认隐藏（opt-in）；
+  /// 默认布局：新碟上架、概念新歌速递默认隐藏（opt-in，可在编辑态「添加组件」恢复）；
   /// 概念发现卡片组默认开启——冷启动即请求并渲染，不依赖用户先进编辑态。
   /// 已保存过配置的用户不受影响。
-  static DiscoverSectionConfig platformDefaults() => const DiscoverSectionConfig(
-        order: [
+  static DiscoverSectionConfig platformDefaults() => DiscoverSectionConfig(
+        // 刷歌推荐接口上游响应稳定在 1s 左右，放到最后避免首屏长时间骨架。
+        order: const [
           DiscoverSection.personalFm,
           DiscoverSection.daily,
           DiscoverSection.newSongs,
           DiscoverSection.newAlbums,
-          DiscoverSection.homeDiscover,
           DiscoverSection.conceptNewSong,
           DiscoverSection.conceptCard1,
           DiscoverSection.conceptCard2,
@@ -252,10 +251,12 @@ class DiscoverSectionConfig {
           DiscoverSection.conceptCard8,
           DiscoverSection.conceptCard9,
           DiscoverSection.conceptCard10,
+          DiscoverSection.homeDiscover,
           DiscoverSection.discoveryCards,
         ],
         hidden: {
           DiscoverSection.conceptNewSong,
+          DiscoverSection.newAlbums,
         },
         // 全平台默认隐藏概念卡片 5~8，避免冷启动铺出过多整行概念卡片；
         // 用户可在编辑态「添加组件」里按需找回。前四张默认展示。
@@ -355,10 +356,12 @@ class DiscoverSectionConfig {
 
   /// 平台默认档位：
   /// - Windows 便携版：每日推荐与新歌速递并排为 2×1，其余模块整行
-  ///   （私人 FM、新碟上架、刷歌推荐、概念卡片全整行）；
-  /// - 其余平台沿用模块默认档（安卓为私人 FM 整行 + 四个 2×1 矩形两两一行）。
+  ///   （私人 FM、刷歌推荐、概念卡片全整行）；
+  /// - 安卓端：刷歌推荐同为整行，其余沿用模块默认档（每日推荐/新歌速递 2×1）。
   static DiscoverSectionSize platformDefaultSizeOf(DiscoverSection section) {
-    if (!isWindowsDesktop) return section.defaultSize;
+    if (!isWindowsDesktop && section != DiscoverSection.homeDiscover) {
+      return section.defaultSize;
+    }
     return switch (section) {
       DiscoverSection.daily ||
       DiscoverSection.newSongs => DiscoverSectionSize.wide,
@@ -466,6 +469,18 @@ class DiscoverSectionConfig {
       order.addAll(DiscoverSection.values.where(
           (section) => section != DiscoverSection.discoveryCards && !order.contains(section)));
       order.removeWhere((section) => section == DiscoverSection.discoveryCards);
+      // v5 及更早的默认顺序把刷歌推荐放在中间；用户未自定义过顺序时
+      // 一次性迁移到末尾（刷歌上游响应慢，放最后避免首屏骨架）。
+      if (savedVersion < 6 && order.isNotEmpty) {
+        const legacyDefaultOrder =
+            'personalFm,daily,newSongs,newAlbums,homeDiscover,conceptNewSong,'
+            'conceptCard1,conceptCard2,conceptCard3,conceptCard4,conceptCard5,'
+            'conceptCard6,conceptCard7,conceptCard8,conceptCard9,conceptCard10';
+        if (order.map((s) => s.name).join(',') == legacyDefaultOrder) {
+          order.remove(DiscoverSection.homeDiscover);
+          order.add(DiscoverSection.homeDiscover);
+        }
+      }
       final hidden = <DiscoverSection>{
         for (final id in (data['hidden'] is List ? data['hidden'] as List : const []))
           if (byId[id] != null) byId[id]!,
@@ -576,7 +591,7 @@ class DiscoverSectionConfig {
   Future<void> save() async {
     final prefs = await SharedPreferences.getInstance();
     final saved = await prefs.setString(preferenceKey, jsonEncode({
-      'v': 5,
+      'v': 6,
       'order': order.map((section) => section.name).toList(),
       'hidden': hidden.map((section) => section.name).toList(),
       'sizes': {

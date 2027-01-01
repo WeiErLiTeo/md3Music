@@ -295,6 +295,39 @@ void main() {
       expect(find.text('VIP'), findsOneWidget);
     });
 
+    testWidgets('音质徽章用 tertiaryContainer、VIP 徽章用 tertiary（P2-1）', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SongMenuInfoBadges(
+              song: _onlineSong(),
+              fetcher: okFetcher,
+              cache: SongMenuInfoCache(),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final ColorScheme cs =
+          Theme.of(tester.element(find.text('SQ'))).colorScheme;
+      Color chipBackground(String label) {
+        final Container chip = tester.widget<Container>(
+          find
+              .ancestor(of: find.text(label), matching: find.byType(Container))
+              .first,
+        );
+        return (chip.decoration! as BoxDecoration).color!;
+      }
+
+      expect(chipBackground('SQ'), cs.tertiaryContainer);
+      expect(chipBackground('VIP'), cs.tertiary);
+      expect(tester.widget<Text>(find.text('SQ')).style?.color,
+          cs.onTertiaryContainer);
+      expect(tester.widget<Text>(find.text('VIP')).style?.color,
+          cs.onTertiary);
+    });
+
     testWidgets('接口失败静默：无崩溃、无 VIP 徽章', (tester) async {
       await tester.pumpWidget(
         MaterialApp(

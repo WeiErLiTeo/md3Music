@@ -25,11 +25,13 @@ library;
 
 import 'dart:math' as math;
 
+import 'package:flutter/physics.dart' show SpringSimulation;
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 
 import '../../providers/tab_config_provider.dart';
 import '../glass/glass_mode.dart';
+import '../theme/ios_motion.dart';
 import 'bottom_chrome_dimens.dart';
 
 /// 胶囊与 Dock 药丸之间的间距（dp）。
@@ -324,42 +326,32 @@ int dockCountForGlassRow(BuildContext context, {int? fallback}) {
   return kDockFullWidthCount;
 }
 
-/// 胶囊「同排 → 堆叠」行程的**基础缓动**（不含回弹包络）。
+/// 胶囊横向行程的 iOS 弹簧响应（[IosMotion.snappy]，bounce 0.15）。
 ///
-/// 缓**入**是刻意的：胶囊先滞后一点、等 Dock 沉下去再追上去。若一上来就冲
-/// （ease-out），它会横向压过还在场的 Dock，读起来像两件东西撞在一起。
-/// 中段追上、末端收住：`Cubic(0.65, 0, 0.35, 1)` 在 t=0.3 处只走 ≈17%，
-/// 而线性是 30%。
-double glassCapsuleTravelShape(double t) {
+/// 取代此前的「Cubic(0.65,0,0.35,1) 缓入 + 5% 末段过冲包络」：玻璃档统一成
+/// iOS 弹簧语义 —— 起步即走、自然过冲（snappy 过冲 ≈ 0.63% 行程）、末端收束。
+/// 端点强制归 1：弹簧在 0.5s 的自然末值约 1.006，最后 4% 线性收口，两端几何
+/// 才能和线性口径逐值相等（交棒端点对齐的硬要求）。
+///
+/// **方向对称**：本函数只描述「沿当前运动方向走了多少」，返程由调用方取
+/// `1 − glassCapsuleTravel(1 − t)` 镜像（过冲才会发生在回到位之后，而不是刚
+/// 离开二级页就弹一下，2026-11-28 用户反馈）。
+double glassCapsuleTravel(double t) {
   final double x = t.isFinite ? t.clamp(0.0, 1.0) : 0.0;
   if (x <= 0.0) return 0.0;
   if (x >= 1.0) return 1.0;
-  return const Cubic(0.65, 0, 0.35, 1).transform(x);
+  final double y = _kCapsuleTravelSim.x(x * _kCapsuleTravelSeconds);
+  const double settleFrom = 0.96;
+  if (x <= settleFrom) return y;
+  final double y0 = _kCapsuleTravelSim.x(settleFrom * _kCapsuleTravelSeconds);
+  return y0 + (1.0 - y0) * ((x - settleFrom) / (1.0 - settleFrom));
 }
 
-/// 回弹包络：`sin(π · s^2.2)`，`s` 是**沿当前运动方向**的进度。
-///
-/// - 两端恒为 0（`E(0) = E(1) = 0`）→ 端点几何精确，交棒端点继续对齐；
-/// - 峰值刻意晚到（s ≈ 0.83）→ 过冲发生在行程**末端**（撞到目标后回弹），
-///   而不是一起步就甩出去。
-///
-/// **`s` 必须按运动方向取**：去程（`collapse` 递增）用 `s = collapse`；
-/// 返程（`collapse` 递减）必须用 `s = 1 − collapse`。否则同一个峰值会在返程
-/// **初期**被越过，读起来是「刚离开二级页就弹一下」而不是「回到位再回弹」
-/// （2026-11-28 用户反馈）。
-double glassCapsuleBounceEnvelope(double s) {
-  final double x = s.isFinite ? s.clamp(0.0, 1.0) : 0.0;
-  if (x <= 0.0 || x >= 1.0) return 0.0;
-  return math.sin(math.pi * math.pow(x, 2.2).toDouble());
-}
+/// 与底栏切换窗口同长（[kBottomChromeToggleDuration] 500ms）。
+const double _kCapsuleTravelSeconds = 0.5;
 
-/// 胶囊行程的过冲比例（占行程长度的比例）。
-const double kGlassCapsuleOvershootFraction = 0.05;
-
-/// 胶囊行程的过冲上限（dp）。
-///
-/// 行程越长绝对过冲越大，但观感上不该无限放大 —— 超过 24dp 就变成「甩出去」。
-const double kGlassCapsuleMaxOvershootDp = 24.0;
+final SpringSimulation _kCapsuleTravelSim =
+    SpringSimulation(IosMotion.snappy, 0, 1, 0);
 
 /// 同排与堆叠是**同一个连续量**的两个端点，按 Dock 收起进度 `collapse` 插值
 /// —— 和二选一相比，push 二级页 / 滚动收起时胶囊不会横向瞬移。
@@ -424,10 +416,10 @@ const double kGlassCapsuleRestGap = 12.0;
 ///   Dock 在场时 raise 主导（槽位高恒大于净空，逐值不变）；Dock 不在场时 raise
 ///   为 0，落到下限 —— 这正是二级路由上胶囊被 Taskbar 压住的成因，见
 ///   [kGlassCapsuleRestGap]。
-/// [bounce]：是否为横向行程加「缓入 + 末端超出回弹」（见 [glassCapsuleTravelShape]
-///   与 [glassCapsuleBounceEnvelope]）。默认 false = 纯线性，既有调用方逐值不变。
-/// [ascending]：收起进度此刻是否在**递增**（去程）。只在 [bounce] 下生效，
-///   决定回弹包络取 `t` 还是 `1 − t`，从而保证过冲永远发生在行程**末端**。
+/// [bounce]：横向行程是否走 iOS 弹簧（[glassCapsuleTravel]，见其文档）。默认
+///   false = 纯线性，既有调用方逐值不变。
+/// [ascending]：收起进度此刻是否在**递增**（去程）。只在 [bounce] 下生效：
+///   返程取 `1 − glassCapsuleTravel(1 − t)` 镜像，过冲才会发生在行程末端。
 ///
 /// 非玻璃 / 非宽屏时 `row` 恒 false，结果与改动前的堆叠公式逐值相等。
 GlassCapsuleSlot resolveGlassCapsuleSlot({
@@ -504,45 +496,18 @@ GlassCapsuleSlot resolveGlassCapsuleSlot({
   }
 
   final double t = collapse.isFinite ? collapse.clamp(0.0, 1.0) : 0.0;
-  // 横向行程的插值进度。默认线性（既有行为，逐值不变）；[bounce] 时换成
-  // 「缓入基础曲线 + 末端回弹包络」。
-  //
-  // `Cubic(0.65, 0, 0.35, 1)` 关于中点对称（f(1−x) = 1−f(x)），故去程/返程
-  // 共用同一条曲线即可 —— 返程的滞后感与去程严格镜像，不需要另设反曲线。
-  final double travel = bounce ? glassCapsuleTravelShape(t) : t;
+  // 横向行程的插值进度。默认线性（既有行为，逐值不变）；[bounce] 时走 iOS
+  // snappy 弹簧（见 [glassCapsuleTravel]），返程镜像取法保证过冲在回到位之后。
+  final double travel = bounce
+      ? (ascending ? glassCapsuleTravel(t) : 1.0 - glassCapsuleTravel(1.0 - t))
+      : t;
   double lerp(double a, double b) => a + (b - a) * travel;
 
   double left = lerp(rowGeo.clusterLeft, stackedLeft);
   double width = lerp(rowGeo.capsuleWidth, stackedWidth);
   if (bounce) {
-    // 回弹量按**行程长度**折算，且有绝对上限（长行程不会甩飞）。
-    final double leftDelta = stackedLeft - rowGeo.clusterLeft;
-    final double widthDelta = stackedWidth - rowGeo.capsuleWidth;
-    final double travelLen = math.max(leftDelta.abs(), widthDelta.abs());
-    final double bump = math.min(
-      kGlassCapsuleMaxOvershootDp,
-      travelLen * kGlassCapsuleOvershootFraction,
-    );
-    // **包络的进度按运动方向取**，过冲才会发生在「撞到目标之后」：
-    // - 去程（[ascending]）：s = t，峰值落在 t ≈ 0.83，即接近堆叠端时越过它；
-    // - 返程：s = 1 − t，峰值落在 t ≈ 0.17，即接近同排端时越过它。
-    // 若返程仍用 s = t，峰值会在**刚离开二级页**时就到来，读起来是「一起步
-    // 就弹一下」而不是「回到位再回弹」（2026-11-28 用户反馈）。
-    final double s = ascending ? t : 1.0 - t;
-    final double env = glassCapsuleBounceEnvelope(s);
-    // 过冲方向 = **行程方向**再往外推一格。返程的行程方向与 [leftDelta] 相反，
-    // 故符号要整体取反，否则那一下变成「往回拽」而不是「冲过头」。
-    final double dir = ascending ? 1.0 : -1.0;
-    // **只给真正有行程的方向加过冲**：横排形态下 Pad 的可见宽两端都是 400dp
-    // （同排 400 → 堆叠限宽 400），宽度根本没有行程，硬加就会让宽度自己胀
-    // 出去再缩回来 —— 读起来是「胶囊鼓了一下」，不是回弹。
-    if (leftDelta.abs() > 0.5) {
-      left += dir * (leftDelta > 0 ? 1.0 : -1.0) * bump * env;
-    }
-    if (widthDelta.abs() > 0.5) {
-      width += dir * (widthDelta > 0 ? 1.0 : -1.0) * bump * env;
-    }
-    // 过冲可能把几何推出屏幕，必须收口（宽度先收，左缘再按宽度收）。
+    // 弹簧过冲会让 travel 略过 1（或略低于 0）：几何被推出目标端点与屏幕，
+    // 必须收口（宽度先收，左缘再按宽度收）。
     width = width.clamp(0.0, screen.width);
     left = left.clamp(0.0, math.max(0.0, screen.width - width));
   }
@@ -565,7 +530,8 @@ GlassCapsuleSlot resolveGlassCapsuleSlot({
     //   可能是壳层上一次发布的旧值）时仍不被 Taskbar 压住。
     // 两者都与 `collapse` 无关，故整个行程零垂直位移。
     bottomOffset: math.max(rowGeo.bottomMargin, safeBottom),
-    discLeftInSlot: lerpLinear(0.0, stackedDiscDx, travel),
+    discLeftInSlot: lerpLinear(0.0, stackedDiscDx, travel)
+        .clamp(0.0, stackedMaxDx),
   );
 }
 

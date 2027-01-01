@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/theme/ios_motion.dart';
 import '../../core/theme/motion_constants.dart';
 
 /// 顶部玻璃 UI 的显隐策略。
@@ -165,10 +166,17 @@ class _GlassChromeHostState extends State<GlassChromeHost>
       value: 0,
     );
     // 与底栏收展同一套角色化曲线：浮现柔和、隐去利落（见 motion_constants）。
+    // 玻璃档走 iOS smooth 弹簧（200ms 与时长一致）；非玻璃逐值不变。
     _presence = CurvedAnimation(
       parent: _controller,
-      curve: M3ExpressiveMotion.chromeRiseEasing,
-      reverseCurve: M3ExpressiveMotion.chromeSinkEasing,
+      curve: iosGlassGatedCurve(
+        M3ExpressiveMotion.chromeRiseEasing,
+        seconds: 0.2,
+      ),
+      reverseCurve: iosGlassGatedCurve(
+        M3ExpressiveMotion.chromeSinkEasing,
+        seconds: 0.2,
+      ),
     );
   }
 

@@ -2,6 +2,7 @@ import 'package:flutter/animation.dart';
 import 'package:flutter/physics.dart';
 // m3e_core 亦导出形变用的 Cubic 类，与 flutter 的 Cubic 缓动同名；本文件只用 M3EMotion。
 import 'package:m3e_core/m3e_core.dart' hide Cubic;
+import 'package:prism_ui/prism_ui.dart' show SpringCurve;
 
 /// M3 Expressive Motion 常量
 ///
@@ -140,9 +141,20 @@ class M3ExpressiveMotion {
     velocity: 0.06,
   );
 
+  /// 形状形变弹簧（MD3E shape morph）：与 m3e `M3EMotion.expressiveSpatialDefault`
+  /// 同参数（stiffness 380 / 阻尼比 0.8），包成隐式动画可用的弹簧曲线（行程
+  /// 0.45s 内收束、末端精确落在 1）。
+  ///
+  /// **`seconds` 必须等于调用方动画时长（450ms）**：目前唯一消费方是发现页
+  /// `DiscoverCardShell` 的外形 / 旋转切换形变（P1-2）。
+  static final Curve shapeMorphCurve = SpringCurve(
+    SpringDescription.withDampingRatio(mass: 1.0, stiffness: 380, ratio: 0.8),
+    seconds: 0.45,
+  );
+
   // ————————————————— 底栏形态交叉过渡：可见形变前置完成（K1）—————————————————
   //
-  // 一级常驻条 ↔ 二级悬浮胶囊的**交棒窗口**（= 转场 + 底栏收起 260ms + 2 帧容差，
+  // 一级常驻条 ↔ 二级悬浮胶囊的**交棒窗口**（= 转场 + 底栏收起 500ms + 2 帧容差，
   // Android 默认转场 450ms 下 ≈740ms；见 `bottom_bar_morph_overlay.dart` 的
   // `resolveMorphFlightDuration`）**不缩短** —— 它同时承担「浮层独占渲染 /
   // 覆盖整段路由转场 / 覆盖底栏收起落定」三个职责，窗口一短，胶囊真身就会在
@@ -166,11 +178,12 @@ class M3ExpressiveMotion {
   //
   // 底栏/常驻 MiniPlayer 的收展原先复用 FullPlayer 面板的 `panelExpandEasing` /
   // `panelCollapseEasing`。强 S 型展开曲线对一条小高度的底栏起步过于迟滞
-  // （t=0 斜率 0.15 倍均速，「慢起步」在 260ms 里读起来像先顿一下再弹）。
+  // （t=0 斜率 0.15 倍均速，「慢起步」在 500ms 里也读起来像先顿一下再弹）。
   // 本组常量给底栏场景独立语汇：回升更柔。**时长必须维持
-  // `kBottomChromeToggleDuration`（260ms）不变** —— 交棒飞行窗口的顺延预算
-  // （`resolveMorphFlightDuration` = 260ms + 32ms 容差）按它校准，放宽会让
-  // 真身在窗口关闭时未落定而跳变。
+  // `kBottomChromeToggleDuration`（500ms）不变** —— 交棒飞行窗口的顺延预算
+  // （`resolveMorphFlightDuration` = transition + 500ms + 32ms 容差）按它校准，
+  // 放宽会让真身在窗口关闭时未落定而跳变。玻璃档由 iosGlassGatedCurve 换成
+  // iOS smooth 弹簧（同为 500ms，见 ios_motion.dart）。
 
   /// 底栏回升（展开/浮出）缓动：平滑 ease-out，起步自然、长软着陆。
   ///
@@ -201,4 +214,83 @@ class M3ExpressiveMotion {
   /// 出场这里却用通用 `easeIn`，两者不同源。本批**只命名不换值**（计划 §10 明令）；
   /// 换曲线属行为变更，另开一轮评估。
   static const Curve switcherExitCurve = Curves.easeIn;
+
+  // ————————————————— 交互弹簧命名出口（P2-3，零参数变更）—————————————————
+  //
+  // 只把 m3e_core 官方 MD3E 预设收成具名出口，供「交互触发」的动效引用：
+  // - kSpatialFast：小控件尺寸 / 位置 / 圆角 / 按压回弹（过冲 ~9.5%）；
+  // - kSpatialDefault：面板展开、折叠分组、指示器滑动（轻微过冲 ~1.5%）；
+  // - kEffectsDefault：颜色 / 透明度（damping 1.0 临界阻尼，不过冲）。
+  //
+  // 下面三个 `*Curve` 是给隐式动画（AnimatedSize / AnimatedAlign / AnimatedScale /
+  // AnimatedOpacity / TweenAnimationBuilder）用的弹簧曲线包装：与对应预设同
+  // 物理参数，`seconds` 必须等于调用方动画时长（见各 `*Duration`）。
+  // **不替换任何存量取值**：既有调用点改引用只意味着换成同名预设对象本身。
+  // 常驻动画（列表频谱、歌词、封面）仍走限帧驱动，不适用本组出口。
+
+  /// 小控件交互弹簧：[M3EMotion.expressiveSpatialFast]（stiffness 800 / 阻尼比 0.6）。
+  static const M3EMotion kSpatialFast = M3EMotion.expressiveSpatialFast;
+
+  /// 面板 / 指示器交互弹簧：[M3EMotion.expressiveSpatialDefault]
+  /// （stiffness 380 / 阻尼比 0.8）。
+  static const M3EMotion kSpatialDefault = M3EMotion.expressiveSpatialDefault;
+
+  /// 颜色 / 透明度交互弹簧：[M3EMotion.expressiveEffectsDefault]
+  /// （stiffness 1600 / 阻尼比 1.0，不过冲，比 effectsFast 更从容）。
+  static const M3EMotion kEffectsDefault = M3EMotion.expressiveEffectsDefault;
+
+  /// 与 [kSpatialFastCurve] 配套的动画时长。
+  static const Duration kSpatialFastDuration = Duration(milliseconds: 350);
+
+  /// 与 [kSpatialDefaultCurve] 配套的动画时长。
+  static const Duration kSpatialDefaultDuration = Duration(milliseconds: 450);
+
+  /// 与 [kEffectsDefaultCurve] 配套的动画时长。
+  static const Duration kEffectsDefaultDuration = Duration(milliseconds: 300);
+
+  /// [kSpatialFast] 的隐式动画弹簧曲线（行程 350ms，末端精确落 1）。
+  static final Curve kSpatialFastCurve = _springCurveOf(
+    kSpatialFast,
+    kSpatialFastDuration,
+  );
+
+  /// [kSpatialDefault] 的隐式动画弹簧曲线（行程 450ms，末端精确落 1）。
+  static final Curve kSpatialDefaultCurve = _springCurveOf(
+    kSpatialDefault,
+    kSpatialDefaultDuration,
+  );
+
+  // ———————————————— 按压 / 状态弹簧（爱心 pop、播放键按压缩圆角）————————————
+  //
+  // 收藏爱心状态翻转做 1.0 → 1.32 → 1.0 的 pop（390ms）；播放键按压时圆角
+  // 50% → 30% 的过渡与它共用同一条空间弹簧曲线/时长（「同一弹簧」）。
+  // 取 kSpatialDefault（stiffness 380 / damping 0.8，过冲约 1.5%）：过冲小，
+  // 1.32 的峰值只多约 0.005，肉眼即 1.32；圆角 30% 只多压约 0.3 个点。
+
+  /// 按压 / 状态弹簧行程（390ms）。
+  static const Duration kPressPopDuration = Duration(milliseconds: 390);
+
+  /// 按压 / 状态弹簧曲线：与 [kSpatialDefault] 同物理参数、行程 390ms 的
+  /// [SpringCurve] 包装；末端精确落 1。
+  static final Curve kPressPopCurve = _springCurveOf(
+    kSpatialDefault,
+    kPressPopDuration,
+  );
+
+  /// [kEffectsDefault] 的隐式动画弹簧曲线（行程 300ms，末端精确落 1）。
+  static final Curve kEffectsDefaultCurve = _springCurveOf(
+    kEffectsDefault,
+    kEffectsDefaultDuration,
+  );
+
+  static Curve _springCurveOf(M3EMotion motion, Duration duration) {
+    return SpringCurve(
+      SpringDescription.withDampingRatio(
+        mass: 1.0,
+        stiffness: motion.stiffness,
+        ratio: motion.damping,
+      ),
+      seconds: duration.inMicroseconds / Duration.microsecondsPerSecond,
+    );
+  }
 }

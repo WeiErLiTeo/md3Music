@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../build_flags.dart';
+import '../theme/ios_motion.dart';
 import '../theme/motion_constants.dart';
 import 'responsive_layout.dart';
 
@@ -150,8 +151,9 @@ class _ImeCollapseState extends State<ImeCollapse>
     // CurvedAnimation 只建一次：放进 build 会每帧给 _sink 多挂一个监听。
     _sinkCurve = CurvedAnimation(
       parent: _sink,
-      curve: M3ExpressiveMotion.panelCollapseEasing,
-      reverseCurve: M3ExpressiveMotion.panelExpandEasing,
+      // 玻璃档走 iOS smooth 弹簧（与底栏同一条 500ms 窗口）；非玻璃逐值不变。
+      curve: iosGlassGatedCurve(M3ExpressiveMotion.panelCollapseEasing),
+      reverseCurve: iosGlassGatedCurve(M3ExpressiveMotion.panelExpandEasing),
     );
     TextInputFocusTracker.attach();
   }

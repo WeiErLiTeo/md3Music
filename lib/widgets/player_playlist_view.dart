@@ -7,11 +7,13 @@ import 'package:provider/provider.dart';
 
 import '../core/build_flags.dart';
 import '../core/remote/tv_reorder.dart';
+import '../core/theme/app_dimens.dart';
 import '../core/utils/app_haptics.dart';
 import '../core/utils/app_toast.dart';
 import '../data/models/song.dart';
 import '../modules/player/playlist_swipe.dart';
 import '../providers/player_provider.dart';
+import 'm3e_floating_toolbar.dart';
 import 'm3e_sort_sheet.dart';
 import 'm3e_undo_pill_host.dart';
 import 'glass/glass_dialog.dart';
@@ -22,8 +24,10 @@ import 'playing_spectrum_indicator.dart';
 ///
 /// 编辑 / 删除 / 排序与「歌单详情页」共用同一套心智模型：
 /// - 常态：点击切歌；长按进入编辑模式并选中该项
-/// - 编辑模式：顶栏「✕ / 已选 N 首 / 全选 / 删除」，封面位替换为圆形复选框，
-///   右侧出现把手用于拖拽重排（多选视觉与 SongListItem 一致）
+/// - 编辑模式（非 TV）：底部 Vibrant 悬浮工具栏「已选 N 首 / 全选 / 删除 /
+///   退出」，封面位替换为圆形复选框，右侧出现把手用于拖拽重排（多选视觉与
+///   SongListItem 一致）；TV 遥控不接浮栏，保留顶栏「✕ / 已选 N 首 / 全选 /
+///   删除」旧路径
 /// - 排序：播放顺序 / 标题 / 时长，重复点同一项切换升降序；队列的顺序就是
 ///   播放顺序，因此排序会真实重排队列（见 [PlayerProvider.sortPlaylist]）
 ///
@@ -525,14 +529,26 @@ class PlayerPlaylistViewState extends State<PlayerPlaylistView> {
                 children: [
                   Column(
                     children: [
-                      _editMode
-                          ? _buildEditHeader(playerProvider, playlist, colors)
-                          : _buildNormalHeader(playerProvider, playlist, colors),
+                      if (!_editMode)
+                        _buildNormalHeader(
+                          playerProvider,
+                          playlist,
+                          colors,
+                        )
+                      // 非 TV 编辑态把动作交给底部 Vibrant 悬浮工具栏，
+                      // 面板头部不再占一行；TV 遥控保留原编辑头部。
+                      else if (kTvBuild)
+                        _buildEditHeader(playerProvider, playlist, colors),
                       Expanded(
                         child: _buildList(playerProvider, playlist, data, colors),
                       ),
                     ],
                   ),
+                  // 编辑态 Vibrant 悬浮工具栏（非 TV）：悬在面板底部，位于
+                  // 播放控制区之上；玻璃开时由 M3EFloatingToolbar 内部换
+                  // prism 玻璃胶囊与玻璃圆钮。
+                  if (_editMode && !kTvBuild)
+                    _buildEditToolbar(playerProvider, playlist),
                   // M3E 撤销条：悬浮在面板底部（M3UndoPill 自带 Positioned）
                   M3EUndoPillHost(
                     request: _undoRequest,
@@ -584,7 +600,56 @@ class PlayerPlaylistViewState extends State<PlayerPlaylistView> {
     );
   }
 
-  /// 编辑模式头部：关闭 / 已选 N 首 / 全选 / 删除（与歌单页多选顶栏一致）
+  /// 编辑态 Vibrant 悬浮工具栏（非 TV）：已选 N 首 + 全选 / 删除（error 语义）
+  /// + 主操作「退出」。定位按面板底边（左右 16、底 12），不叠系统手势条净空：
+  /// 本面板在完整播放器内部，底部控制区已由播放页自己避让。
+  Widget _buildEditToolbar(
+    PlayerProvider playerProvider,
+    List<Song> playlist,
+  ) {
+    final bool allSelected =
+        playlist.isNotEmpty && _selectedIds.length == playlist.length;
+    final bool hasSelection = _selectedIds.isNotEmpty;
+    return Positioned(
+      left: AppSpacing.lg,
+      right: AppSpacing.lg,
+      bottom: AppSpacing.md,
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 480),
+          child: M3EFloatingToolbar(
+            label: '已选 ${_selectedIds.length} 首',
+            primaryLabel: '退出',
+            primaryIcon: Icons.close,
+            primaryTooltip: '退出选择',
+            primaryKey: const ValueKey('queue-edit-exit'),
+            onPrimary: _exitEditMode,
+            actions: <M3EFloatingToolbarAction>[
+              M3EFloatingToolbarAction(
+                icon: allSelected ? Icons.deselect : Icons.select_all,
+                tooltip: allSelected ? '取消全选' : '全选',
+                widgetKey: const ValueKey('queue-edit-select-all'),
+                onPressed: playlist.isEmpty
+                    ? null
+                    : () => _toggleSelectAll(playlist),
+              ),
+              M3EFloatingToolbarAction(
+                icon: Icons.delete_outline,
+                tooltip: '删除',
+                destructive: true,
+                widgetKey: const ValueKey('queue-edit-delete'),
+                onPressed: hasSelection
+                    ? () => _confirmDeleteSelected(playerProvider)
+                    : null,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 编辑模式头部（仅 TV）：关闭 / 已选 N 首 / 全选 / 删除
   Widget _buildEditHeader(
     PlayerProvider playerProvider,
     List<Song> playlist,

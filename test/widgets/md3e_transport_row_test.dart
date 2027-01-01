@@ -502,4 +502,90 @@ void main() {
       await tester.pumpAndSettle();
     });
   });
+
+  group('MD3ETransportRow 播放键按压缩圆角（空间弹簧）', () {
+    double radiusOf(WidgetTester tester, IconData icon) {
+      final Material material = tester.widget<Material>(
+        find
+            .ancestor(
+              of: find.byIcon(icon),
+              matching: find.byWidgetPredicate(
+                (w) => w is Material && w.shape is RoundedRectangleBorder,
+              ),
+            )
+            .first,
+      );
+      final RoundedRectangleBorder shape =
+          material.shape! as RoundedRectangleBorder;
+      return (shape.borderRadius as BorderRadius).topLeft.x;
+    }
+
+    testWidgets('静止 50% 正圆；按下弹簧过渡到约 30%，松开回弹到 50%', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: MD3ETransportRow(
+                isPlaying: false,
+                onPrevious: () {},
+                onPlayPause: () {},
+                onNext: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 静止：中央播放键 50%（72dp → 36dp 正圆），侧键仍是 8dp 圆角矩形。
+      expect(radiusOf(tester, Icons.play_arrow), closeTo(36, 0.01));
+      expect(radiusOf(tester, Icons.skip_previous), 8);
+      expect(radiusOf(tester, Icons.skip_next), 8);
+
+      final gesture = await tester.startGesture(
+        tester.getCenter(find.byIcon(Icons.play_arrow)),
+      );
+      await tester.pump();
+      // 按下后 220ms（空间弹簧已到 30% 附近，允许轻微过冲）。
+      await tester.pump(const Duration(milliseconds: 220));
+      final double pressed = radiusOf(tester, Icons.play_arrow);
+      expect(pressed, closeTo(21.6, 1.2), reason: '按下应过渡到 30%（72×0.3=21.6）');
+      expect(pressed, lessThan(36));
+      // 侧键不受播放键按压圆角影响。
+      expect(radiusOf(tester, Icons.skip_previous), 8);
+
+      await gesture.up();
+      await tester.pump();
+      await tester.pumpAndSettle();
+      expect(radiusOf(tester, Icons.play_arrow), closeTo(36, 0.01));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('减弱动态效果：按下直接落 30%，不跑弹簧过渡', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MediaQuery(
+            data: const MediaQueryData(disableAnimations: true),
+            child: Scaffold(
+              body: Center(
+                child: MD3ETransportRow(
+                  isPlaying: false,
+                  onPlayPause: () {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final gesture = await tester.startGesture(
+        tester.getCenter(find.byIcon(Icons.play_arrow)),
+      );
+      await tester.pump();
+      expect(radiusOf(tester, Icons.play_arrow), closeTo(21.6, 0.01));
+      await gesture.up();
+      await tester.pump();
+      expect(radiusOf(tester, Icons.play_arrow), closeTo(36, 0.01));
+    });
+  });
 }

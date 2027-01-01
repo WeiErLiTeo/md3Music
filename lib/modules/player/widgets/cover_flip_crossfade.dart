@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import '../cover_flip_physics.dart';
 import '../cover_switch_physics.dart' show CoverSwitchIntent;
 import '../cover_swipe_flip_physics.dart';
+import 'cover_swipe_gesture.dart';
 import '../../../widgets/player_artwork_image.dart'
     show
         PlayerArtworkImage,
@@ -992,15 +993,16 @@ class _CoverFlipCrossfadeState extends State<CoverFlipCrossfade>
       },
     );
     if (!widget.swipeEnabled) return body;
-    // 手势挂在最外层：与祖先 onTap / onVerticalDrag* / PageView 的横向识别器
-    // 同时入竞技场，内层先认领（与 CoverSwitchPager 接线一致）。横滑会顺带
-    // 取消 tap 与 Zen 长按；Windows 右键走 onSecondaryTap，不进主键识别器。
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onHorizontalDragStart: _onSwipeStart,
-      onHorizontalDragUpdate: _onSwipeUpdate,
-      onHorizontalDragEnd: _onSwipeEnd,
-      onHorizontalDragCancel: _onSwipeCancel,
+    // 手势挂在最外层：与祖先 onTap / onVerticalDrag* / PageView 的横滑识别器
+    // 同时入竞技场。横滑识别器只接受偏离水平 ≤ 30° 的拖动，>30° 的斜下 /
+    // 竖向拖动由外层 CoverPullGestureDetector 的竖向识别器互补认领（下拉
+    // 收起），不再被 45° 隐含分界误判成切歌，也不会漏给 PageView 切页签。
+    // 横滑会顺带取消 tap 与 Zen 长按；Windows 右键走 onSecondaryTap，不进主键识别器。
+    return CoverSwipeGestureDetector(
+      onStart: _onSwipeStart,
+      onUpdate: _onSwipeUpdate,
+      onEnd: _onSwipeEnd,
+      onCancel: _onSwipeCancel,
       child: body,
     );
   }

@@ -493,10 +493,10 @@ void main() {
 
     // ── 返程（二级页 pop 回一级页）──
     //
-    // 2026-11-28 报障：返程时回弹发生在**初期**。根因是包络固定取 `s = t`，
-    // 而返程从 t=1 递减 —— 峰值（s ≈ 0.83）恰好落在刚离开二级页的那几帧。
-    // 修法是包络按方向取 `s = ascending ? t : 1 − t`。
-    test('返程回弹在末端：t 接近 0 时才越过同排端', () {
+    // 2026-11-28 报障：返程时回弹发生在**初期**（刚离开二级页就弹一下）。
+    // 修法是过冲的进度按运动方向取：返程镜像成 `1 − glassCapsuleTravel(1 − t)`
+    // —— 过冲只发生在回到位之后。
+    test('返程镜像：过冲在回到位之后（t 接近 0），刚进返程不朝反方向弹', () {
       GlassCapsuleSlot back(double t) => resolveGlassCapsuleSlot(
         screen: pad,
         dockCount: 5,
@@ -510,8 +510,10 @@ void main() {
       );
       final origin = at(0); // 同排端点（返程终点）
       final start = at(1); // 堆叠端点（返程起点）
+      final travelSpan = (start.left - origin.left).abs();
 
-      // 初期（t = 0.95，刚离开二级页）：不应过冲。
+      // 初期（t = 0.95，刚离开二级页）：朝同排端走，不该先朝反方向弹；
+      // 弹簧起步即走（snappy 前 4% 行程已走约 4%），仍在起点附近。
       final early = back(0.95);
       expect(
         early.left,
@@ -520,11 +522,11 @@ void main() {
       );
       expect(
         (early.left - start.left).abs(),
-        lessThan((start.left - origin.left).abs() * 0.1),
-        reason: 't=0.95 时应基本贴在起点附近（缓入起手）',
+        lessThan(travelSpan * 0.1),
+        reason: 't=0.95 时仍在起点附近',
       );
 
-      // 末端（t ≈ 0.17，接近同排端）：应越过同排端点。
+      // 末端（t 接近 0）：越过同排端再落回。
       var maxBackOvershoot = 0.0;
       for (var i = 1; i <= 30; i++) {
         final t = i / 100;
@@ -534,21 +536,27 @@ void main() {
       expect(maxBackOvershoot, greaterThan(0.0), reason: '返程末端应有超出回弹');
       expect(
         maxBackOvershoot,
-        lessThanOrEqualTo(kGlassCapsuleMaxOvershootDp + 1e-9),
+        lessThanOrEqualTo(travelSpan * 0.0068 + 1e-9),
+        reason: 'iOS snappy 过冲约 0.63% 行程（不再是旧包络的 5%）',
+      );
+      expect(
+        maxBackOvershoot,
+        greaterThan(travelSpan * 0.003),
+        reason: '过冲应可见（不是 0.1% 以下的装饰数值）',
       );
     });
 
     test('去程 / 返程的过冲方向相反（都是「冲过头」而非「往回拽」）', () {
       final origin = at(0);
       final target = at(1);
-      // 去程的过冲峰值在 t ≈ 0.83（接近堆叠端）。
-      final forward = at(0.83, bounce: true).left;
-      // 返程的过冲峰值在 t ≈ 0.17（接近同排端）—— 由 `s = 1 − t` 决定。
+      // 去程的过冲落在弹簧自然峰值 ≈ t=0.95（接近堆叠端）。
+      final forward = at(0.95, bounce: true).left;
+      // 返程镜像：峰值落在 t = 0.05（接近同排端）。
       final backward = resolveGlassCapsuleSlot(
         screen: pad,
         dockCount: 5,
         safeBottom: 24,
-        collapse: 0.17,
+        collapse: 0.05,
         dockBase: 0.5,
         maxTrackWidth: padMax,
         dockRaise: 0,
@@ -574,17 +582,22 @@ void main() {
       }
     });
 
-    test('缓入成立：t=0.3 的位移小于线性', () {
+    test('弹簧起步即走、末端收束：t=0.3 已走六成、t=0.5 近九成', () {
       final first = at(0);
       final last = at(1);
       final total = (last.left - first.left).abs();
-      final moved = (at(0.3).left - first.left).abs();
-      expect(moved, lessThan(total * 0.3), reason: '前段滞后，不与 Dock 抢位');
-      expect(moved, greaterThan(0.0), reason: '仍在推进，不是卡住');
+      final movedEarly = (at(0.3).left - first.left).abs();
+      final movedHalf = (at(0.5).left - first.left).abs();
+      expect(movedEarly, greaterThan(total * 0.5),
+          reason: 'snappy 起步即走（旧实现刻意缓入到 17% 的做法已换掉）');
+      expect(movedHalf, greaterThan(total * 0.85));
+      expect(movedEarly, lessThan(total), reason: '还没到位');
     });
 
-    test('存在过冲：中后段越过堆叠端点', () {
+    test('存在过冲：中后段越过堆叠端点（snappy 自然过冲 ≈ 0.63%）', () {
+      final first = at(0);
       final last = at(1);
+      final travelSpan = (last.left - first.left).abs();
       var maxOvershoot = 0.0;
       for (var i = 70; i <= 99; i++) {
         final s = at(i / 100);
@@ -595,14 +608,18 @@ void main() {
       expect(maxOvershoot, greaterThan(0.0), reason: '应存在超出回弹');
       expect(
         maxOvershoot,
-        lessThanOrEqualTo(kGlassCapsuleMaxOvershootDp + 1e-9),
-        reason: '过冲不得突破上限',
+        lessThanOrEqualTo(travelSpan * 0.0068 + 1e-9),
+        reason: 'snappy 过冲约 0.63% 行程（不再叠 5% 自定义包络）',
+      );
+      expect(
+        maxOvershoot,
+        greaterThan(travelSpan * 0.003),
+        reason: '过冲应可见',
       );
     });
 
-    test('过冲有绝对上限：长行程也被钳住', () {
-      // dockBase = 1（右停靠）时行程最长（≈653dp），比例值 ≈32.6 > 上限 24，
-      // 正好用来验证钳制生效。
+    test('过冲随行程等比缩放：长行程也按 0.63% 走（不再设 24dp 上限）', () {
+      // dockBase = 1（右停靠）时行程最长（≈653dp）。
       GlassCapsuleSlot atRight(double t) => resolveGlassCapsuleSlot(
         screen: pad,
         dockCount: 5,
@@ -615,19 +632,19 @@ void main() {
       );
       final first = atRight(0);
       final last = atRight(1);
-      final travel = (last.left - first.left).abs();
-      expect(
-        travel * kGlassCapsuleOvershootFraction,
-        greaterThan(kGlassCapsuleMaxOvershootDp),
-        reason: '本行程的比例值应超过上限，否则测不到钳制',
-      );
+      final travelSpan = (last.left - first.left).abs();
+      expect(travelSpan, greaterThan(500.0), reason: '长行程样本');
       var maxOver = 0.0;
       for (var i = 70; i <= 99; i++) {
         final over = atRight(i / 100).left - last.left;
         if (over > maxOver) maxOver = over;
       }
       expect(maxOver, greaterThan(0.0), reason: '长行程应有可见回弹');
-      expect(maxOver, lessThanOrEqualTo(kGlassCapsuleMaxOvershootDp + 1e-9));
+      expect(
+        maxOver / travelSpan,
+        closeTo(1.00629 - 1, 0.0005),
+        reason: '过冲比例与 snappy(bounce 0.15) 的一致',
+      );
     });
 
     test('边界收口：任意 t 下都不溢出屏幕', () {
@@ -656,14 +673,20 @@ void main() {
       }
     });
 
-    test('缓动曲线与包络的端点性质', () {
-      expect(glassCapsuleTravelShape(0), 0.0);
-      expect(glassCapsuleTravelShape(1), 1.0);
-      expect(glassCapsuleBounceEnvelope(0), 0.0);
-      expect(glassCapsuleBounceEnvelope(1), 0.0);
-      // 峰值落在后半段（等 Dock 先离场）。
-      expect(glassCapsuleBounceEnvelope(0.83),
-          greaterThan(glassCapsuleBounceEnvelope(0.3)));
+    test('glassCapsuleTravel：端点精确、snappy 过冲 0.63%', () {
+      expect(glassCapsuleTravel(0), 0.0);
+      expect(glassCapsuleTravel(1), 1.0);
+      expect(glassCapsuleTravel(double.nan), 0.0);
+      var peak = 0.0;
+      for (var i = 0; i <= 100; i++) {
+        final v = glassCapsuleTravel(i / 100);
+        if (v > peak) peak = v;
+      }
+      // iOS snappy（bounce 0.15）的过冲 = exp(−πζ/√(1−ζ²)) ≈ 0.63%。
+      expect(peak, closeTo(1.00629, 5e-4), reason: '过冲峰值');
+      // 弹簧末端自然末值不落在 1，靠最后 4% 线性收口保证端点精确。
+      expect(glassCapsuleTravel(0.96), greaterThan(1.0));
+      expect(glassCapsuleTravel(1.0), 1.0);
     });
 
     test('wide 字段：横屏玻璃为真；竖屏 / 玻璃关为假', () {

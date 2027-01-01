@@ -135,8 +135,15 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('已选 1 首'), findsOneWidget);
-      expect(find.text('全选'), findsOneWidget);
-      expect(find.text('删除'), findsOneWidget);
+      // 非 TV 编辑动作已迁到 Vibrant 悬浮工具栏（图标钮 + tooltip + key）。
+      expect(
+        find.byKey(const ValueKey('queue-edit-select-all')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('queue-edit-delete')), findsOneWidget);
+      expect(find.byKey(const ValueKey('queue-edit-exit')), findsOneWidget);
+      expect(find.byTooltip('全选'), findsOneWidget);
+      expect(find.byTooltip('删除'), findsOneWidget);
       // 编辑模式下出现拖拽把手，复选框与封面并排（封面不消失）
       expect(find.byIcon(Icons.drag_handle), findsNWidgets(3));
       expect(find.byType(PlayerArtworkImage), findsNWidgets(3));
@@ -158,11 +165,11 @@ void main() {
 
       await tester.longPress(find.text('B'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('全选'));
+      await tester.tap(find.byKey(const ValueKey('queue-edit-select-all')));
       await tester.pumpAndSettle();
       expect(find.text('已选 3 首'), findsOneWidget);
 
-      await tester.tap(find.text('取消全选'));
+      await tester.tap(find.byKey(const ValueKey('queue-edit-select-all')));
       await tester.pumpAndSettle();
       expect(find.text('已选 0 首'), findsOneWidget);
     } finally {
@@ -253,7 +260,7 @@ void main() {
       // 选中非当前播放的 'B'
       await tester.longPress(find.text('B'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('删除'));
+      await tester.tap(find.byKey(const ValueKey('queue-edit-delete')));
       await tester.pumpAndSettle();
 
       expect(find.byType(AlertDialog), findsOneWidget);

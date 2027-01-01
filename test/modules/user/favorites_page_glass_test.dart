@@ -352,4 +352,29 @@ void main() {
       reason: '回顶后让位应恢复成展开态的实测值（$expandedRowTop）',
     );
   });
+
+  testWidgets('一级横滑让位：子页签不横滑切页，点击顶部导航按钮切换', (tester) async {
+    await pumpPage(tester, glass: true, playlistCount: 20);
+    await pumpFrames(tester, frames: 20);
+
+    int? selectedTab() =>
+        tester.widget<GlassTabBar>(find.byType(GlassTabBar)).selectedIndex;
+    expect(selectedTab(), 0);
+
+    await tester.fling(find.byType(TabBarView), const Offset(-300, 0), 1200);
+    await pumpFrames(tester, frames: 40);
+    expect(selectedTab(), 0, reason: '向左横滑不应切到专辑页（让位外层一级切页）');
+    await tester.fling(find.byType(TabBarView), const Offset(300, 0), 1200);
+    await pumpFrames(tester, frames: 40);
+    expect(selectedTab(), 0, reason: '向右横滑也不应切子页签');
+
+    final artistTab = find.descendant(
+      of: find.byType(GlassTabBar),
+      matching: find.text('歌手'),
+    );
+    expect(artistTab, findsOneWidget);
+    await tester.tap(artistTab);
+    await pumpFrames(tester, frames: 40);
+    expect(selectedTab(), 2, reason: '点击歌手导航按钮应切到歌手页');
+  });
 }

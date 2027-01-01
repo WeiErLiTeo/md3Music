@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../cover_switch_physics.dart';
+import 'cover_swipe_gesture.dart';
 
 /// 封面横向切换 pager：把「上一首 / 当前 / 下一首」三张封面按横向位移排布，
 /// 支持 1:1 跟手拖动、松手吸附、越界回弹。
@@ -15,8 +16,11 @@ import '../cover_switch_physics.dart';
 ///   * 拖动 / 吸附 / 回弹属 §10.1 的满帧例外，**禁止限帧**。
 ///
 /// 手势归属：本组件的横滑识别器挂在封面方盒内，是外层内容区 `PageView` 的
-/// 后代——同为 `HorizontalDragGestureRecognizer` 时竞技场取最先注册者（最内层），
-/// 所以封面内横滑归本组件、封面外横滑仍归PageView（详见计划 §2.2）。
+/// 后代。横滑识别器只接受偏离水平 ≤ 30° 的拖动（见
+/// [kCoverSwipeMaxAngleDegrees]）；>30° 的斜下 / 竖向拖动由外层
+/// [CoverPullGestureDetector] 的竖向识别器按互补判据认领（下拉收起），
+/// 不会再被 45° 隐含分界误判成切歌，也不会漏给 PageView 切页签。
+/// 封面内横滑归本组件、封面外横滑仍归 PageView。
 class CoverSwitchPager extends StatefulWidget {
   const CoverSwitchPager({
     super.key,
@@ -379,15 +383,15 @@ class CoverSwitchPagerState extends State<CoverSwitchPager>
         ),
       ),
     );
-    // 关闭手势时连 GestureDetector 都不建：留在树上会让外层 PageView 的横滑
-    // 继续被本组件（内层先注册）抢走，等于开关无效。
+    // 关闭手势时连识别器都不建：留在树上会让外层 PageView 的横滑继续被
+    // 本组件（内层先注册）抢走，等于开关无效。开启时走 30° 角度感知的
+    // 横滑手势层（>30° 的斜向 / 竖向拖动交给外层下拉收起，不切歌）。
     if (!widget.swipeEnabled) return body;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onHorizontalDragStart: _onDragStart,
-      onHorizontalDragUpdate: _onDragUpdate,
-      onHorizontalDragEnd: _onDragEnd,
-      onHorizontalDragCancel: _onDragCancel,
+    return CoverSwipeGestureDetector(
+      onStart: _onDragStart,
+      onUpdate: _onDragUpdate,
+      onEnd: _onDragEnd,
+      onCancel: _onDragCancel,
       child: body,
     );
   }

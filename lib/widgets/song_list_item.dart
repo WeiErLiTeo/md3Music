@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 
 import '../core/build_flags.dart';
 import '../core/platform_capabilities.dart' show isWindowsDesktop;
+import '../core/remote/tv_double_select.dart';
 import '../core/remote/tv_menu_key_shortcuts.dart';
 import '../core/services/lyrico_editor.dart';
 import '../core/services/local_tag_refresh_service.dart';
@@ -35,6 +36,7 @@ import '../providers/kugou_provider.dart';
 import '../providers/local_favorites_provider.dart';
 import '../providers/player_provider.dart';
 import 'add_to_playlist_dialog.dart';
+import 'm3e_heart_pop.dart';
 import 'menu_action_cell.dart';
 import 'play_next_flight.dart';
 import 'playing_spectrum_indicator.dart';
@@ -859,28 +861,37 @@ class SongListItem extends StatelessWidget {
     // OK=播放/切换选中/当前播放行进 FullPlayer，OK 长按=上下文菜单
     // （页面可经 onContextMenuOverride 重定向）。
     if (kTvBuild) {
+      final VoidCallback? tvSelect = tapHandler == null
+          ? null
+          : () {
+              AppHaptics.click(HapticCategory.listItem);
+              // tv: 焦点在「正在播放的歌」行上时，OK 直接进入
+              // FullPlayer 而不是重播该行（[openFullPlayer] 自带
+              // 防重复入栈与车机守卫）；多选模式保持切换选中语义。
+              if (!isSelectMode && isCurrentSong) {
+                openFullPlayer(context);
+                return;
+              }
+              tapHandler();
+            };
       // tv: 遥控菜单键=直接开本行「更多菜单」（与行尾三个点同源
       // [_showMoreMenu]），不走 _tvContextAction 优先级链——那是 OK 长按的
       // 语义（歌单/云盘页重定向进多选）。没有更多菜单的行（每日推荐/
       // 多选模式）onMenu 传 null，TvMenuKeyShortcuts 等价于裸 child。
-      return TvMenuKeyShortcuts(
-        onMenu: _hasMoreMenu ? () => _showMoreMenu(context) : null,
-        child: DpadFocusable(
-          onSelect: tapHandler == null
-              ? null
-              : () {
-                  AppHaptics.click(HapticCategory.listItem);
-                  // tv: 焦点在「正在播放的歌」行上时，OK 直接进入
-                  // FullPlayer 而不是重播该行（[openFullPlayer] 自带
-                  // 防重复入栈与车机守卫）；多选模式保持切换选中语义。
-                  if (!isSelectMode && isCurrentSong) {
-                    openFullPlayer(context);
-                    return;
-                  }
-                  tapHandler();
-                },
-          onLongSelect: _tvContextAction(context),
-          child: row,
+      // tv: 普通歌曲行支持连按两次 OK / 双击直接进入播放器；多选模式
+      // 保持切换选中语义，不接双击。
+      return TvDoubleSelectDetector(
+        onSingle: tvSelect,
+        onDouble: (!isSelectMode && tvSelect != null)
+            ? () => openFullPlayer(context)
+            : null,
+        builder: (rowContext, onSelect) => TvMenuKeyShortcuts(
+          onMenu: _hasMoreMenu ? () => _showMoreMenu(rowContext) : null,
+          child: DpadFocusable(
+            onSelect: onSelect,
+            onLongSelect: _tvContextAction(rowContext),
+            child: row,
+          ),
         ),
       );
     }
@@ -1027,29 +1038,12 @@ class SongListItem extends StatelessWidget {
     FavoritesProvider favoritesProvider,
     LocalFavoritesProvider localFavoritesProvider,
   ) {
-    return Semantics(
-      button: true,
-      label: isFavorited ? '取消收藏' : '收藏',
-      child: GestureDetector(
-        onTap: () => song.isOnline
-            ? favoritesProvider.toggleFavorite(song)
-            : localFavoritesProvider.toggleFavorite(song.id),
-        behavior: HitTestBehavior.opaque,
-        // 44×44 触控盒（行高由 52 封面决定，不放宽视觉图标，行不位移）
-        child: SizedBox(
-          width: 44,
-          height: 44,
-          child: Center(
-            child: Icon(
-              isFavorited ? Icons.favorite : Icons.favorite_border,
-              size: 18,
-              color: isFavorited
-                  ? colorScheme.error
-                  : colorScheme.onSurfaceVariant,
-            ),
-          ),
-        ),
-      ),
+    return _ListFavoriteButton(
+      song: song,
+      isFavorited: isFavorited,
+      colorScheme: colorScheme,
+      favoritesProvider: favoritesProvider,
+      localFavoritesProvider: localFavoritesProvider,
     );
   }
 
@@ -1199,6 +1193,71 @@ class _TappableSongMetaState extends State<_TappableSongMeta> {
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
       style: widget.style,
+    );
+  }
+}
+
+/// 列表行尾的收藏爱心：与播放页同款配色（收藏 = error 红，未收藏 =
+/// onSurfaceVariant）+ 同款点按 pop 动效（[M3EHeartPop]：1.0 → 1.32 → 1.0，
+/// 390ms 空间弹簧）。状态放在本 State 里：点按先自增 popTick，再切换收藏集合。
+class _ListFavoriteButton extends StatefulWidget {
+  const _ListFavoriteButton({
+    required this.song,
+    required this.isFavorited,
+    required this.colorScheme,
+    required this.favoritesProvider,
+    required this.localFavoritesProvider,
+  });
+
+  final Song song;
+  final bool isFavorited;
+  final ColorScheme colorScheme;
+  final FavoritesProvider favoritesProvider;
+  final LocalFavoritesProvider localFavoritesProvider;
+
+  @override
+  State<_ListFavoriteButton> createState() => _ListFavoriteButtonState();
+}
+
+class _ListFavoriteButtonState extends State<_ListFavoriteButton> {
+  int _popTick = 0;
+
+  void _handleTap() {
+    setState(() => _popTick++);
+    final Song song = widget.song;
+    if (song.isOnline) {
+      widget.favoritesProvider.toggleFavorite(song);
+    } else {
+      widget.localFavoritesProvider.toggleFavorite(song.id);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bool isFavorited = widget.isFavorited;
+    final ColorScheme colorScheme = widget.colorScheme;
+    return Semantics(
+      button: true,
+      label: isFavorited ? '取消收藏' : '收藏',
+      child: GestureDetector(
+        onTap: _handleTap,
+        behavior: HitTestBehavior.opaque,
+        // 44×44 触控盒（行高由 52 封面决定，不放宽视觉图标，行不位移）
+        child: SizedBox(
+          width: 44,
+          height: 44,
+          child: Center(
+            child: M3EHeartPop(
+              icon: isFavorited ? Icons.favorite : Icons.favorite_border,
+              color: isFavorited
+                  ? colorScheme.error
+                  : colorScheme.onSurfaceVariant,
+              popTick: _popTick,
+              size: 18,
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

@@ -971,6 +971,7 @@ void main() {
     WidgetTester tester, {
     PlayerProvider? playerOverride,
     bool tickerEnabled = true,
+    ValueListenable<bool>? tickerListenable,
     bool railLayout = false,
     Size size = _kPhonePortrait,
   }) async {
@@ -1014,7 +1015,15 @@ void main() {
                 // TickerProviderStateMixin 静音 ticker（`isActive` 仍为 true）。
                 // 浮层**不**跟着静音——它挂在 Navigator 之上，这正是残条能画在
                 // 最上面的前提，也是本用例要盯的那根条。
-                TickerMode(enabled: tickerEnabled, child: shell),
+                // [tickerListenable] 非空时壳层可见性可运行时翻转（推入 / 弹出
+                // 设置页的等价输入），否则用静态的 [tickerEnabled]。
+                tickerListenable == null
+                    ? TickerMode(enabled: tickerEnabled, child: shell)
+                    : ValueListenableBuilder<bool>(
+                        valueListenable: tickerListenable,
+                        builder: (_, enabled, _) =>
+                            TickerMode(enabled: enabled, child: shell),
+                      ),
                 const BottomBarMorphOverlay(),
               ],
             ),
@@ -1653,18 +1662,14 @@ void main() {
     final oA2 = fO.artistRect!;
     final cT = fC.titleRect!;
     final cA = fC.artistRect!;
-    // 【已接受的产品契约】胶囊真身尾部保留 40dp 桌面歌词按钮槽位；浮层代理的
-    // PlayerBarLyricButton 在淡出时连同布局槽位一起收空（避免与胶囊真身叠画，见
-    // bottom_bar_morph_overlay.dart 注释）。于是浮层文字 Expanded 盒比胶囊宽出一个
-    // 歌词槽位，居中标题/歌手各横移槽位一半 ≈ 20.0px（实测标题 20.0、歌手 20.0，
-    // 两行宽度与胶囊逐行一致）。此前尝试让浮层代理保留该槽位：端点对齐虽修好，但
-    // 长标题会在胶囊宽盒内跨第二个 ellipsis 字符边界，导致残留3 台阶检查 ② 回归
-    // （secondMax 4.807 > naturalBound 3.095，基线 ② 本通过），故回退生产、按此
-    // 契约记录上界。仍保留的不变量：两行相对居中关系（overlayDelta == capsuleDelta）、
-    // 胶囊端逐行居中（capsuleDelta > 15）、起飞首帧贴左、回程端点回左缘。
-    expect((oT2.left - cT.left).abs(), lessThan(21.0),
-        reason: '标题行交棒横移 = 已接受的浮层歌词槽位差（≈20.0px，半槽位）');
-    expect((oA2.left - cA.left).abs(), lessThan(21.0));
+    // 浮层全程保留歌词按钮槽位：交棒末帧的文字盒与胶囊真身等宽，两行左缘逐值
+    // 对齐（旧实现把歌词按钮淡出收空，交棒那一帧按钮整颗弹出、文字横移半槽位
+    // ≈20px，曾按「已接受契约」记录 21px 上界）。不变量：两行相对居中关系
+    // （overlayDelta == capsuleDelta）、胶囊端逐行居中（capsuleDelta > 15）、
+    // 起飞首帧贴左、回程端点回左缘。
+    expect((oT2.left - cT.left).abs(), lessThan(0.5),
+        reason: '标题行交棒不得横移（歌词按钮槽位全程保留）');
+    expect((oA2.left - cA.left).abs(), lessThan(0.5));
     // 胶囊端的对齐是**逐行居中**（真身 CrossAxisAlignment.center）：
     // 两行的左缘差 = (歌手宽 − 歌名宽) / 2 ≈ 22px（test 字体 = 1em/字符：
     // 歌名 2×14、歌手 6×12），块级居中会把它压成 0 —— 即旧 bug 的形状。
@@ -1695,12 +1700,10 @@ void main() {
     final fo2T = firstOverlay2.titleRect!;
     final fo2A = firstOverlay2.artistRect!;
     // 回程起飞：浮层首帧两行与胶囊末帧逐值一致（逐行居中口径延续）。
-    // 同上方 push 端的已接受契约：浮层代理歌词槽位收空，相对胶囊真身横移半槽位
-    // ≈ 20.0px（实测标题 20.0、歌手 20.0），上界 21.0 记录该槽位差；逐行居中的
-    // 相对关系与回程端点回左缘等断言不变。
-    expect((fo2T.left - lcT.left).abs(), lessThan(21.0),
-        reason: '标题行回程横移 = 已接受的浮层歌词槽位差（≈20.0px，半槽位）');
-    expect((fo2A.left - lcA.left).abs(), lessThan(21.0));
+    // 歌词按钮槽位全程保留，浮层与胶囊真身的文字盒等宽，回程起飞不横移。
+    expect((fo2T.left - lcT.left).abs(), lessThan(0.5),
+        reason: '标题行回程起飞不得横移（歌词按钮槽位全程保留）');
+    expect((fo2A.left - lcA.left).abs(), lessThan(0.5));
 
     // 回程完成：浮层末帧 ↔ 常驻条首帧，两行都回到左缘（行差 → 0）。
     final lo2 = lastOverlay2;
@@ -2173,6 +2176,111 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(kBarFormFlightActive.value, isFalse, reason: '来回翻不得开窗');
     expect(_overlayBarText.evaluate(), isEmpty, reason: '来回翻不得残留浮层条');
+
+    expect(tester.takeException(), isNull);
+  });
+
+  // ── 真机报障：设置页切悬浮开关后返回一级页，播放条错位、重启才恢复 ──
+  //
+  // 判据用「差分」：同一组设置的两种到达方式 —— 冷启动直接落到该设置（= 重启后
+  // 的参照），与「壳层被设置页盖住时翻开关、再返回一级页」—— 播放条真身与一级页
+  // 内容的矩形必须逐值一致；凡是不一致，就是那份「重启才清掉」的残留状态。
+  testWidgets('设置页盖住壳层时切悬浮开关再返回：几何与重启后（冷启动同设置）逐值一致', (
+    WidgetTester tester,
+  ) async {
+    _prewarmDesktopLyricServiceOutsideFakeAsync();
+    final ticker = ValueNotifier<bool>(true);
+    addTearDown(ticker.dispose);
+
+    bool sameRect(Rect? a, Rect? b) {
+      if (a == null || b == null) return a == b;
+      return (a.left - b.left).abs() < 0.5 &&
+          (a.top - b.top).abs() < 0.5 &&
+          (a.right - b.right).abs() < 0.5 &&
+          (a.bottom - b.bottom).abs() < 0.5;
+    }
+
+    /// 采样：播放条两端真身 + 一级页内容探针（push 按钮的位置）。
+    (Rect?, Rect?, Rect) sample(String tag) {
+      final f = _record(tester, tag);
+      return (
+        f.capsuleStandDown ? null : f.capsuleRect,
+        f.residentStandDown ? null : f.residentRect,
+        tester.getRect(find.text('push')),
+      );
+    }
+
+    Future<void> settle() async {
+      for (var i = 0; i < 3; i++) {
+        await tester.pump(const Duration(milliseconds: 400));
+      }
+    }
+
+    /// 新会话（= 重启）：先卸掉上一会话的壳层（解除它对全局开关的监听），
+    /// 复位全局量，再按生产默认值启动。
+    Future<void> freshBoot() async {
+      await tester.pumpWidget(const SizedBox());
+      kBottomBarFormProgress.value = 0.0;
+      kSecondaryPlayerEnabled.value = true;
+      kSecondaryPlayerOnPrimaryPages.value = false;
+      kBarFormFlightActive.value = false;
+      kBarFormResidentIsSource.value = true;
+      BottomBarMorphRegistry.instance.clearFrozenResidentRect();
+      ticker.value = true;
+      await pumpHost(tester, tickerListenable: ticker);
+    }
+
+    // ① 常驻条 → 胶囊（翻「一级页使用悬浮底栏」）。
+    // 参照 = 重启后：冷启动落到同一设置（可视壳层里翻开关，交棒飞完落端点）。
+    await freshBoot();
+    kSecondaryPlayerOnPrimaryPages.value = true;
+    await settle();
+    final (freshCapsule, freshResident, freshContent) = sample('fresh');
+
+    // 报障路径：停在设置页（壳层被盖住）时翻开关，再返回一级页。
+    await freshBoot();
+    ticker.value = false;
+    await tester.pump();
+    kSecondaryPlayerOnPrimaryPages.value = true;
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(kBarFormFlightActive.value, isFalse, reason: '静音壳层里不开窗');
+    ticker.value = true;
+    await settle();
+    final (afterCapsule, afterResident, afterContent) = sample('after');
+    expect(kBarFormFlightActive.value, isFalse, reason: '返回后不得残留开着的窗口');
+    expect(_overlayBarText.evaluate(), isEmpty, reason: '返回后浮层不得残留');
+    expect(sameRect(afterCapsule, freshCapsule), isTrue,
+        reason: '切回一级页后胶囊矩形与重启后不一致：$afterCapsule ↔ $freshCapsule');
+    expect(sameRect(afterResident, freshResident), isTrue,
+        reason: '切回一级页后常驻条与重启后不一致：$afterResident ↔ $freshResident');
+    expect(sameRect(afterContent, freshContent), isTrue,
+        reason: '切回一级页后内容让位与重启后不一致：$afterContent ↔ $freshContent');
+
+    // ② 胶囊 → 常驻条（关「悬浮迷你播放器」，报障操作本身）。
+    await freshBoot();
+    kSecondaryPlayerEnabled.value = false;
+    await settle();
+    final (freshCapsule2, freshResident2, freshContent2) = sample('fresh2');
+
+    await freshBoot();
+    kSecondaryPlayerOnPrimaryPages.value = true;
+    await settle();
+    ticker.value = false;
+    await tester.pump();
+    kSecondaryPlayerEnabled.value = false;
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    ticker.value = true;
+    await settle();
+    final (afterCapsule2, afterResident2, afterContent2) = sample('after2');
+    expect(_overlayBarText.evaluate(), isEmpty, reason: '返回后浮层不得残留');
+    expect(sameRect(afterCapsule2, freshCapsule2), isTrue,
+        reason: '关悬浮后胶囊应同样退场：$afterCapsule2 ↔ $freshCapsule2');
+    expect(sameRect(afterResident2, freshResident2), isTrue,
+        reason: '关悬浮后常驻条矩形与重启后不一致：$afterResident2 ↔ $freshResident2');
+    expect(sameRect(afterContent2, freshContent2), isTrue,
+        reason: '关悬浮后内容让位与重启后不一致：$afterContent2 ↔ $freshContent2');
 
     expect(tester.takeException(), isNull);
   });

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:dpad/dpad.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:m3e_core/m3e_core.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/build_flags.dart';
@@ -634,7 +635,7 @@ class _LyricSourceSheetState extends State<_LyricSourceSheet> {
     if (_isLoading && _candidates.isEmpty) {
       return const Padding(
         padding: EdgeInsets.symmetric(vertical: 40),
-        child: Center(child: CircularProgressIndicator()),
+        child: Center(child: M3ELoadingIndicator()),
       );
     }
     if (_candidates.isEmpty) {
@@ -1109,11 +1110,7 @@ class _LyricSourceSheetState extends State<_LyricSourceSheet> {
           FilledButton(
             onPressed: _isApplying || _selected == null ? null : _apply,
             child: _isApplying
-                ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
+                ? const M3ECircularProgressIndicator(size: 16, strokeWidth: 2)
                 : const Text('应用'),
           ),
         ],

@@ -3,6 +3,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:md3music/data/repositories/settings_repository.dart';
 import 'package:md3music/modules/player/car_mode_layout.dart';
+import 'package:md3music/modules/settings/settings_page.dart';
+import 'package:md3music/modules/settings/settings_search_index.g.dart';
 import 'package:md3music/providers/car_mode_provider.dart';
 
 void main() {
@@ -195,6 +197,68 @@ void main() {
       carMode.dispose();
       await tester.pump(const Duration(seconds: 5));
     }
+  });
+
+  testWidgets('投屏断连自动暂停：默认开启、可持久化关闭并读回', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final repo = SettingsRepository();
+    expect(await repo.getCarProjectionPauseEnabled(), isTrue);
+
+    final carMode = CarModeProvider();
+    try {
+      await carMode.settingsReady;
+      expect(carMode.projectionPauseEnabled, isTrue);
+      await carMode.setProjectionPauseEnabled(false);
+      expect(carMode.projectionPauseEnabled, isFalse);
+      expect(await repo.getCarProjectionPauseEnabled(), isFalse);
+    } finally {
+      carMode.dispose();
+      await tester.pump(const Duration(seconds: 5));
+    }
+
+    final restored = CarModeProvider();
+    try {
+      await restored.settingsReady;
+      expect(restored.projectionPauseEnabled, isFalse);
+    } finally {
+      restored.dispose();
+      await tester.pump(const Duration(seconds: 5));
+    }
+  });
+
+  test('投屏断连自动暂停索引存在且按平台门过滤', () {
+    final entries = kSettingsSearchIndex
+        .where((e) => e.label == '投屏断连自动暂停')
+        .toList();
+    expect(entries, hasLength(1));
+    expect(entries.single.subpage, '车机模式');
+    expect(
+      carProjectionPauseEntryAllowed(
+        entries.single,
+        projectionPauseSupported: true,
+      ),
+      isTrue,
+    );
+    expect(
+      carProjectionPauseEntryAllowed(
+        entries.single,
+        projectionPauseSupported: false,
+      ),
+      isFalse,
+    );
+    // 其他条目不受过滤影响
+    expect(
+      carProjectionPauseEntryAllowed(
+        (
+          label: '车机模式',
+          category: entries.single.category,
+          subpage: entries.single.subpage,
+          aliases: '',
+        ),
+        projectionPauseSupported: false,
+      ),
+      isTrue,
+    );
   });
 
   testWidgets('抑制计数：声明后面板不可见，成对释放后恢复', (tester) async {

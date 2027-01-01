@@ -9,6 +9,7 @@ import 'package:md3music/data/repositories/settings_repository.dart';
 import 'package:md3music/modules/discover/discover_sections.dart';
 import 'package:md3music/data/models/album.dart';
 import 'package:md3music/widgets/compact_album_grid.dart';
+import 'package:md3music/widgets/m3e_floating_toolbar.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 Widget _layout(DiscoverSectionConfig config, VoidCallback onEdit, {Widget? status}) =>
@@ -25,30 +26,31 @@ Widget _layout(DiscoverSectionConfig config, VoidCallback onEdit, {Widget? statu
 
 Finder _cell(DiscoverSection section) => find.byKey(ValueKey('cell-${section.name}'));
 
-/// 全平台默认可见顺序：五个主区块 + 概念卡片 1~4、9、10（5~8 默认隐藏）。
+/// 默认可见顺序：新碟上架/概念新歌与概念卡片 5~8 默认隐藏，其中刷歌推荐
+/// 放在最后（上游加载较慢，避免首屏骨架）。
 const List<DiscoverSection> _defaultVisibleSections = [
   DiscoverSection.personalFm,
   DiscoverSection.daily,
   DiscoverSection.newSongs,
-  DiscoverSection.newAlbums,
-  DiscoverSection.homeDiscover,
   DiscoverSection.conceptCard1,
   DiscoverSection.conceptCard2,
   DiscoverSection.conceptCard3,
   DiscoverSection.conceptCard4,
   DiscoverSection.conceptCard9,
   DiscoverSection.conceptCard10,
+  DiscoverSection.homeDiscover,
 ];
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
-  test('默认五个主区块全显示，概念新歌与概念卡片 5~8 隐藏；概念卡片组默认开启', () async {
+  test('默认新碟上架、概念新歌与概念卡片 5~8 隐藏；概念卡片组默认开启', () async {
     final config = await DiscoverSectionConfig.load();
     expect(config.visible, _defaultVisibleSections);
     expect(config.hidden, {
       DiscoverSection.conceptNewSong,
+      DiscoverSection.newAlbums,
     });
     expect(config.hiddenCardSlots, kDefaultHiddenConceptCardSlots);
     // 改档位/旋转必须保留默认隐藏槽位，否则编辑一次就会把 5~8 重新露出来。
@@ -67,9 +69,9 @@ void main() {
       DiscoverSection.daily,
       DiscoverSection.newSongs,
       DiscoverSection.newAlbums,
-      DiscoverSection.homeDiscover,
       DiscoverSection.conceptNewSong,
       ...kConceptCardSections,
+      DiscoverSection.homeDiscover,
       DiscoverSection.discoveryCards,
     ]);
     await config.toggle(DiscoverSection.newSongs).save();
@@ -77,6 +79,7 @@ void main() {
     expect(restored.hidden, {
       DiscoverSection.newSongs,
       DiscoverSection.conceptNewSong,
+      DiscoverSection.newAlbums,
     });
     expect((await SharedPreferences.getInstance()).getKeys(), {DiscoverSectionConfig.preferenceKey});
   });
@@ -140,6 +143,37 @@ void main() {
     expect((await DiscoverSectionConfig.load()).visible, _defaultVisibleSections);
   });
 
+  test('v5 旧默认顺序迁移：刷歌推荐移到最后，自定义顺序保持不变', () async {
+    final prefs = await SharedPreferences.getInstance();
+    final legacyOrder = [
+      'personalFm',
+      'daily',
+      'newSongs',
+      'newAlbums',
+      'homeDiscover',
+      'conceptNewSong',
+      ...kConceptCardSections.map((s) => s.name),
+    ];
+    await prefs.setString(
+      DiscoverSectionConfig.preferenceKey,
+      jsonEncode({'v': 5, 'order': legacyOrder, 'hidden': []}),
+    );
+    final migrated = await DiscoverSectionConfig.load();
+    expect(migrated.order.last, DiscoverSection.homeDiscover);
+    expect(migrated.visible.last, DiscoverSection.homeDiscover);
+
+    final customOrder = ['homeDiscover', 'daily', 'personalFm'];
+    await prefs.setString(
+      DiscoverSectionConfig.preferenceKey,
+      jsonEncode({'v': 5, 'order': customOrder, 'hidden': []}),
+    );
+    final customized = await DiscoverSectionConfig.load();
+    expect(
+      customized.order.take(customOrder.length).map((s) => s.name).toList(),
+      customOrder,
+    );
+  });
+
   test('还原所有设置清除发现页配置但保留登录状态', () async {
     FlutterSecureStorage.setMockInitialValues({});
     await const DiscoverSectionConfig(hidden: {DiscoverSection.daily}).save();
@@ -151,13 +185,12 @@ void main() {
     expect((await DiscoverSectionConfig.load()).visible, _defaultVisibleSections);
   });
 
-  testWidgets('宽屏：FM 整行，其余默认 wide 2×1 两两一行；编辑只在页尾出现', (tester) async {
-    tester.view.physicalSize = const Size(1200, 600);
+  testWidgets('宽屏：FM/刷歌整行，每日推荐与新歌速递 2×1 并排；编辑只在页尾出现', (tester) async {
+    tester.view.physicalSize = const Size(1200, 1800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     var edits = 0;
-    // 只显示 5 个主区块（其余概念区块/卡片槽位隐藏），否则页尾编辑按钮会被
-    // 额外槽位顶得更远，滚 -900 到不了。
+    // 只显示 5 个主区块（其余概念区块/卡片槽位隐藏），便于直接核对排布与页尾编辑按钮。
     final shown = DiscoverSectionConfig(
       hidden: DiscoverSection.values
           .where((s) => ![
@@ -171,24 +204,28 @@ void main() {
     );
     await tester.pumpWidget(_layout(shown, () => edits++));
     await tester.pumpAndSettle();
+    final fmWidth = tester.getSize(_cell(DiscoverSection.personalFm)).width;
     final daily = tester.getRect(_cell(DiscoverSection.daily));
     final home = tester.getRect(_cell(DiscoverSection.homeDiscover));
     final songs = tester.getRect(_cell(DiscoverSection.newSongs));
     final albums = tester.getRect(_cell(DiscoverSection.newAlbums));
-    // 整行 FM 占满内容宽（左右各 16 页边距）。
-    expect(tester.getSize(_cell(DiscoverSection.personalFm)).width, 1200 - 32);
-    // 四个 wide 档：每行两个；格宽 = (宽 - 左右各 32 - 间距 12×3) / 4，
-    // wide 2×1 = 格宽×2 + 间距 12。
-    expect(daily.width, closeTo((1200 - 64 - 36) / 4 * 2 + 12, 0.01));
-    expect(home.width, closeTo((1200 - 64 - 36) / 4 * 2 + 12, 0.01));
-    // 新默认顺序 FM/每日/新歌/新碟/刷歌 → 两两一行。
+    // 整行 FM 占满内容宽（槽位无页边距，卡片自带 16 内边距）。
+    expect(fmWidth, 1200);
+    // 格宽 = (宽 - 左右各 16 - 间距 12×3) / 4，wide 2×1 = 格宽×2 + 间距 12。
+    final wideW = (1200 - 32 - 36) / 4 * 2 + 12;
+    expect(daily.width, closeTo(wideW, 0.01));
+    expect(songs.width, closeTo(wideW, 0.01));
+    expect(albums.width, closeTo(wideW, 0.01));
+    // 每日/新歌 2×1 同一行；新碟单独一行 wide；刷歌整行与 FM 同宽。
     expect(daily.top, songs.top);
-    expect(albums.top, home.top);
-    expect(songs.width, albums.width);
     expect(songs.left, greaterThan(daily.left));
+    expect(albums.top, greaterThan(daily.top));
+    expect(home.top, greaterThan(albums.top));
+    expect(home.width, closeTo(fmWidth, 0.01));
     final edit = find.byKey(const ValueKey('discover-edit'));
-    expect(edit.hitTestable(), findsNothing);
-    await tester.drag(find.byType(CustomScrollView), const Offset(0, -900));
+    // 编辑按钮在所有区块之后（页尾），不在网格块中间。
+    expect(tester.getTopLeft(edit).dy, greaterThan(home.bottom));
+    await tester.ensureVisible(edit);
     await tester.pumpAndSettle();
     expect(edit.hitTestable(), findsOneWidget);
     await tester.tap(edit);
@@ -214,11 +251,11 @@ void main() {
 
     // 槽位默认整行：占满内容宽；旧的 discoveryCards 整行条目不再出现。
     final card = tester.getRect(_cell(DiscoverSection.conceptCard1));
-    expect(card.width, 1200 - 32);
-    expect(card.left, 16);
+    expect(card.width, 1200);
+    expect(card.left, 0);
     expect(_cell(DiscoverSection.discoveryCards), findsNothing);
     expect(tester.getRect(_cell(DiscoverSection.conceptNewSong)).width,
-        closeTo((1200 - 64 - 36) / 4 * 2 + 12, 0.01));
+        closeTo((1200 - 32 - 36) / 4 * 2 + 12, 0.01));
     expect(tester.takeException(), isNull);
   });
 
@@ -234,10 +271,10 @@ void main() {
     expect(_cell(DiscoverSection.homeDiscover), findsNothing);
     // wide 2×1 在 390 宽下占内容宽的一半（四列网格的两列）。
     expect(tester.getSize(_cell(DiscoverSection.daily)).width,
-        closeTo((390 - 64 - 36) / 4 * 2 + 12, 0.01));
+        closeTo((390 - 32 - 36) / 4 * 2 + 12, 0.01));
     expect(tester.getRect(_cell(DiscoverSection.newSongs)).top,
         tester.getRect(_cell(DiscoverSection.daily)).top);
-    expect(tester.getSize(_cell(DiscoverSection.personalFm)).width, 390 - 32);
+    expect(tester.getSize(_cell(DiscoverSection.personalFm)).width, 390);
     expect(tester.takeException(), isNull);
   });
 
@@ -264,7 +301,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('编辑态页尾「恢复默认」提交当前平台默认布局', (tester) async {
+  testWidgets('编辑态浮栏「恢复默认」提交当前平台默认布局', (tester) async {
     tester.view.physicalSize = const Size(800, 1200);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -274,13 +311,39 @@ void main() {
           .where((s) => s != DiscoverSection.personalFm && s != DiscoverSection.daily)
           .toSet(),
     ).withSize(DiscoverSection.daily, DiscoverSectionSize.compact);
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: CustomScrollView(slivers: [
-      DiscoverSectionsSliver(
-        config: shown,
-        editing: true,
-        onEdit: () {},
-        onConfigChanged: (next) => committed = next,
-        sectionBuilder: (section) => const SizedBox(height: 40),
+    // 复刻页面接线：网格 + 底部 Vibrant 悬浮工具栏，恢复默认走网格 State 的
+    // 公共入口（非 TV 的编辑动作已从页尾迁到浮栏）。
+    final gridKey = GlobalKey<DiscoverSectionsSliverState>();
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: Stack(children: [
+      CustomScrollView(slivers: [
+        DiscoverSectionsSliver(
+          key: gridKey,
+          config: shown,
+          editing: true,
+          onEdit: () {},
+          onConfigChanged: (next) => committed = next,
+          sectionBuilder: (section) => const SizedBox(height: 40),
+        ),
+      ]),
+      Positioned(
+        left: 16,
+        right: 16,
+        bottom: 12,
+        child: Center(
+          child: M3EFloatingToolbar(
+            label: '编辑模式',
+            primaryLabel: '完成',
+            onPrimary: () {},
+            actions: [
+              M3EFloatingToolbarAction(
+                icon: Icons.restore,
+                tooltip: '恢复默认',
+                widgetKey: const ValueKey('discover-reset-default'),
+                onPressed: () => gridKey.currentState?.resetToDefaults(),
+              ),
+            ],
+          ),
+        ),
       ),
     ]))));
     await tester.pumpAndSettle();
@@ -443,7 +506,8 @@ void main() {
     final loaded = await DiscoverSectionConfig.load();
     expect(loaded.shapeOf(DiscoverSection.daily), DiscoverCardShape.cookie);
     expect(loaded.shapeOf(DiscoverSection.newSongs), DiscoverCardShape.rounded);
-    expect(loaded.shapeOf(DiscoverSection.homeDiscover), DiscoverCardShape.clover);
+    // 刷歌默认整行：整行档固定圆角，load 时非圆角外形回落圆角。
+    expect(loaded.shapeOf(DiscoverSection.homeDiscover), DiscoverCardShape.rounded);
     // 从 v1（没有 shapes 字段）加载走默认外形。
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(DiscoverSectionConfig.preferenceKey, jsonEncode({'order': ['daily'], 'hidden': []}));

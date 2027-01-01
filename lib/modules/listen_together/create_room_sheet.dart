@@ -218,11 +218,7 @@ class _CreateRoomSheetState extends State<CreateRoomSheet> {
               child: FilledButton(
                 onPressed: _submitting ? null : _submit,
                 child: _submitting
-                    ? const SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
+                    ? const M3ECircularProgressIndicator(size: 20, strokeWidth: 2)
                     : const Text('创建并进入'),
               ),
             ),

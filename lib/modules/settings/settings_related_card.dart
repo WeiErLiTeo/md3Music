@@ -40,8 +40,11 @@ class SettingsRelatedCard extends StatelessWidget {
       decoration: BoxDecoration(
         color: colorScheme.surfaceContainerLow,
         borderRadius: BorderRadius.circular(12),
+        // P2-1：「猜你想找」是被关联出来的「小提示」，强调图标与描边交给
+        // tertiary（成对角色里的 tertiary 前景；底色保持 surfaceContainerLow，
+        // 不把 tertiary 铺成大面积背景）。
         border: Border.all(
-          color: colorScheme.outlineVariant.withValues(alpha: 0.5),
+          color: colorScheme.tertiary.withValues(alpha: 0.4),
         ),
       ),
       child: Column(
@@ -59,13 +62,13 @@ class SettingsRelatedCard extends StatelessWidget {
                 Icon(
                   Icons.lightbulb_outlined,
                   size: 16,
-                  color: colorScheme.primary,
+                  color: colorScheme.tertiary,
                 ),
                 const Gap(AppSpacing.xs),
                 Text(
                   '猜你想找',
                   style: theme.textTheme.labelMedium?.copyWith(
-                    color: colorScheme.primary,
+                    color: colorScheme.tertiary,
                     fontWeight: FontWeight.w600,
                   ),
                 ),

@@ -26,6 +26,7 @@ class CarModeProvider extends ChangeNotifier {
   bool _enabled = false;
   bool _autoScreenEnabled = false;
   bool _powerOffPauseEnabled = false;
+  bool _projectionPauseEnabled = true;
   double _panelRatio = kCarModePanelDefaultRatio;
   CarModePanelSide _panelSide = CarModePanelSide.right;
   double _dockClearanceDp = kCarModeBottomDockClearance;
@@ -47,6 +48,7 @@ class CarModeProvider extends ChangeNotifier {
   bool _enabledTouched = false;
   bool _autoScreenTouched = false;
   bool _powerOffPauseTouched = false;
+  bool _projectionPauseTouched = false;
   bool _ratioTouched = false;
   bool _sideTouched = false;
   bool _dockClearanceTouched = false;
@@ -67,6 +69,10 @@ class CarModeProvider extends ChangeNotifier {
   /// 开启后原生在收到车机下电广播或系统关机广播时暂停播放；
   /// 关闭时信号到达即静默返回，行为与历史版本一致。
   bool get powerOffPauseEnabled => _powerOffPauseEnabled;
+
+  /// 「投屏断连自动暂停」开关（默认 true）。断连时若正在播放则暂停并记录恢复资格，
+  /// 车机重连且期间未手动播放时自动续播。由 CarProjectionPauseService 在 Dart 侧消费。
+  bool get projectionPauseEnabled => _projectionPauseEnabled;
 
   /// 面板宽度占比（0.20~0.50，默认 0.30）。
   double get panelRatio => _panelRatio;
@@ -160,6 +166,7 @@ class CarModeProvider extends ChangeNotifier {
     _enabledTouched = false;
     _autoScreenTouched = false;
     _powerOffPauseTouched = false;
+    _projectionPauseTouched = false;
     _ratioTouched = false;
     _sideTouched = false;
     await _load();
@@ -171,12 +178,14 @@ class CarModeProvider extends ChangeNotifier {
       final enabled = await repo.getCarModeEnabled();
       final autoScreen = await repo.getCarModeAutoScreenEnabled();
       final powerOffPause = await repo.getCarModePowerOffPause();
+      final projectionPause = await repo.getCarProjectionPauseEnabled();
       final ratio = await repo.getCarModePanelRatio();
       final side = await repo.getCarModePanelSide();
       final clearance = await repo.getCarModeDockClearance();
       if (!_enabledTouched) _enabled = enabled;
       if (!_autoScreenTouched) _autoScreenEnabled = autoScreen;
       if (!_powerOffPauseTouched) _powerOffPauseEnabled = powerOffPause;
+      if (!_projectionPauseTouched) _projectionPauseEnabled = projectionPause;
       if (!_ratioTouched) _panelRatio = ratio;
       if (!_sideTouched) _panelSide = side;
       // v34：与上面四个 touched 门同模型——载入窗口里用户拖过 dock 避让
@@ -262,6 +271,17 @@ class CarModeProvider extends ChangeNotifier {
     _notifySafely();
     try {
       await SettingsRepository().setCarModePowerOffPause(value);
+    } catch (_) {}
+  }
+
+  /// 开关「投屏断连自动暂停」（持久化 + 立即通知运行时服务重算挂起状态）。
+  Future<void> setProjectionPauseEnabled(bool value) async {
+    if (_projectionPauseEnabled == value) return;
+    _projectionPauseTouched = true;
+    _projectionPauseEnabled = value;
+    _notifySafely();
+    try {
+      await SettingsRepository().setCarProjectionPauseEnabled(value);
     } catch (_) {}
   }
 

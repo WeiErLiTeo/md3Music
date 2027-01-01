@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../../core/build_flags.dart';
 import '../../../core/services/windows_default_font.dart';
 import '../../flowing_background_style.dart';
 import 'lyric_aux_animation.dart';
@@ -633,6 +634,14 @@ class LyricPreferences extends ChangeNotifier {
   /// 确保升级后视觉不变。
   static const double defaultGlowIntensity = 1.0;
 
+  // ============== 高斯模糊 / 辉光总开关默认值 ==============
+
+  /// 歌词高斯模糊默认值：TV 版默认关闭（高功耗），手机 / Windows 默认开启。
+  static const bool defaultUseGaussianBlur = !kTvBuild;
+
+  /// 歌词辉光效果默认值：TV 版默认关闭，手机 / Windows 默认开启。
+  static const bool defaultUseGlowEffect = !kTvBuild;
+
   // ============== 辉光字符缩放开关 ==============
 
   /// 辉光字符缩放开关默认值。
@@ -645,10 +654,10 @@ class LyricPreferences extends ChangeNotifier {
 
   /// 歌词字体柔边抗锯齿开关默认值。
   ///
-  /// false = 历史行为（字形按系统抗锯齿锐利绘制）。
+  /// false = 默认关闭：历史行为（字形按系统抗锯齿锐利绘制）。
   /// true = 给 AM 歌词与翻译副行的字形边缘叠加极小半径柔化，
   /// 观感更柔滑（见 `LyricLayout.paintStyle`）。
-  static const bool defaultSoftEdgeAntiAlias = true;
+  static const bool defaultSoftEdgeAntiAlias = false;
 
   // ============== 间奏点（节奏点）自定义 ==============
 
@@ -815,7 +824,7 @@ class LyricPreferences extends ChangeNotifier {
   // 整体字号偏移（P2-8）：只缩放派生字号，不改主行字号
   double _textSizeOffset = defaultTextSizeOffset;
   int _fontWeight = defaultFontWeightForCurrentPlatform;
-  bool _useGaussianBlur = false;
+  bool _useGaussianBlur = defaultUseGaussianBlur;
   // 歌词模糊强度倍数（默认 1.0 = 历史行为）
   double _blurIntensity = defaultBlurIntensityForCurrentPlatform;
   // 模糊等级交叉淡入淡出（默认关闭 = 保持原有硬切）
@@ -826,12 +835,12 @@ class LyricPreferences extends ChangeNotifier {
   bool _earlyLineSwitch = true;
   // 当前行入场时旧模糊图的褪去时长（ms，默认 600）
   double _entryBlurFadeMs = defaultEntryBlurFadeMs;
-  bool _useGlowEffect = true;
+  bool _useGlowEffect = defaultUseGlowEffect;
   // 辉光强度倍数（默认 1.0 = 历史行为）
   double _glowIntensity = defaultGlowIntensityForCurrentPlatform;
   // 辉光字符缩放开关（默认关闭：只停掉放大与左右外扩，保留上浮与辉光）
   bool _glowCharScale = defaultGlowCharScale;
-  // 字体柔边抗锯齿（默认开启）
+  // 字体柔边抗锯齿（默认关闭）
   bool _softEdgeAntiAlias = defaultSoftEdgeAntiAlias;
   bool _useFlowingBackground = false;
   FlowingBackgroundStyle _flowingBackgroundStyle =
@@ -1275,7 +1284,8 @@ class LyricPreferences extends ChangeNotifier {
         (prefs.getInt(_keyFontWeight) ?? defaultFontWeightForCurrentPlatform)
             .clamp(minFontWeightForCurrentPlatform,
                 maxFontWeightForCurrentPlatform);
-    _useGaussianBlur = prefs.getBool(_keyUseGaussianBlur) ?? false;
+    _useGaussianBlur =
+        prefs.getBool(_keyUseGaussianBlur) ?? defaultUseGaussianBlur;
     _blurLevelCrossfade = prefs.getBool(_keyBlurLevelCrossfade) ?? false;
     _blurLevelFadeMs = (prefs.getDouble(_keyBlurLevelFadeMs) ??
             defaultBlurLevelFadeMs)
@@ -1289,7 +1299,8 @@ class LyricPreferences extends ChangeNotifier {
                 defaultBlurIntensityForCurrentPlatform)
             .clamp(minBlurIntensityForCurrentPlatform,
                 maxBlurIntensityForCurrentPlatform);
-    _useGlowEffect = prefs.getBool(_keyUseGlowEffect) ?? true;
+    _useGlowEffect =
+        prefs.getBool(_keyUseGlowEffect) ?? defaultUseGlowEffect;
     _glowIntensity =
         (prefs.getDouble(_keyGlowIntensity) ??
                 defaultGlowIntensityForCurrentPlatform)
@@ -2404,13 +2415,13 @@ class LyricPreferences extends ChangeNotifier {
     _textSizeOffset = defaultTextSizeOffset;
     _lineSpacing = defaultLineSpacingForCurrentPlatform;
     _fontWeight = defaultFontWeightForCurrentPlatform;
-    _useGaussianBlur = false;
+    _useGaussianBlur = defaultUseGaussianBlur;
     _blurIntensity = defaultBlurIntensity;
     _blurLevelCrossfade = false;
     _blurLevelFadeMs = defaultBlurLevelFadeMs;
     _earlyLineSwitch = true;
     _entryBlurFadeMs = defaultEntryBlurFadeMs;
-    _useGlowEffect = true;
+    _useGlowEffect = defaultUseGlowEffect;
     _useFlowingBackground = false;
     _flowingBackgroundStyle = FlowingBackgroundStyle.classic;
     _pearMeshBlurScale = kPearMeshDefaultBlurScale;

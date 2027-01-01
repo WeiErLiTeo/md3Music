@@ -314,4 +314,60 @@ void main() {
       await tester.runAsync(() => HistoryRepository().flush());
     }
   });
+
+  testWidgets('封面 40° 斜下拖拽不误触切歌，也不切页签', (tester) async {
+    final originalSize = tester.view.physicalSize;
+    final originalDpr = tester.view.devicePixelRatio;
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(() {
+      tester.view.physicalSize = originalSize;
+      tester.view.devicePixelRatio = originalDpr;
+    });
+
+    final originalTab = playerTabIndex.value;
+    playerTabIndex.value = 1;
+    addTearDown(() => playerTabIndex.value = originalTab);
+
+    kugou = KugouProvider(registerDeviceOnStart: false);
+    try {
+      await tester.runAsync(() async {
+        player = PlayerProvider();
+        await player.audioReady.timeout(const Duration(seconds: 10));
+        final load = player.playPlaylist([_song(0), _song(1), _song(2)], 0);
+        await audio.waitForPlaylistLoads(1);
+        await audio.completeSourceLoad(0);
+        await load;
+      });
+
+      await tester.pumpWidget(_host(player, kugou));
+      await tester.pumpAndSettle();
+      expect(find.byType(CoverSwitchPager), findsOneWidget);
+      final pagerState = tester.state<CoverSwitchPagerState>(
+        find.byType(CoverSwitchPager),
+      );
+
+      // (-200, +168) ≈ 40° 斜下：超过 30° 归竖向。本 host 是 dockMode
+      // （下拉收起禁用），竖向识别器作为 no-op sink 吞掉手势——既不切歌，
+      // 也不会漏给外层 PageView 把页签切走。
+      await tester.drag(find.byType(CoverSwitchPager), const Offset(-200, 168));
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(pagerState.progress, 0);
+      expect(pagerState.hasPendingCommit, isFalse);
+      expect(player.currentIndex, 0);
+      expect(player.currentSong?.id, 'cover-switch-0');
+      expect(playerTabIndex.value, 1);
+
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+      await tester.pump();
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      player.dispose();
+      kugou.dispose();
+      await tester.runAsync(() => HistoryRepository().flush());
+    }
+  });
 }

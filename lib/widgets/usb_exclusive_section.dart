@@ -346,8 +346,7 @@ class _UsbExclusiveSectionState extends State<UsbExclusiveSection> {
           AppSwitchTile(
             secondary: Icon(Icons.graphic_eq, color: colorScheme.primary),
             title: const Text('改用系统 Direct PCM'),
-            subtitle: const Text(
-                '不直写 USB，改用系统 AudioTrack；兼容性好，采样率与 DAC 原生率一致时达成 bit-perfect'),
+            subtitle: const Text('不直写 USB，兼容性更好'),
             value: viaSystem,
             onChanged: _loading ? null : _toggleViaSystem,
           ),
@@ -381,7 +380,7 @@ class _UsbExclusiveSectionState extends State<UsbExclusiveSection> {
         AppSwitchTile(
           secondary: Icon(Icons.graphic_eq, color: colorScheme.primary),
           title: const Text('TPDF 抖动降位'),
-          subtitle: const Text('独占输出降位(如 32→24)时加三角抖动，消除截断失真；噪底略升。立即生效'),
+          subtitle: const Text('降位时加三角抖动，噪底略升'),
           value: _ditherEnabled,
           onChanged: (v) async {
             AppHaptics.lightImpact(HapticCategory.control);

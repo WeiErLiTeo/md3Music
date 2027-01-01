@@ -603,13 +603,10 @@ class _UserCenterPageState extends State<UserCenterPage> {
         TextButton.icon(
           onPressed: _syncingGrade ? null : () => _syncGradeFromCloud(kugou),
           icon: _syncingGrade
-              ? SizedBox(
-                  width: 12,
-                  height: 12,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 1.6,
-                    color: cs.onPrimaryContainer.withValues(alpha: 0.7),
-                  ),
+              ? M3ECircularProgressIndicator(
+                  size: 12,
+                  strokeWidth: 1.6,
+                  color: cs.onPrimaryContainer.withValues(alpha: 0.7),
                 )
               : Icon(
                   Icons.cloud_sync_outlined,

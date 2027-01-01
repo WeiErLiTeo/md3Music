@@ -8,10 +8,12 @@ import 'package:md3music/core/layout/bottom_chrome_sink.dart';
 import 'package:md3music/core/layout/responsive_layout.dart';
 import 'package:md3music/providers/theme_provider.dart';
 
-/// 滚动跟手收起底栏（[kNavBarScrollCollapseEnabled]）的回归测试。
+/// 滚动收起底栏（[kNavBarScrollCollapseEnabled]）的回归测试。
 ///
-/// 断言的核心是 **1:1 跟手**：收起进度的增量恒为 `滚动位移 / 底栏槽位高`，
-/// 不做阈值触发、不插缓动。另覆盖松手后的 50% 吸附、到顶复位、关闭时零影响。
+/// 断言的核心是 **阈值触发**：单段拖动累计位移不足 [kScrollCollapseTriggerDistance]
+/// 时底栏纹丝不动；过阈值后整体走一段动画落到端点（非玻璃档 180ms），中途反向
+/// 划过展开阈值即回到展开；位移不够但松手甩动同样触发。另覆盖到顶复位、
+/// 关闭时零影响、横屏不参与。
 ///
 /// 探针订阅的是 `collapseProgress` 的逐帧进度，不用 `chromeCollapseOf` 读数：
 /// 后者在「坞位不存在」（横屏 rail / 已完全收起）时按设计兜底返回 1.0，会把
@@ -84,6 +86,14 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     tester.view.physicalSize = const Size(400, 800);
     addTearDown(tester.view.reset);
+  }
+
+  /// 等收起 / 展开动画走完。非玻璃档 180ms；玻璃弹簧约 0.55s 落定。
+  /// 手势仍按住时不能 pumpAndSettle，所以逐帧推到 800ms（两种档位都够）。
+  Future<void> pumpScrollSettle(WidgetTester tester) async {
+    for (int i = 0; i < 16; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
   }
 
   Widget host({
@@ -171,7 +181,7 @@ void main() {
     expect(find.byType(NavigationBar), findsOneWidget, reason: '底栏始终在场');
   });
 
-  testWidgets('开启后上滑按位移 1:1 收起，下滑按同比例展开',
+  testWidgets('阈值内纹丝不动；上滑过阈值才整体收起，反向划过展开阈值即展开',
       (WidgetTester tester) async {
     setPhoneViewport(tester);
     double collapse = -1;
@@ -181,48 +191,46 @@ void main() {
     await tester.pumpAndSettle();
     expect(collapse, 0.0);
 
-    // 槽位高 = 64（padding 0）→ 上滑 16dp 应得 0.25，四步共 64dp 应得 1.0。
-    // 用分步手势推进，避免 fling 的速度/惯性干扰比例断言。
+    // 用分步手势推进，避免 fling 的速度/惯性干扰。
     final TestGesture gesture = await tester.startGesture(
       tester.getCenter(find.byKey(const Key('list'))),
     );
+    // 阈值 32dp：先上滑 16dp —— 进度必须是 0（旧实现此处已到 0.25）。
     await gesture.moveBy(const Offset(0, -16));
     await tester.pump();
-    expect(
-      collapse,
-      closeTo(16 / 64, 0.03),
-      reason: '上滑 16dp 应得 0.25（1:1 跟手，无阈值）',
-    );
+    expect(collapse, 0.0, reason: '位移未过阈值，底栏不得动（不再与滑动进度绑定）');
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(collapse, 0.0, reason: '阈值内继续停留也不得起动画');
 
+    // 再上滑 16dp（累计 32dp）→ 触发收起动画，落到 1.0。
     await gesture.moveBy(const Offset(0, -16));
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(collapse, greaterThan(0.0), reason: '过阈值即起动画');
+    expect(collapse, lessThan(1.0), reason: '走的是动画，不是过阈值当帧瞬移');
+    await pumpScrollSettle(tester);
+    expect(collapse, 1.0, reason: '动画落点是端点 1.0，不是与位移成比例的中间值');
     expect(
-      collapse,
-      closeTo(32 / 64, 0.03),
-      reason: '再上滑 16dp 累计 0.5',
+      find.byType(NavigationBar),
+      findsNothing,
+      reason: '进度到 1 后槽位必须移除（否则 body 底部会露一条空带）',
     );
 
-    await gesture.moveBy(const Offset(0, -32));
-    await tester.pump();
-    expect(
-      collapse,
-      closeTo(1.0, 0.03),
-      reason: '累计上滑一个槽位高应当彻底收起',
-    );
-
-    // 反向：下滑 16dp → 进度减少 16/64 = 0.25。
+    // 反向：触发后行程清零，下滑 16dp 未到展开阈值 24dp —— 仍收起。
     await gesture.moveBy(const Offset(0, 16));
     await tester.pump();
-    expect(
-      collapse,
-      closeTo(0.75, 0.03),
-      reason: '下滑按同一比例展开',
-    );
+    expect(collapse, 1.0, reason: '反向未过展开阈值不动');
+    // 再下滑 16dp（累计 32dp ≥ 24）→ 展开动画回到 0.0。
+    await gesture.moveBy(const Offset(0, 16));
+    await tester.pump();
+    await pumpScrollSettle(tester);
+    expect(collapse, 0.0, reason: '反向划过展开阈值应展开');
+    expect(find.byType(NavigationBar), findsOneWidget, reason: '底栏重新进树');
     await gesture.up();
     await tester.pumpAndSettle();
   });
 
-  testWidgets('拖动中途松手按 50% 吸附：过半收起，未过半复位',
+  testWidgets('收起动画中途反向：可被打断，回到展开端点',
       (WidgetTester tester) async {
     setPhoneViewport(tester);
     double collapse = -1;
@@ -231,36 +239,81 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // 上滑 48dp = 0.75 槽位 → 过半 → 松手后应吸附到 1.0。
-    TestGesture gesture = await tester.startGesture(
+    final TestGesture gesture = await tester.startGesture(
       tester.getCenter(find.byKey(const Key('list'))),
     );
-    for (int i = 0; i < 3; i++) {
-      await gesture.moveBy(const Offset(0, -16));
-      await tester.pump();
-    }
-    expect(collapse, closeTo(0.75, 0.03));
-    await gesture.up();
-    await tester.pumpAndSettle();
-    expect(collapse, 1.0, reason: '过半应吸附到完全收起');
-    expect(
-      find.byType(NavigationBar),
-      findsNothing,
-      reason: '进度到 1 后槽位必须移除（否则 body 底部会露一条空带）',
-    );
+    await gesture.moveBy(const Offset(0, -20));
+    await tester.pump();
+    await gesture.moveBy(const Offset(0, -20));
+    await tester.pump();
+    // 动画刚起步：进度在 (0, 1) 之间。
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(collapse, greaterThan(0.0));
+    expect(collapse, lessThan(1.0), reason: '此刻收起动画还在半路');
 
-    // 下滑 40dp：进度 1.0 - 40/64 = 0.375 → 未过半 → 松手吸附到 0.0。
-    gesture = await tester.startGesture(
-      tester.getCenter(find.byKey(const Key('list'))),
-    );
-    await gesture.moveBy(const Offset(0, 20));
-    await tester.pump();
-    await gesture.moveBy(const Offset(0, 20));
+    // 不等它跑完，立刻反向下滑 30dp（≥ 展开阈值 24dp）。
+    await gesture.moveBy(const Offset(0, 30));
     await tester.pump();
     await gesture.up();
     await tester.pumpAndSettle();
-    expect(collapse, 0.0, reason: '未过半应复位到完全展开');
-    expect(find.byType(NavigationBar), findsOneWidget, reason: '底栏重新进树');
+    expect(collapse, 0.0, reason: '中途反向必须把在跑的收起动画带回展开端点');
+    expect(find.byType(NavigationBar), findsOneWidget);
+  });
+
+  testWidgets('位移未过阈值但松手是甩动：按速度方向触发收起 / 展开',
+      (WidgetTester tester) async {
+    setPhoneViewport(tester);
+    double collapse = -1;
+    await tester.pumpWidget(
+      host(enabled: true, onCollapse: (double v) => collapse = v),
+    );
+    await tester.pumpAndSettle();
+
+    // 只拖 28dp（阈值 32 之内），但 40ms 内划完：松手速度约 700dp/s。
+    // 不用 tester.fling：它把位移摊成 50 步，小位移下每步 0.4dp、速度估值为 0，
+    // 测不出速度触发；所以手工给出带时间戳的手势。
+    TestGesture quick = await tester.startGesture(
+      tester.getCenter(find.byKey(const Key('list'))),
+    );
+    for (int i = 1; i <= 4; i++) {
+      await quick.moveBy(
+        const Offset(0, -7),
+        timeStamp: Duration(milliseconds: 10 * i),
+      );
+    }
+    await quick.up(timeStamp: const Duration(milliseconds: 41));
+    await tester.pumpAndSettle();
+    expect(collapse, 1.0, reason: '轻甩一下内容已滚远，底栏必须跟着收起');
+    expect(find.byType(NavigationBar), findsNothing);
+
+    // 反向甩动：只划 20dp（< 展开阈值 24dp），24ms 内划完 ≈ 830dp/s —— 纯靠速度展开。
+    quick = await tester.startGesture(
+      tester.getCenter(find.byKey(const Key('list'))),
+    );
+    for (int i = 1; i <= 4; i++) {
+      await quick.moveBy(
+        const Offset(0, 5),
+        timeStamp: Duration(milliseconds: 6 * i),
+      );
+    }
+    await quick.up(timeStamp: const Duration(milliseconds: 25));
+    await tester.pumpAndSettle();
+    expect(collapse, 0.0, reason: '向下甩动应展开底栏');
+    expect(find.byType(NavigationBar), findsOneWidget);
+
+    // 对照：同样的 28dp 轨迹放慢到 300ms 划完 —— 位移、速度都不够 → 不动。
+    final TestGesture slow = await tester.startGesture(
+      tester.getCenter(find.byKey(const Key('list'))),
+    );
+    for (int i = 1; i <= 4; i++) {
+      await slow.moveBy(
+        const Offset(0, -7),
+        timeStamp: Duration(milliseconds: 75 * i),
+      );
+    }
+    await slow.up(timeStamp: const Duration(milliseconds: 301));
+    await tester.pumpAndSettle();
+    expect(collapse, 0.0, reason: '位移与速度都不够时底栏保持展开');
   });
 
   testWidgets('滚回列表顶端时底栏恒展开（到顶复位）',
@@ -297,7 +350,7 @@ void main() {
     expect(collapse, 0.0, reason: '到顶必须展开，不留在半空');
   });
 
-  testWidgets('横屏 rail 布局不参与滚动跟手', (WidgetTester tester) async {
+  testWidgets('横屏 rail 布局不参与滚动收起', (WidgetTester tester) async {
     // 宽 900 >= 600 → rail 分支，底栏本就是侧边 NavigationRail。
     tester.view.devicePixelRatio = 1.0;
     tester.view.physicalSize = const Size(900, 500);
@@ -314,7 +367,7 @@ void main() {
     expect(collapse, 0.0, reason: 'rail 布局无底部导航栏，滚动不参与');
   });
 
-  testWidgets('横屏**底部底栏**（窄横屏，非 rail）同样不参与滚动跟手',
+  testWidgets('横屏**底部底栏**（窄横屏，非 rail）同样不参与滚动收起',
       (WidgetTester tester) async {
     // 500×400：宽 < 600 → 走 compact 分支（底部 NavigationBar），但方向是横屏。
     // 用户实测反馈（2026-11-27）：开关打开时横屏上滑也必须让底栏常驻 ——
@@ -337,7 +390,7 @@ void main() {
     expect(find.byType(NavigationBar), findsOneWidget, reason: '底栏必须始终在场');
   });
 
-  testWidgets('横屏转竖屏：滚动跟手随即恢复', (WidgetTester tester) async {
+  testWidgets('横屏转竖屏：滚动收起随即恢复', (WidgetTester tester) async {
     tester.view.devicePixelRatio = 1.0;
     tester.view.physicalSize = const Size(500, 400);
     addTearDown(tester.view.reset);
@@ -351,13 +404,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(collapse, 0.0, reason: '横屏不参与');
 
-    // 转竖屏（宽 < 高）：跟手重新生效。
+    // 转竖屏（宽 < 高）：阈值收起重新生效（80dp 远超 32dp 阈值）。
     tester.view.physicalSize = const Size(400, 800);
     await tester.pumpAndSettle();
     collapse = 0.0;
-    await tester.drag(find.byKey(const Key('list')), const Offset(0, -32));
+    await tester.drag(find.byKey(const Key('list')), const Offset(0, -80));
     await tester.pumpAndSettle();
-    expect(collapse, greaterThan(0.0), reason: '竖屏下滚动必须重新推动底栏');
+    expect(collapse, 1.0, reason: '竖屏下滚动必须重新触发底栏收起');
   });
 
   testWidgets('底栏缓存不吞更新：切 tab 后选中态与高度档位照常生效',
@@ -385,7 +438,7 @@ void main() {
     );
   });
 
-  testWidgets('滚动跟手期间底栏 widget 实例跨帧复用（缓存生效）',
+  testWidgets('收起动画期间底栏 widget 实例跨帧复用（缓存生效）',
       (WidgetTester tester) async {
     setPhoneViewport(tester);
     double collapse = -1;
@@ -399,8 +452,10 @@ void main() {
     );
     int? firstHash;
     int changes = 0;
+    // 6 × 12 = 72dp：扣掉起手消掉的触摸溢出也稳过 32dp 阈值，
+    // 采样窗口里既有「阈值内不动」的帧也有收起动画的帧。
     for (int i = 0; i < 6; i++) {
-      await g.moveBy(const Offset(0, -8));
+      await g.moveBy(const Offset(0, -12));
       await tester.pump();
       final int h = identityHashCode(
         tester.widget<NavigationBar>(find.byType(NavigationBar)),
@@ -416,10 +471,10 @@ void main() {
     expect(
       changes,
       0,
-      reason: '跟手期间底栏必须复用同一 widget 实例（否则每帧重建底栏子树，'
+      reason: '收起动画期间底栏必须复用同一 widget 实例（否则每帧重建底栏子树，'
           '实测 8.6ms/帧）',
     );
-    expect(collapse, greaterThan(0.0));
+    expect(collapse, 1.0, reason: '动画走完后落到收起端点');
   });
 
   testWidgets('收起中进二级页再返回：滚动那一位不复活（合并进度不残留）',
@@ -465,7 +520,7 @@ void main() {
     expect(find.byType(NavigationBar), findsOneWidget);
   });
 
-  testWidgets('TabBarView 页面内列表上滑按位移跟手收起（收藏页结构）',
+  testWidgets('TabBarView 页面内列表上滑过阈值同样收起（收藏页结构）',
       (WidgetTester tester) async {
     setPhoneViewport(tester);
     double collapse = -1;
@@ -475,7 +530,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(collapse, 0.0);
 
-    // 与裸 ListView 同口径（槽位高 64）：四步上滑共 64dp 应得 1.0。
+    // 与裸 ListView 同口径：四步上滑共 64dp，远超 32dp 阈值，应落到 1.0。
     // 修复前 TabBarView 的分页视口会把通知 depth 抬成 1 被壳层拦下，进度恒 0。
     // 分页器的拖拽竞技场逐帧解析，通知比手势晚一帧到 —— 步进后先统一收尾，
     // 不逐步断言（避免把帧延迟误判成换算偏差）。
@@ -490,8 +545,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(
       collapse,
-      closeTo(1.0, 0.03),
-      reason: 'TabBarView 内列表的纵向滚动量必须同样换算成收起进度（1:1）',
+      1.0,
+      reason: 'TabBarView 内列表的纵向滚动量必须同样计入阈值行程',
     );
     expect(
       find.byType(NavigationBar),

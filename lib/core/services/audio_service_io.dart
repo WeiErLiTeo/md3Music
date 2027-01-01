@@ -1,8 +1,16 @@
 import 'dart:async';
+
 import 'music_haptics_service.dart';
+
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
+import 'package:flutter/foundation.dart'
+    show
+        TargetPlatform,
+        debugPrint,
+        defaultTargetPlatform,
+        kIsWeb,
+        visibleForTesting;
 import 'package:just_audio/just_audio.dart';
 import 'package:audio_session/audio_session.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -150,10 +158,7 @@ bool shouldPollCallMode({
   required bool nativeWatchAvailable,
   required bool playing,
   required bool pausedByCall,
-}) =>
-    watchRequested &&
-    !nativeWatchAvailable &&
-    (playing || pausedByCall);
+}) => watchRequested && !nativeWatchAvailable && (playing || pausedByCall);
 
 /// 通话模式兜底轮询控制器（P0-5）：替代常驻 Timer.periodic + 回调早退。
 ///
@@ -214,7 +219,9 @@ FocusAction classifyFocusAction({
   required bool duckedByInterruption,
   required bool pausedByCall,
 }) {
-  if (ignore && kind != FocusEventKind.callStart && kind != FocusEventKind.callEnd) {
+  if (ignore &&
+      kind != FocusEventKind.callStart &&
+      kind != FocusEventKind.callEnd) {
     return const FocusNone();
   }
   switch (kind) {
@@ -457,9 +464,7 @@ class AudioService {
   }
 
   /// 创建播放器实例。[aux] 为交叉淡化用的辅播放器。
-  static AudioPlayer _createPlayer({
-    bool aux = false,
-  }) => AudioPlayer(
+  static AudioPlayer _createPlayer({bool aux = false}) => AudioPlayer(
     // 关闭 just_audio 内置的中断处理（handleInterruptions=false）：
     // 所有音频焦点策略统一由本服务按 AudioFocusInterruptionMode 处理，
     // 避免两套逻辑叠加导致重复暂停/恢复。
@@ -544,8 +549,7 @@ class AudioService {
   ///
   /// 上层（PlayerProvider 的淡入淡出收尾）直写播放器音量时必须乘上这个值，
   /// 否则暂停淡出收尾会把原曲音量拉回满值，纯伴奏就破了。
-  double get originalVolumeScale =>
-      _accompanyMix == null ? 1.0 : 0.0;
+  double get originalVolumeScale => _accompanyMix == null ? 1.0 : 0.0;
 
   /// 焦点中断 duck 因子（duck 中为 0.5，否则 1.0）；上层直写播放器音量时一并乘。
   double get focusDuckFactor => _duckFactor;
@@ -556,6 +560,10 @@ class AudioService {
   /// 当前活动播放器的队列源。每次 [setPlaylist] 新建一个实例：
   /// 一个 ConcatenatingAudioSource 不能同时 attach 到两个播放器上。
   ConcatenatingAudioSource? _activeSource;
+
+  /// 多源队列模式（setPlaylist）；单曲 setUrl 模式下为 false。
+  /// 无缝衔接只在单曲模式追加下一首，不接管多源队列。
+  bool get usesMultiSourcePlaylist => _activeSource != null;
 
   /// 用户设置的音量（0..1）。淡化斜坡以它为上限。
   double _userVolume = 1.0;
@@ -583,6 +591,17 @@ class AudioService {
   /// 参考响度（LUFS），默认 -14。
   double _vnReferenceLufs = VolumeNormalizationService.defaultReferenceLufs;
 
+  /// Android 上正、负归一增益都只走 PCM：无缝换轨由原生 sink 连续完成，
+  /// 音量衰减若折进 setVolume，就会在新曲已出声后才由 Dart 改写，造成瞬间变响。
+  bool get _pcmCarriesFullNormalizationGain =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  double _vnAttenuationFor(AudioPlayer p) =>
+      _pcmCarriesFullNormalizationGain ? 1.0 : _vnStateOf(p).attenLinear;
+
+  double _vnPcmGainDbFor(_VnState st) =>
+      _pcmCarriesFullNormalizationGain ? st.gainDb : st.boostDb;
+
   /// 设置当前曲目的响度元数据并重新计算增益。
   ///
   /// [immediate] 只在「刚换好声源、还没出声」时为 true（起播头几十毫秒就该是目标
@@ -602,6 +621,9 @@ class AudioService {
     if (enabled != null) _vnEnabled = enabled;
     if (referenceLufs != null) _vnReferenceLufs = referenceLufs;
     await _applyNormalizationGainActive();
+    if (_hasGaplessNormalizationReservation) {
+      await _pushGaplessNormalizationReservation();
+    }
   }
 
   /// 音量均衡（响度归一）当前是否开启。
@@ -626,8 +648,10 @@ class AudioService {
   /// 只有拿到 peak 才允许 >0 dB 的正增益（防止放大削波）。
   ///
   /// 上游已提供权威响度时不覆盖；[measuredDbfs] 非法或不合理时静默忽略。
-  Future<void> applyMeasuredLoudness(double? measuredDbfs,
-      {double? peakDb}) async {
+  Future<void> applyMeasuredLoudness(
+    double? measuredDbfs, {
+    double? peakDb,
+  }) async {
     // MD3Music fork 在淡化起点就 promote incoming（新歌成为活动播放器），
     // 因此任何时刻「当前歌曲」都在 _activePlayer 上，不能再按旧的
     // 「淡化中新歌在 standby」假设选目标，否则实测响度会写到正在淡出的旧歌。
@@ -655,7 +679,7 @@ class AudioService {
   /// 音量均衡对**活动播放器**的衰减倍率（gainDb<0 时折进音量）。
   ///
   /// 正增益不在这里：ExoPlayer / MediaPlayer 的音量上限是 1，放大只能走 PCM 增益。
-  double get _vnAttenLinear => _vnActive.attenLinear;
+  double get _vnAttenLinear => _vnAttenuationFor(_activePlayer);
 
   /// 计算 [p] 当前应生效的归一增益（dB）；未开启或无响度时为 0（旁路）。
   double _normalizationGainDbFor(AudioPlayer p) {
@@ -680,10 +704,11 @@ class AudioService {
     final gainDb = _normalizationGainDbFor(p);
     final prev = st.gainDb;
     st.gainDb = gainDb;
-    // 只把正增益交给 PCM：衰减仍折进 setVolume，避免「音量衰减 × PCM 衰减」双压。
-    final boost = st.boostDb;
+    // Android 把正、负增益都交给 PCM（含原生无缝边界原子切换）；其它平台保留
+    // 正增益走 PCM、负增益折进 setVolume 的旧分工。
+    final pcmGainDb = _vnPcmGainDbFor(st);
     try {
-      await p.setNormalizationGain(boost, rampMs: immediate ? 0 : 150);
+      await p.setNormalizationGain(pcmGainDb, rampMs: immediate ? 0 : 150);
     } catch (e) {
       // ignore: avoid_print
       print('[音量均衡] PCM 增益下发失败: $e');
@@ -695,7 +720,7 @@ class AudioService {
         'lufs=${st.lufs?.toStringAsFixed(1) ?? '--'} '
         'peak=${st.peakDb?.toStringAsFixed(1) ?? '--'} '
         'gain=${gainDb.toStringAsFixed(2)}dB '
-        '（PCM ${boost.toStringAsFixed(2)}dB + 音量衰减 ${st.attenLinear.toStringAsFixed(3)}）',
+        '（PCM ${pcmGainDb.toStringAsFixed(2)}dB + 音量衰减 ${_vnAttenuationFor(p).toStringAsFixed(3)}）',
       );
     }
     // 活动播放器的增益变了，伴唱轨要跟着变（见 [_syncAccompanyPcmGain]）。
@@ -713,7 +738,7 @@ class AudioService {
     if (accompany == null || _accompanyMix == null) return;
     try {
       await accompany.setNormalizationGain(
-        _vnActive.boostDb,
+        _vnPcmGainDbFor(_vnActive),
         rampMs: immediate ? 0 : 150,
       );
     } catch (e) {
@@ -774,10 +799,7 @@ class AudioService {
       // 主播放器位置前进时也校正伴唱轨：伴唱轨自身在 loading / paused 时
       // positionStream 不发事件，只靠伴唱侧回调会漏掉「原曲走了、伴奏没走」
       // 这一类静默错位。
-      p.positionStream.listen(
-        (_) => _resyncAccompany(),
-        onError: ignoreError,
-      ),
+      p.positionStream.listen((_) => _resyncAccompany(), onError: ignoreError),
       p.durationStream.listen(_durationCtl.add, onError: ignoreError),
       p.playingStream.listen(_forwardPlaying, onError: ignoreError),
       p.playerStateStream.listen(_playerStateCtl.add, onError: ignoreError),
@@ -872,8 +894,10 @@ class AudioService {
     _ignoreAudioFocus = value;
     // 切开关：清中断 / 通话暂停标记（duck 中先还原音量再清标记），不自动恢复播放。
     _clearInterruptionFlags(restoreDuckVolume: true);
-    debugPrint('[AudioFocus] mode switched ignore=$value '
-        'mode=${_interruptionMode.name}');
+    debugPrint(
+      '[AudioFocus] mode switched ignore=$value '
+      'mode=${_interruptionMode.name}',
+    );
     _syncNativeFocusFlags();
   }
 
@@ -886,8 +910,10 @@ class AudioService {
     // 切模式：清中断 / 通话暂停标记（duck 中先还原音量再清标记），不自动恢复播放；
     // 通话中切模式不清 [_pausedByCall]（用户通话状态优先）。
     _clearInterruptionFlags(restoreDuckVolume: true, keepCallFlag: true);
-    debugPrint('[AudioFocus] mode switched mode=${mode.name} '
-        'ignore=$_ignoreAudioFocus');
+    debugPrint(
+      '[AudioFocus] mode switched mode=${mode.name} '
+      'ignore=$_ignoreAudioFocus',
+    );
     _syncNativeFocusFlags();
   }
 
@@ -921,7 +947,7 @@ class AudioService {
   StreamSubscription<int>? _media3FocusSub;
 
   /// 通话模式监听（D8 / P0-5）：API 31+ 走原生 OnModeChangedListener（零轮询）；
-/// 仅低版本或原生监听不可用时才按播放态启停 2s 兜底轮询。
+  /// 仅低版本或原生监听不可用时才按播放态启停 2s 兜底轮询。
   StreamSubscription<int>? _callModeSub;
   late final CallModePollController _callModePoll = CallModePollController(
     onPoll: () => unawaited(_pollCallMode()),
@@ -1080,8 +1106,7 @@ class AudioService {
   int _userPauseEpoch = 0;
 
   /// duck 因子：duck 中为 [kDuckVolumeRatio]，否则 1.0。
-  double get _duckFactor =>
-      _duckedByInterruption ? kDuckVolumeRatio : 1.0;
+  double get _duckFactor => _duckedByInterruption ? kDuckVolumeRatio : 1.0;
 
   /// 上层注册的「焦点 GAIN / 通话挂断自动恢复」回调。
   ///
@@ -1218,8 +1243,10 @@ class AudioService {
       // 查询失败：回退缓存模式。
     }
     if (pauseEpochBefore != _userPauseEpoch) {
-      debugPrint('[AudioFocus] event=$focusChange dropped: 用户暂停已接管'
-          ' (epoch $pauseEpochBefore→$_userPauseEpoch)');
+      debugPrint(
+        '[AudioFocus] event=$focusChange dropped: 用户暂停已接管'
+        ' (epoch $pauseEpochBefore→$_userPauseEpoch)',
+      );
       return;
     }
     if (mode != _lastCallMode) {
@@ -1237,12 +1264,14 @@ class AudioService {
       pausedByCall: _pausedByCall,
     );
     // D7：结构化日志，分支与状态一并留痕。
-    debugPrint('[AudioFocus] event=$focusChange callMode=$mode '
-        'mode=${_interruptionMode.name} '
-        'policy=${mapFocusPolicy(ignoreAudioFocus: _ignoreAudioFocus, mode: _interruptionMode).name} '
-        'playing=${_activePlayer.playing} pausedByInt=$_pausedByInterruption '
-        'ducked=$_duckedByInterruption pausedByCall=$_pausedByCall '
-        'action=${action.runtimeType}');
+    debugPrint(
+      '[AudioFocus] event=$focusChange callMode=$mode '
+      'mode=${_interruptionMode.name} '
+      'policy=${mapFocusPolicy(ignoreAudioFocus: _ignoreAudioFocus, mode: _interruptionMode).name} '
+      'playing=${_activePlayer.playing} pausedByInt=$_pausedByInterruption '
+      'ducked=$_duckedByInterruption pausedByCall=$_pausedByCall '
+      'action=${action.runtimeType}',
+    );
     _executeFocusAction(action);
   }
 
@@ -1300,8 +1329,10 @@ class AudioService {
         _interruptionPausedAt = null;
         if (isInterruptionAutoResumeStale(pausedAt: interruptedAt)) {
           // 深睡唤醒后集中放行的陈旧 GAIN：不自动起播，保持暂停。
-          debugPrint('[AudioFocus] 忽略陈旧的中断恢复事件（暂停已超过 '
-              '${kInterruptionAutoResumeMaxAge.inMinutes} 分钟），保持暂停');
+          debugPrint(
+            '[AudioFocus] 忽略陈旧的中断恢复事件（暂停已超过 '
+            '${kInterruptionAutoResumeMaxAge.inMinutes} 分钟），保持暂停',
+          );
           _syncCallModePoll();
           return;
         }
@@ -1320,8 +1351,10 @@ class AudioService {
         _syncCallModePoll();
         if (isCallAutoResumeStale(lastAliveAt: callAliveAt)) {
           // 深睡唤醒后集中放行的陈旧 callEnd：不自动起播，保持暂停。
-          debugPrint('[AudioFocus] 忽略陈旧的通话结束恢复事件（存活心跳已超时 '
-              '${kCallAliveFreshWindow.inMinutes} 分钟），保持暂停');
+          debugPrint(
+            '[AudioFocus] 忽略陈旧的通话结束恢复事件（存活心跳已超时 '
+            '${kCallAliveFreshWindow.inMinutes} 分钟），保持暂停',
+          );
           return;
         }
         // ignore: discarded_futures
@@ -1396,31 +1429,29 @@ class AudioService {
   Future<void> _rampDuckVolumes() async {
     final token = ++_duckRampToken;
     final mix = _accompanyMix;
-    final originalTarget = (mix == null
+    final originalTarget =
+        (mix == null
             ? _userVolume * _vnAttenLinear
-            : mix.volumes(
-                userVolume: _userVolume,
-                attenuation: _vnAttenLinear,
-              ).original) *
+            : mix
+                  .volumes(userVolume: _userVolume, attenuation: _vnAttenLinear)
+                  .original) *
         _duckFactor;
-    final accompanyTarget = (mix == null
+    final accompanyTarget =
+        (mix == null
             ? 0.0
-            : mix.volumes(
-                userVolume: _userVolume,
-                attenuation: 1.0,
-              ).accompany) *
+            : mix
+                  .volumes(userVolume: _userVolume, attenuation: 1.0)
+                  .accompany) *
         _duckFactor;
     final active = _crossfading ? null : _activePlayer;
     final accompany = _accompanyPlayer;
     // 每路初始音量与目标在循环前捕获一次：绝对插值不能每步再从当前值折返，
     // 否则 6 步只走到目标约 66%（duck 压不到 50%、还原也回不满）。
     final ramps = <({AudioPlayer p, double from, double target})>[
-      if (active != null) (p: active, from: active.volume, target: originalTarget),
-      if (accompany != null) (
-        p: accompany,
-        from: accompany.volume,
-        target: accompanyTarget,
-      ),
+      if (active != null)
+        (p: active, from: active.volume, target: originalTarget),
+      if (accompany != null)
+        (p: accompany, from: accompany.volume, target: accompanyTarget),
     ];
     const steps = 6;
     const ms = 150;
@@ -1431,9 +1462,7 @@ class AudioService {
       for (final r in ramps) {
         try {
           // 最后一步精确写入目标，避免浮点残留。
-          final v = i == steps
-              ? r.target
-              : r.from + (r.target - r.from) * k;
+          final v = i == steps ? r.target : r.from + (r.target - r.from) * k;
           await r.p.setVolume(v);
         } catch (_) {}
       }
@@ -1656,6 +1685,9 @@ class AudioService {
     if (existing != null) return existing;
     final player = _createPlayer(aux: true);
     _accompanyPlayer = player;
+    // 主轨若裁掉首尾静音，伴唱必须用同一规则，避免两路时间轴错位。
+    // ignore: discarded_futures
+    player.setEdgeSilenceSkip(_edgeSilenceSkipEnabled);
     _watchSessionIds(player);
     // 静默会话标志必须在第一次 play() 之前下发，否则 native 的 play() 已经
     // 把本实例设为系统活跃会话（通知栏会跳到伴奏）。
@@ -1779,17 +1811,24 @@ class AudioService {
   static const double _kAccompanyCatchUpMinRatio = 0.01;
 
   /// 诊断：每秒最多打印一次两路位置/漂移/倍速（定位固定滞后还是逐渐变慢）。
-  void _logAccompanySync(AudioPlayer main, AudioPlayer player, Duration accompanyPos) {
+  void _logAccompanySync(
+    AudioPlayer main,
+    AudioPlayer player,
+    Duration accompanyPos,
+  ) {
     final now = DateTime.now();
     final last = _lastAccompanySyncLogAt;
-    if (last != null && now.difference(last) < const Duration(seconds: 1)) return;
+    if (last != null && now.difference(last) < const Duration(seconds: 1))
+      return;
     _lastAccompanySyncLogAt = now;
     final drift = main.position.inMilliseconds - accompanyPos.inMilliseconds;
     // ignore: avoid_print
-    print('[AccompanySync] main=${main.position.inMilliseconds} '
-        'acc=${accompanyPos.inMilliseconds} drift=$drift '
-        'speed(main=${main.speed},acc=${player.speed}) '
-        'ready=${player.processingState} pwr=${player.playing}');
+    print(
+      '[AccompanySync] main=${main.position.inMilliseconds} '
+      'acc=${accompanyPos.inMilliseconds} drift=$drift '
+      'speed(main=${main.speed},acc=${player.speed}) '
+      'ready=${player.processingState} pwr=${player.playing}',
+    );
   }
 
   /// 每 5 秒最多打印一次各路 AudioTrack 排队深度（诊断）。
@@ -1798,11 +1837,12 @@ class AudioService {
   Future<void> _logAccompanyOutputLatency() async {
     final now = DateTime.now();
     final last = _lastOutputLatencyLogAt;
-    if (last != null && now.difference(last) < const Duration(seconds: 5)) return;
+    if (last != null && now.difference(last) < const Duration(seconds: 5))
+      return;
     _lastOutputLatencyLogAt = now;
     try {
-      final snapshot =
-          await MusicHapticsService.instance.queryOutputLatencyTracks();
+      final snapshot = await MusicHapticsService.instance
+          .queryOutputLatencyTracks();
       final raw = await MusicHapticsService.instance.queryOutputLatencyRaw();
       // ignore: avoid_print
       print('[AccompanyLatency] tracks=${snapshot ?? "unavailable"}');
@@ -1839,8 +1879,10 @@ class AudioService {
     }
     // 量化到 1% 步进：位置流每 ~100ms 来一次，不量化会让每个事件都重新下发
     // setSpeed，反复重建 Sonic 处理器反而制造抖动。
-    final rawRatio = (abs / _kAccompanyCatchUpWindowMs)
-        .clamp(_kAccompanyCatchUpMinRatio, _kAccompanyCatchUpMaxRatio);
+    final rawRatio = (abs / _kAccompanyCatchUpWindowMs).clamp(
+      _kAccompanyCatchUpMinRatio,
+      _kAccompanyCatchUpMaxRatio,
+    );
     final ratio = (rawRatio * 100).round() / 100.0;
     final target = driftMs > 0
         ? _accompanyBaseSpeed * (1 + ratio)
@@ -1915,8 +1957,10 @@ class AudioService {
     if (_jumpAccompanyIfNeeded(player, driftMs)) {
       final jump = _accompanyJumpTarget(target, driftMs);
       // ignore: avoid_print
-      print('[AccompanySync] initial jump → target=${jump.inMilliseconds} '
-          'acc=${accPos.inMilliseconds} drift=$driftMs');
+      print(
+        '[AccompanySync] initial jump → target=${jump.inMilliseconds} '
+        'acc=${accPos.inMilliseconds} drift=$driftMs',
+      );
       // ignore: discarded_futures
       player.seek(jump).catchError((Object _) {});
       return;
@@ -1962,8 +2006,10 @@ class AudioService {
     if (_jumpAccompanyIfNeeded(player, driftMs)) {
       final jump = _accompanyJumpTarget(target, driftMs);
       // ignore: avoid_print
-      print('[AccompanySync] jump → target=${jump.inMilliseconds} '
-          'acc=${accompanyPos.inMilliseconds} drift=$driftMs');
+      print(
+        '[AccompanySync] jump → target=${jump.inMilliseconds} '
+        'acc=${accompanyPos.inMilliseconds} drift=$driftMs',
+      );
       // ignore: discarded_futures
       player.seek(jump).catchError((Object _) {});
       return;
@@ -2008,9 +2054,11 @@ class AudioService {
         initialPosition: initialPos,
       );
       // ignore: avoid_print
-      print('[AccompanySync] load=${DateTime.now().difference(loadStart).inMilliseconds}ms '
-          'target=${initialPos.inMilliseconds} '
-          'mainNow=${_activePlayer.position.inMilliseconds}');
+      print(
+        '[AccompanySync] load=${DateTime.now().difference(loadStart).inMilliseconds}ms '
+        'target=${initialPos.inMilliseconds} '
+        'mainNow=${_activePlayer.position.inMilliseconds}',
+      );
       _accompanyMix = mix;
       // 伴唱轨不参与响度归一（它没有自己的测量），但要跟随活动播放器的**放大**
       // 部分：旧实现靠共享 session 上的 LoudnessEnhancer 被动放大，现在必须显式同步。
@@ -2141,19 +2189,19 @@ class AudioService {
   /// 未开启任何伴唱时退化为改动前的单路行为（`_userVolume × 响度衰减`）。
   Future<void> _applyVolumes() async {
     final mix = _accompanyMix;
-    final originalTarget = (mix == null
+    final originalTarget =
+        (mix == null
             ? _userVolume * _vnAttenLinear
-            : mix.volumes(
-                userVolume: _userVolume,
-                attenuation: _vnAttenLinear,
-              ).original) *
+            : mix
+                  .volumes(userVolume: _userVolume, attenuation: _vnAttenLinear)
+                  .original) *
         _duckFactor;
-    final accompanyTarget = (mix == null
+    final accompanyTarget =
+        (mix == null
             ? 0.0
-            : mix.volumes(
-                userVolume: _userVolume,
-                attenuation: 1.0,
-              ).accompany) *
+            : mix
+                  .volumes(userVolume: _userVolume, attenuation: 1.0)
+                  .accompany) *
         _duckFactor;
     try {
       if (!_crossfading) {
@@ -2179,17 +2227,14 @@ class AudioService {
   /// 不含伴唱混音（伴唱轨独立），只按该播放器自己的均衡衰减与全局 duck 计算；
   /// 与 [activePlaybackVolumeTarget] 不同，绝不能拿活动播放器的目标去写它。
   double _deckVolumeTarget(AudioPlayer p) =>
-      _userVolume * _vnStateOf(p).attenLinear * _duckFactor;
+      _userVolume * _vnAttenuationFor(p) * _duckFactor;
 
   /// 伴唱模式下活动播放器的目标音量（含音量均衡衰减与 duck 因子）。
   double get _activePlayerVolumeTarget =>
       ((_accompanyMix == null
           ? _userVolume * _vnAttenLinear
           : (_accompanyMix!
-                .volumes(
-                  userVolume: _userVolume,
-                  attenuation: _vnAttenLinear,
-                )
+                .volumes(userVolume: _userVolume, attenuation: _vnAttenLinear)
                 .original)) *
       _duckFactor);
 
@@ -2207,6 +2252,8 @@ class AudioService {
     dynamic tag,
   }) async {
     abortCrossfade();
+    // 单曲模式不走 ConcatenatingAudioSource；下次 setPlaylist 会重新设置。
+    _activeSource = null;
     // 音量均衡响度：歌曲未带响度时，回退查「url → 响度」缓存（KugouPlayUrl 解析时记录）
     if (loudnessLufs == null) {
       final cached = loudnessForUrl(url);
@@ -2241,9 +2288,7 @@ class AudioService {
       await _applyVolumes();
       return;
     }
-    await _activePlayer.setVolume(
-      _userVolume * _vnAttenLinear * _duckFactor,
-    );
+    await _activePlayer.setVolume(_userVolume * _vnAttenLinear * _duckFactor);
   }
 
   /// [initialPosition] 在平台层 prepare 时一次性定位，**不存在 seek 竞态**。
@@ -2284,6 +2329,127 @@ class AudioService {
   /// 用于"下一首播放"等需要在队列中间插入的场景。
   Future<void> insertAudioSourceAt(int index, UriAudioSource source) async {
     await _activeSource?.insert(index, source);
+  }
+
+  /// 串行化原生无缝队列的修改，避免清尾与追加重叠时按过期索引移除。
+  Future<void> _gaplessQueue = Future<void>.value();
+  bool _edgeSilenceSkipEnabled = false;
+  bool _hasGaplessNormalizationReservation = false;
+  double? _gaplessNormalizationLufs;
+  double? _gaplessNormalizationPeakDb;
+
+  /// 把为下一首解析好的响度按当前均衡设置折算，并预约到原生曲目边界。
+  /// 开关/参考值变化时也调用它，覆盖之前预约的旧增益。
+  Future<void> _pushGaplessNormalizationReservation() async {
+    if (!_pcmCarriesFullNormalizationGain ||
+        !_hasGaplessNormalizationReservation) {
+      return;
+    }
+    final gainDb = _vnEnabled
+        ? VolumeNormalizationService.calcGainDb(
+            lufs: _gaplessNormalizationLufs,
+            peakDb: _gaplessNormalizationPeakDb,
+            referenceLufs: _vnReferenceLufs,
+          )
+        : 0.0;
+    try {
+      await _activePlayer.setNextNormalizationGain(gainDb);
+    } catch (e) {
+      // ignore: avoid_print
+      print('[Gapless] 下一首归一增益预约失败: $e');
+    }
+  }
+
+  Future<void> _clearGaplessNormalizationReservation() async {
+    _hasGaplessNormalizationReservation = false;
+    _gaplessNormalizationLufs = null;
+    _gaplessNormalizationPeakDb = null;
+    if (!_pcmCarriesFullNormalizationGain) return;
+    try {
+      await _activePlayer.setNextNormalizationGain(null);
+    } catch (e) {
+      // ignore: avoid_print
+      print('[Gapless] 清除下一首归一增益预约失败: $e');
+    }
+  }
+
+  Future<void> _serializeGapless(Future<void> Function() action) {
+    final result = _gaplessQueue.then((_) => action());
+    _gaplessQueue = result.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace __) {},
+    );
+    return result;
+  }
+
+  /// 无缝衔接：只把下一首追加到当前活动播放器的原生播放列表。
+  /// 先把已经播过的项从队首清掉，再把索引之后的残留项清掉，保证原生队列
+  /// 始终只有「当前这一首 + 最多一首预排」。不清理已播项的话，列表循环
+  /// 绕回第一首后队列会永久增长，而且实际 currentIndex 会与应用层索引脱节。
+  /// 由上层校验 token 后调用。
+  Future<void> appendGaplessNext(
+    String url, {
+    dynamic tag,
+    double? loudnessLufs,
+    double? loudnessPeakDb,
+  }) {
+    return _serializeGapless(() async {
+      final player = _activePlayer;
+      var current = player.currentIndex;
+      if (current == null) return;
+      if (current > 0) {
+        // 只移除当前项之前的项，不会移除正在出声的项，不打断当前曲。
+        await player.removeAudioSourceRange(0, current);
+        // removeRange 完成后当前项就是队首。
+        current = 0;
+      }
+      final total = player.audioSources.length;
+      if (total > current + 1) {
+        await player.removeAudioSourceRange(current + 1, total);
+      }
+      await player.addAudioSource(AudioSource.uri(Uri.parse(url), tag: tag));
+      _hasGaplessNormalizationReservation = true;
+      _gaplessNormalizationLufs = loudnessLufs;
+      _gaplessNormalizationPeakDb = loudnessPeakDb;
+      await _pushGaplessNormalizationReservation();
+    });
+  }
+
+  /// 收拢无缝预排队列：只保留当前曲，移除已播项及未消费的预排项。
+  /// 不打断正在播的这一首；移除已播项也避免它留在原生列表里被后续操作误用。
+  Future<void> clearGaplessNext() {
+    return _serializeGapless(() async {
+      await _clearGaplessNormalizationReservation();
+      final player = _activePlayer;
+      var current = player.currentIndex;
+      if (current == null) return;
+      final total = player.audioSources.length;
+      if (total > current + 1) {
+        await player.removeAudioSourceRange(current + 1, total);
+      }
+      if (current > 0) {
+        await player.removeAudioSourceRange(0, current);
+      }
+    });
+  }
+
+  /// 无缝衔接的 PCM 边缘静音裁剪开关；下发到所有可能的输出轨。
+  /// 辅轨/伴唱轨若晚创建也必须继承，否则裁剪后的主轨会和未裁剪的伴奏错位。
+  Future<void> setEdgeSilenceSkipEnabled(bool enabled) async {
+    _edgeSilenceSkipEnabled = enabled;
+    final players = <AudioPlayer>{
+      _mainPlayer,
+      if (_auxPlayer != null) _auxPlayer!,
+      if (_accompanyPlayer != null) _accompanyPlayer!,
+    };
+    for (final player in players) {
+      try {
+        await player.setEdgeSilenceSkip(enabled);
+      } catch (e) {
+        // ignore: avoid_print
+        print('[Gapless] 跳过首尾静音开关下发失败: $e');
+      }
+    }
   }
 
   Future<void> setSpeed(double speed) async {
@@ -2401,6 +2567,8 @@ class AudioService {
       if (existing != null) return existing;
       final aux = _createPlayer(aux: true);
       _auxPlayer = aux;
+      // ignore: discarded_futures
+      aux.setEdgeSilenceSkip(_edgeSilenceSkipEnabled);
       // 辅播放器有独立会话，它的 id 一就绪就要通知均衡器去挂第二个实例
       _watchSessionIds(aux);
       return aux;
@@ -2608,11 +2776,11 @@ class AudioService {
     _fadingInPlayer = incoming;
     final tempoActive =
         (outgoingRateEnd - 1.0).abs() >= kAutomixRateEpsilon ||
-            (incomingRateStart - 1.0).abs() >= kAutomixRateEpsilon ||
-            phaseLockEnabled;
+        (incomingRateStart - 1.0).abs() >= kAutomixRateEpsilon ||
+        phaseLockEnabled;
     final tempoNote = tempoActive
         ? ' tempo out→${outgoingRateEnd.toStringAsFixed(3)}'
-            ' in←${incomingRateStart.toStringAsFixed(3)}'
+              ' in←${incomingRateStart.toStringAsFixed(3)}'
         : '';
     // ignore: avoid_print
     print(
@@ -2625,8 +2793,9 @@ class AudioService {
       // 以本次参数为准再下发一次起始倍率：prepare 时用的是当时的计划，
       // 迟到降级可能把计划从 beatmatch 退回 fallback（起始倍率变了）。
       try {
-        await incoming
-            .setSpeed((userSpeed * incomingRateStart).clamp(0.25, 4.0));
+        await incoming.setSpeed(
+          (userSpeed * incomingRateStart).clamp(0.25, 4.0),
+        );
       } catch (_) {}
       if (token != _crossfadeToken) return;
       // 过渡起点的两路媒体位置：进度 = 位置相对它们的消耗量（play 前取）。
@@ -2675,8 +2844,7 @@ class AudioService {
       var tempoBroken = false;
       var lastEqP = -1.0;
       var abnormal = '';
-      final phaseLock =
-          phaseLockEnabled ? AutomixPhaseLock() : null;
+      final phaseLock = phaseLockEnabled ? AutomixPhaseLock() : null;
 
       void writeEq(double p) {
         if (!automixEq) return;
@@ -2702,8 +2870,10 @@ class AudioService {
         } catch (e) {
           tempoBroken = true;
           // ignore: avoid_print
-          print('[Automix] 变速下发失败（$label rate=${rate.toStringAsFixed(3)}），'
-              '降级为只做增益淡化: $e');
+          print(
+            '[Automix] 变速下发失败（$label rate=${rate.toStringAsFixed(3)}），'
+            '降级为只做增益淡化: $e',
+          );
           // 两路立刻回到用户倍速，避免半路卡在中间倍率上
           try {
             await outgoing.setSpeed(userSpeed.clamp(0.25, 4.0));
@@ -2723,11 +2893,18 @@ class AudioService {
         final elapsed = Duration(
           milliseconds: now.difference(started).inMilliseconds,
         );
-        final outRate =
-            automixRateAt(p, startRate: 1.0, endRate: outgoingRateEnd);
-        final nominalInRate =
-            automixRateAt(p, startRate: incomingRateStart, endRate: 1.0);
-        final inRate = phaseLock?.rateAt(
+        final outRate = automixRateAt(
+          p,
+          startRate: 1.0,
+          endRate: outgoingRateEnd,
+        );
+        final nominalInRate = automixRateAt(
+          p,
+          startRate: incomingRateStart,
+          endRate: 1.0,
+        );
+        final inRate =
+            phaseLock?.rateAt(
               nominalRate: nominalInRate,
               progress: p,
               at: elapsed,
@@ -2756,8 +2933,10 @@ class AudioService {
           // 手动切歌）接管了这两个播放器。若用户听到「音量突然变大」，
           // 这条日志与紧随其后的 VolAudit 一起能定位是谁写的音量。
           // ignore: avoid_print
-          print('[Crossfade] ⚠ 斜坡被中止（token 失效）'
-              ' t=${(DateTime.now().difference(started).inMilliseconds / (totalMs <= 0 ? 1 : totalMs)).clamp(0.0, 1.0).toStringAsFixed(2)}');
+          print(
+            '[Crossfade] ⚠ 斜坡被中止（token 失效）'
+            ' t=${(DateTime.now().difference(started).inMilliseconds / (totalMs <= 0 ? 1 : totalMs)).clamp(0.0, 1.0).toStringAsFixed(2)}',
+          );
           return;
         }
         // —— P0-3：进度锚定两路真实播放位置 ——
@@ -2810,15 +2989,17 @@ class AudioService {
               ? 'leadEnded'
               : (stalled ? 'stalled' : 'timeout');
           // ignore: avoid_print
-          print('[Crossfade] ⚠ 过渡异常提前收尾（$abnormal） '
-              'p=${t.toStringAsFixed(3)} wall=${wallMs}ms');
+          print(
+            '[Crossfade] ⚠ 过渡异常提前收尾（$abnormal） '
+            'p=${t.toStringAsFixed(3)} wall=${wallMs}ms',
+          );
           break;
         }
         final gains = crossfadeDeckVolumes(
           t: t,
           userVolume: targetVolume,
-          outgoingAtten: _vnStateOf(outgoing).attenLinear,
-          incomingAtten: _vnStateOf(incoming).attenLinear,
+          outgoingAtten: _vnAttenuationFor(outgoing),
+          incomingAtten: _vnAttenuationFor(incoming),
           duckFactor: _duckFactor,
         );
         final rampOut = gains.outVolume;
@@ -2848,15 +3029,15 @@ class AudioService {
           final inDrift = (actualIn - expectedIn).abs();
           final driftNote = (outDrift > 0.1 || inDrift > 0.1)
               ? ' ⚠音量偏差 out实际=${actualOut.toStringAsFixed(2)}'
-                  ' in实际=${actualIn.toStringAsFixed(2)}'
+                    ' in实际=${actualIn.toStringAsFixed(2)}'
               : '';
           final rateNote = tempoActive
               ? ' rateOut=${sentOutRate.toStringAsFixed(3)}'
-                  ' rateIn=${sentInRate.toStringAsFixed(3)}'
+                    ' rateIn=${sentInRate.toStringAsFixed(3)}'
               : '';
           final phaseNote = phaseLock != null
               ? ' phaseErr=${phaseLock.lastErrorSec.toStringAsFixed(3)}'
-                  ' lock=${phaseLock.trusted ? "on" : "off"}'
+                    ' lock=${phaseLock.trusted ? "on" : "off"}'
               : '';
           // ignore: avoid_print
           print(
@@ -2972,8 +3153,9 @@ class AudioService {
         .skip(1)
         .take(3)
         .map((l) {
-          final m = RegExp(r'\((?:(?:package|dart):[^)]*?/)?([^/)]+\.dart(?::\d+)?)')
-              .firstMatch(l);
+          final m = RegExp(
+            r'\((?:(?:package|dart):[^)]*?/)?([^/)]+\.dart(?::\d+)?)',
+          ).firstMatch(l);
           return m?.group(1) ?? l.trim().split(' ').first;
         })
         .join(' <- ');

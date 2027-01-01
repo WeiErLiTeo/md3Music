@@ -87,6 +87,20 @@ class AppIconService {
       previewAsset: 'assets/images/app_icon_minimal_green_note.webp',
       source: 'Yidileidewendu',
     ),
+    AppIconVariant(
+      mode: 'bars_m_dark',
+      label: '竖条 M 图标（深色）',
+      shortLabel: 'M 深色',
+      previewAsset: 'assets/images/app_icon_bars_m_dark.png',
+      source: 'vzaoui',
+    ),
+    AppIconVariant(
+      mode: 'bars_m_light',
+      label: '竖条 M 图标（浅色）',
+      shortLabel: 'M 浅色',
+      previewAsset: 'assets/images/app_icon_bars_m_light.png',
+      source: 'vzaoui',
+    ),
   ];
 
   /// 按模式查变体；未收录返回 null（不抛异常，调用方按降级处理）。

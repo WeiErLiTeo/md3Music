@@ -14,6 +14,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/build_flags.dart';
 import '../../core/theme/app_dimens.dart';
+import '../../core/theme/motion_constants.dart';
 import '../../core/utils/app_haptics.dart';
 import 'settings_navigation.dart';
 
@@ -59,6 +60,9 @@ class _SettingsCollapsibleSectionState
         final colorScheme = Theme.of(context).colorScheme;
         // 搜索/关联卡片跳转时强制展开；用户手点 header 则按本地 _expanded。
         final expanded = _expanded || revealAll;
+        // 折叠箭头旋转走交互弹簧（P2-3）：kSpatialFast（800 / 0.6）350ms，
+        // 展开/收起是「按下即反馈」的小控件位移；减弱动态效果时直接落终态。
+        final bool reduceMotion = MediaQuery.disableAnimationsOf(context);
         // 自绘 header，不用 ListTile：索引生成器 _followWidgetClass 会跟进本类
         // build 并收录 ListTile（即便标题是动态表达式也会产生 warning）。
         final header = Semantics(
@@ -77,10 +81,17 @@ class _SettingsCollapsibleSectionState
               ),
               child: Row(
                 children: [
-                  Icon(
-                    expanded ? Icons.expand_less : Icons.expand_more,
-                    color: colorScheme.primary,
-                    size: 20,
+                  AnimatedRotation(
+                    turns: expanded ? 0.5 : 0.0,
+                    duration: reduceMotion
+                        ? Duration.zero
+                        : M3ExpressiveMotion.kSpatialFastDuration,
+                    curve: M3ExpressiveMotion.kSpatialFastCurve,
+                    child: Icon(
+                      Icons.expand_more,
+                      color: colorScheme.primary,
+                      size: 20,
+                    ),
                   ),
                   const Gap(AppSpacing.sm),
                   Expanded(

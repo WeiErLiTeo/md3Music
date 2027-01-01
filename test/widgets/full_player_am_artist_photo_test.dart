@@ -14,6 +14,7 @@ import 'package:md3music/modules/player/full_player_am.dart';
 import 'package:md3music/modules/player/full_player_route.dart';
 import 'package:md3music/modules/player/player_cover_morph.dart';
 import 'package:md3music/modules/player/player_cover_morph_layer.dart';
+import 'package:md3music/providers/blacklist_provider.dart';
 import 'package:md3music/providers/comment_display_provider.dart';
 import 'package:md3music/providers/device_provider.dart';
 import 'package:md3music/providers/favorites_provider.dart';
@@ -83,6 +84,7 @@ Widget _host(PlayerProvider player, KugouProvider kugou, Widget page) =>
       providers: [
         ChangeNotifierProvider<PlayerProvider>.value(value: player),
         ChangeNotifierProvider<KugouProvider>.value(value: kugou),
+        ChangeNotifierProvider(create: (_) => BlacklistProvider()),
         ChangeNotifierProvider(create: (_) => DeviceProvider()),
         ChangeNotifierProvider(create: (_) => ThemeProvider()),
         ChangeNotifierProvider(

@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
-import 'package:material_ui/material_ui.dart';
+import 'package:m3e_core/m3e_core.dart';
+import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 
 /// SharedPreferences 持久化 key：标记用户是否已完成引导。
 const String kOnboardingCompletedKey = 'onboarding_completed';
@@ -187,18 +188,26 @@ class _DiscoverIllustration extends StatelessWidget {
               ),
             ),
           ),
-        // 中心圆 + 图标
-        Container(
+        // 中心形状（P2-4：M3E flower 裁剪）+ 图标；外圈扩散环仍为圆形，用
+// 「抽象形状 + 经典圆」制造形状对比。
+        SizedBox(
           width: 120,
           height: 120,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: colorScheme.primaryContainer,
-          ),
-          child: Icon(
-            Icons.explore,
-            size: 56,
-            color: colorScheme.onPrimaryContainer,
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              M3EShape(
+                Shapes.flower,
+                width: 120,
+                height: 120,
+                color: colorScheme.primaryContainer,
+              ),
+              Icon(
+                Icons.explore,
+                size: 56,
+                color: colorScheme.onPrimaryContainer,
+              ),
+            ],
           ),
         ),
         // 四周散布的小音符
@@ -380,20 +389,27 @@ class _FmFavoritesIllustration extends StatelessWidget {
     return Stack(
       alignment: Alignment.center,
       children: [
-        // 中心圆 + FM 图标
+        // 中心形状（P2-4：M3E softBurst 裁剪）+ FM 图标
         Transform.scale(
           scale: 0.7 + progress * 0.3,
-          child: Container(
+          child: SizedBox(
             width: 120,
             height: 120,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: colorScheme.primaryContainer,
-            ),
-            child: Icon(
-              Icons.radio,
-              size: 56,
-              color: colorScheme.onPrimaryContainer,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                M3EShape(
+                  Shapes.softBurst,
+                  width: 120,
+                  height: 120,
+                  color: colorScheme.primaryContainer,
+                ),
+                Icon(
+                  Icons.radio,
+                  size: 56,
+                  color: colorScheme.onPrimaryContainer,
+                ),
+              ],
             ),
           ),
         ),
@@ -701,20 +717,18 @@ class _GetStartedIllustration extends StatelessWidget {
     return Stack(
       alignment: Alignment.center,
       children: [
-        // 渐变圆背景
+        // 渐变形状背景（P2-4：M3E sunny 裁剪，替代圆底）
         Transform.scale(
           scale: 0.5 + progress * 0.5,
-          child: Container(
+          child: M3EShape(
+            Shapes.sunny,
             width: 140,
             height: 140,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              gradient: RadialGradient(
-                colors: [
-                  colorScheme.primaryContainer,
-                  colorScheme.secondaryContainer,
-                ],
-              ),
+            gradient: RadialGradient(
+              colors: [
+                colorScheme.primaryContainer,
+                colorScheme.secondaryContainer,
+              ],
             ),
           ),
         ),

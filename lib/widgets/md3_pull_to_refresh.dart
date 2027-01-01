@@ -44,6 +44,13 @@ class Md3PullToRefresh extends StatelessWidget {
   /// 网络较慢时指示器照常停留至数据返回。
   final Duration minDisplay;
 
+  /// 指示器顶部的显式让位高度（dp）。null = 自动：模糊 / 液态玻璃档的浮顶栏
+  /// 页面由 [M3EPullToRefreshIndicator] 按 `MediaQuery.padding.top - viewPadding.top`
+  /// （顶栏 / `GlassFloatingHeader` 浮层头部总高）自动避让；有未注入
+  /// `MediaQuery` 的自定义浮层头部（如一起听页搜索框）时传入与列表顶部内衬
+  /// 同源的高度。
+  final double? topOffset;
+
   const Md3PullToRefresh({
     super.key,
     required this.onRefresh,
@@ -51,12 +58,14 @@ class Md3PullToRefresh extends StatelessWidget {
     this.enabled = true,
     this.springMotion = M3EMotion.expressiveEffectsDefault,
     this.minDisplay = const Duration(milliseconds: 500),
+    this.topOffset,
   });
 
   @override
   Widget build(BuildContext context) {
     if (!enabled) return child;
     return M3EPullToRefreshIndicator(
+      topOffset: topOffset,
       onRefresh: () async {
         // eagerError: onRefresh 抛错时立即向上传播（不额外等待 minDisplay），
         // 与包原行为一致；正常情况等两者都完成（取较长的）。

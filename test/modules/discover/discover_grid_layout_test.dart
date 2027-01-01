@@ -55,14 +55,14 @@ void main() {
 
     DiscoverSectionSize wideOf(DiscoverSection s) => s.defaultSize;
 
-    test('4 列网格：格宽 = (宽 - 左右 32*2 - 间距 12*3) / 4', () {
+    test('4 列网格：格宽 = (宽 - 左右 16*2 - 间距 12*3) / 4', () {
       const width = 400.0;
       final layout = computeDiscoverGridLayout(
         visible: visible,
         sizeOf: wideOf,
         width: width,
       );
-      final expectedCell = (width - 64 - 36) / 4;
+      final expectedCell = (width - 32 - 36) / 4;
       expect(layout.cell, closeTo(expectedCell, 1e-9));
       // FM 整行独占一带，不参与格子打包。
       expect(layout.bands.first.isFull, isTrue);
@@ -88,7 +88,7 @@ void main() {
 
     test('compact / wide / large 档位尺寸与首次适配不重叠', () {
       const width = 400.0;
-      final cell = (width - 64 - 36) / 4;
+      final cell = (width - 32 - 36) / 4;
       const sizes = {
         DiscoverSection.personalFm: DiscoverSectionSize.full,
         DiscoverSection.daily: DiscoverSectionSize.compact,
@@ -130,7 +130,7 @@ void main() {
 
     test('tall 竖 1×2 档位：宽 1 格、高 2 格，与邻居不重叠，行数/带高正确', () {
       const width = 400.0;
-      final cell = (width - 64 - 36) / 4;
+      final cell = (width - 32 - 36) / 4;
       const sizes = {
         DiscoverSection.daily: DiscoverSectionSize.tall,
         DiscoverSection.newSongs: DiscoverSectionSize.wide,
@@ -186,6 +186,37 @@ void main() {
           [DiscoverSection.daily, DiscoverSection.newSongs]);
       expect(layout.bands[2].items.map((i) => i.section),
           [DiscoverSection.newAlbums, DiscoverSection.homeDiscover]);
+    });
+
+    test('TV 单列布局：所有可见模块独占整行，每日推荐与新歌速递不同行', () {
+      final layout = computeTvDiscoverGridLayout(
+        visible: const [
+          DiscoverSection.personalFm,
+          DiscoverSection.daily,
+          DiscoverSection.newSongs,
+          DiscoverSection.newAlbums,
+          DiscoverSection.homeDiscover,
+        ],
+        width: 960,
+      );
+      expect(layout.bands.every((b) => b.isFull), isTrue);
+      expect(
+        layout.bands.map((b) => b.fullSection).toList(),
+        [
+          DiscoverSection.personalFm,
+          DiscoverSection.daily,
+          DiscoverSection.newSongs,
+          DiscoverSection.newAlbums,
+          DiscoverSection.homeDiscover,
+        ],
+      );
+      final dailyBand = layout.bands.indexWhere(
+        (b) => b.fullSection == DiscoverSection.daily,
+      );
+      final newSongsBand = layout.bands.indexWhere(
+        (b) => b.fullSection == DiscoverSection.newSongs,
+      );
+      expect(newSongsBand, dailyBand + 1);
     });
 
     test('宽度变化只改像素，不改分带关系与相对顺序', () {
@@ -252,7 +283,7 @@ void main() {
   });
 
   group('平台默认布局', () {
-    test('Windows 便携版默认每日推荐/新歌速递 2×1、其余整行；安卓端保持四个 2×1 矩形', () {
+    test('默认隐藏新碟上架；Windows 便携版每日推荐/新歌速递 2×1、其余整行；安卓刷歌推荐整行、其余主区块保持默认档', () {
       debugDefaultTargetPlatformOverride = TargetPlatform.windows;
       try {
         final windowsDefaults = DiscoverSectionConfig.platformDefaults();
@@ -270,26 +301,47 @@ void main() {
           expect(windowsDefaults.sizeOf(section), DiscoverSectionSize.full,
               reason: '${section.name} 在 Windows 默认应为整行');
         }
-        // 与运行中便携版保存的布局一致：隐藏概念新歌速递、概念卡片 5~8，
+        // 与运行中便携版保存的布局一致：隐藏新碟上架、概念新歌速递、概念卡片 5~8，
         // 卡片 UI 全关，外形全圆角。
-        expect(windowsDefaults.hidden, {DiscoverSection.conceptNewSong});
+        expect(windowsDefaults.hidden, {
+          DiscoverSection.conceptNewSong,
+          DiscoverSection.newAlbums,
+        });
+        expect(windowsDefaults.visible,
+            isNot(contains(DiscoverSection.newAlbums)));
         expect(windowsDefaults.hiddenCardSlots,
             kDefaultHiddenConceptCardSlots);
         expect(windowsDefaults.cardUiSections, isEmpty);
         expect(windowsDefaults.shapeOf(DiscoverSection.daily),
             DiscoverCardShape.rounded);
+        // 刷歌推荐上游加载慢，Windows 便携版默认同样排最后。
+        expect(windowsDefaults.visible.last, DiscoverSection.homeDiscover);
       } finally {
         debugDefaultTargetPlatformOverride = null;
       }
       final androidDefaults = DiscoverSectionConfig.platformDefaults();
+      expect(androidDefaults.hidden, {
+        DiscoverSection.conceptNewSong,
+        DiscoverSection.newAlbums,
+      });
+      expect(androidDefaults.visible, isNot(contains(DiscoverSection.newAlbums)));
+      for (final section in [
+        DiscoverSection.daily,
+        DiscoverSection.newSongs,
+      ]) {
+        expect(androidDefaults.sizeOf(section), DiscoverSectionSize.wide,
+            reason: '${section.name} 在安卓默认应为 2×1 矩形');
+      }
+      expect(androidDefaults.sizeOf(DiscoverSection.homeDiscover),
+          DiscoverSectionSize.full,
+          reason: '刷歌推荐在安卓默认应为整行列表');
+      expect(androidDefaults.visible.last, DiscoverSection.homeDiscover);
       for (final section in [
         DiscoverSection.daily,
         DiscoverSection.newSongs,
         DiscoverSection.newAlbums,
         DiscoverSection.homeDiscover,
       ]) {
-        expect(androidDefaults.sizeOf(section), DiscoverSectionSize.wide,
-            reason: '${section.name} 在安卓默认应为 2×1 矩形');
         expect(androidDefaults.shapeOf(section), DiscoverCardShape.rounded,
             reason: '${section.name} 在安卓默认/恢复默认后应为圆角');
       }

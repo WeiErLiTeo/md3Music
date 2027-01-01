@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:m3e_core/m3e_core.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/theme/app_dimens.dart';
@@ -272,7 +273,7 @@ class _MusicPreferencePageState extends State<MusicPreferencePage> {
       body: !loggedIn
           ? _buildLoginPrompt(cs)
           : _loading
-              ? const Center(child: CircularProgressIndicator())
+              ? const Center(child: M3ELoadingIndicator())
               : _loadFailed
                   ? _buildErrorView(cs)
                   : _buildForm(topInset),
@@ -394,11 +395,7 @@ class _MusicPreferencePageState extends State<MusicPreferencePage> {
             padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
           ),
           child: _saving
-              ? const SizedBox(
-                  width: 20,
-                  height: 20,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
+              ? const M3ECircularProgressIndicator(size: 20, strokeWidth: 2)
               : const Text('保存'),
         ),
       ],

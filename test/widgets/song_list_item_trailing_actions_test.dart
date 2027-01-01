@@ -16,6 +16,7 @@ import 'package:md3music/providers/blacklist_provider.dart';
 import 'package:md3music/providers/favorites_provider.dart';
 import 'package:md3music/providers/local_favorites_provider.dart';
 import 'package:md3music/providers/player_provider.dart';
+import 'package:md3music/widgets/m3e_heart_pop.dart';
 import 'package:md3music/widgets/song_list_item.dart';
 import 'package:md3music/widgets/playlist_track_order_list.dart';
 import '../support/controlled_audio_service.dart';
@@ -103,6 +104,59 @@ void main() {
       expect(find.text(song.displayDuration), findsOneWidget);
       expect(find.byIcon(Icons.favorite_border), findsOneWidget);
       expect(find.byIcon(Icons.more_vert), findsOneWidget);
+    } finally {
+      await env.dispose(tester);
+    }
+  });
+
+  testWidgets('列表内收藏爱心：点按变 error 色并播同款 1.0→1.32→1.0 弹簧 pop', (tester) async {
+    final env = (await tester.runAsync(boot))!;
+    try {
+      final localSong = Song(
+        id: 'list-heart-local',
+        title: '本地测试曲',
+        artist: '歌手',
+        album: '专辑',
+        duration: const Duration(minutes: 3),
+      );
+      await tester.pumpWidget(env.host(SongListItem(song: localSong)));
+      await tester.pump();
+
+      final ColorScheme cs =
+          Theme.of(tester.element(find.byType(SongListItem))).colorScheme;
+      expect(find.byIcon(Icons.favorite_border), findsOneWidget);
+      expect(
+        tester.widget<Icon>(find.byIcon(Icons.favorite_border)).color,
+        cs.onSurfaceVariant,
+      );
+
+      await tester.tap(find.byIcon(Icons.favorite_border));
+      await tester.pump();
+      // 收藏态：实心红心，与播放页同款 error 色。
+      expect(find.byIcon(Icons.favorite), findsOneWidget);
+      expect(
+        tester.widget<Icon>(find.byIcon(Icons.favorite)).color,
+        cs.error,
+      );
+
+      double scaleNow() => tester
+          .widget<ScaleTransition>(
+            find.descendant(
+              of: find.byType(M3EHeartPop),
+              matching: find.byType(ScaleTransition),
+            ),
+          )
+          .scale
+          .value;
+      double peak = scaleNow();
+      for (int i = 1; i <= 39; i++) {
+        await tester.pump(const Duration(milliseconds: 10));
+        final double s = scaleNow();
+        if (s > peak) peak = s;
+      }
+      expect(peak, closeTo(1.32, 0.02));
+      expect(scaleNow(), closeTo(1.0, 0.002));
+      expect(tester.takeException(), isNull);
     } finally {
       await env.dispose(tester);
     }

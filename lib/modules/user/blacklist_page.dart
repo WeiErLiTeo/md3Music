@@ -317,10 +317,8 @@ class _BlacklistPageState extends State<BlacklistPage>
       return const Padding(
         padding: EdgeInsets.all(AppSpacing.lg),
         child: Center(
-          child: SizedBox(
-            width: 18,
-            height: 18,
-            child: CircularProgressIndicator(strokeWidth: 2),
+          child: M3ELoadingIndicator(
+            constraints: BoxConstraints.tightFor(width: 20, height: 20),
           ),
         ),
       );
@@ -455,11 +453,7 @@ class _BlacklistPageState extends State<BlacklistPage>
     final visual = removing
         ? const Padding(
             padding: EdgeInsets.symmetric(horizontal: AppSpacing.sm),
-            child: SizedBox(
-              width: 16,
-              height: 16,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            ),
+            child: M3ECircularProgressIndicator(size: 16, strokeWidth: 2),
           )
         : TextButton(
             onPressed: onRequest,

@@ -256,4 +256,28 @@ void main() {
       reason: '不透明填充会盖掉外层玻璃的折射',
     );
   });
+
+  testWidgets('一级横滑让位：子页签不横滑切分类，点击顶部分类按钮切换', (tester) async {
+    await pumpPage(tester, glass: true);
+
+    int? selectedTab() =>
+        tester.widget<GlassTabBar>(find.byType(GlassTabBar)).selectedIndex;
+    expect(selectedTab(), 0);
+
+    await tester.fling(find.text('曲目 s0'), const Offset(-300, 0), 1200);
+    await pumpFrames(tester);
+    expect(selectedTab(), 0, reason: '向左横滑不应切到专辑页（让位外层一级切页）');
+    await tester.fling(find.byType(PageView).first, const Offset(300, 0), 1200);
+    await pumpFrames(tester);
+    expect(selectedTab(), 0, reason: '向右横滑也不应切子分类页');
+
+    final albumTab = find.descendant(
+      of: find.byType(GlassTabBar),
+      matching: find.text('专辑'),
+    );
+    expect(albumTab, findsOneWidget);
+    await tester.tap(albumTab);
+    await pumpFrames(tester);
+    expect(selectedTab(), 1, reason: '点击顶部分类按钮应切到专辑页');
+  });
 }

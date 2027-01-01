@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../core/build_flags.dart';
 import '../core/remote/tv_hint_bar.dart';
 import '../core/remote/tv_player_back_focus.dart';
+import '../core/theme/motion_constants.dart';
 
 /// 上一曲/暂停/下一曲三按钮联合动画控件。
 ///
@@ -121,6 +122,13 @@ class _MD3ETransportRowState extends State<MD3ETransportRow>
   late final Animation<double> _pressColor; // 0 → 1 用于 Color.lerp
   late final Animation<double> _pressIconOffset; // 0 → 2dp
 
+  /// 播放键按压缩圆角控制器（390ms 空间弹簧，与收藏爱心 pop 同一
+  /// [M3ExpressiveMotion.kPressPopCurve]）：静止 50% 圆角 ↔ 按下 30% 圆角。
+  /// 独立于 [_pressController]：联合形变的按压缩放 / 配色 / 图标下沉仍走
+  /// 原 120ms ease-out，只有圆角过渡接到空间弹簧上。
+  late final AnimationController _playCornerController;
+  late final Animation<double> _playCorner;
+
   // ===== 状态机 =====
 
   /// 当前被按下的按钮
@@ -217,6 +225,15 @@ class _MD3ETransportRowState extends State<MD3ETransportRow>
       end: 2,
     ).animate(CurvedAnimation(parent: _pressController, curve: Curves.easeOut));
 
+    _playCornerController = AnimationController(
+      vsync: this,
+      duration: M3ExpressiveMotion.kPressPopDuration,
+    );
+    _playCorner = CurvedAnimation(
+      parent: _playCornerController,
+      curve: M3ExpressiveMotion.kPressPopCurve,
+    );
+
     // 监听 _controller.value，phase2 末段（约 _controller.value=0.5 时）触发
     // 业务回调，保证视觉形变接近完成时再切歌，避免"功能错乱"
     _controller.addListener(_onControllerTick);
@@ -277,7 +294,26 @@ class _MD3ETransportRowState extends State<MD3ETransportRow>
     }
     _controller.dispose();
     _pressController.dispose();
+    _playCornerController.dispose();
     super.dispose();
+  }
+
+  /// 播放键按压圆角：静止 50%（正圆）→ 按下 30%（圆角方），按空间弹簧
+  /// 曲线 [_playCorner] 过渡（过冲约 1.5%，收束在精确值）。
+  double get _playCornerRadius {
+    final double size = widget.playButtonSize;
+    final double t = _playCorner.value;
+    return size * (0.5 + (0.3 - 0.5) * t);
+  }
+
+  /// 侧键 8dp 圆角 ↔ 播放键圆角的混合：`playMix` 0 = 侧键、1 = 播放键。
+  /// 用于联合形变过程中（play↔prev/next）保持两端圆角连续，不改形变几何。
+  BorderRadius _blendPlayRadius(double playMix) {
+    const double sideRadius = 8.0;
+    final double mix = playMix.clamp(0.0, 1.0);
+    return BorderRadius.circular(
+      sideRadius + (_playCornerRadius - sideRadius) * mix,
+    );
   }
 
   // ===== 交互入口 =====
@@ -286,12 +322,26 @@ class _MD3ETransportRowState extends State<MD3ETransportRow>
     if (_isAnimating) return;
     setState(() => _pressedButton = button);
     _pressController.forward(from: 0);
+    if (button == _Button.play) {
+      if (MediaQuery.maybeOf(context)?.disableAnimations ?? false) {
+        _playCornerController.value = 1.0;
+      } else {
+        _playCornerController.forward(from: 0);
+      }
+    }
   }
 
   void _handlePressUp(_Button button) {
     if (_isAnimating) return;
     _pressController.reverse();
     setState(() => _pressedButton = null);
+    if (button == _Button.play) {
+      if (MediaQuery.maybeOf(context)?.disableAnimations ?? false) {
+        _playCornerController.value = 0.0;
+      } else {
+        _playCornerController.reverse();
+      }
+    }
 
     // 松开：根据按下的按钮触发不同动画
     switch (button) {
@@ -309,8 +359,16 @@ class _MD3ETransportRowState extends State<MD3ETransportRow>
 
   void _handlePressCancel() {
     if (_isAnimating) return;
+    final bool wasPlay = _pressedButton == _Button.play;
     _pressController.reverse();
     setState(() => _pressedButton = null);
+    if (wasPlay) {
+      if (MediaQuery.maybeOf(context)?.disableAnimations ?? false) {
+        _playCornerController.value = 0.0;
+      } else {
+        _playCornerController.reverse();
+      }
+    }
   }
 
   /// 当前 slot 在 _activeTransition 状态下的"视觉身份"——即该 slot 当前
@@ -511,7 +569,11 @@ class _MD3ETransportRowState extends State<MD3ETransportRow>
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: Listenable.merge([_controller, _pressController]),
+      animation: Listenable.merge([
+        _controller,
+        _pressController,
+        _playCornerController,
+      ]),
       builder: (context, _) {
         // Stack 容器：每个按钮通过 Positioned 独立控制 left/width/opacity
         // 相比 Row + Transform.translate，Positioned 可以精确控制 widget
@@ -645,6 +707,16 @@ class _MD3ETransportRowState extends State<MD3ETransportRow>
         ? Color.lerp(normalFg, pressedFg, pressT)!
         : (fgOverride ?? normalFg);
     final icon = iconOverride ?? Icons.skip_previous;
+    // 圆角：本槽位当前呈现 play 形态时用播放键圆角（50%↔30% 弹簧）；
+    // toPrev 期间旧 prev 正长成新 play，圆角随 phase2 从侧键 8dp 同步过渡。
+    final BorderRadius borderRadius;
+    if (visualId == _Button.play) {
+      borderRadius = _blendPlayRadius(1.0);
+    } else if (_activeTransition == _Transition.toPrev) {
+      borderRadius = _blendPlayRadius(_phase2.value);
+    } else {
+      borderRadius = const BorderRadius.all(Radius.circular(8));
+    }
 
     return Positioned(
       left: left,
@@ -658,6 +730,7 @@ class _MD3ETransportRowState extends State<MD3ETransportRow>
         size: widget.playButtonSize,
         widthFactor: currentWidth / widget.playButtonSize,
         opacity: opacity,
+        borderRadius: borderRadius,
         isPressed: isPressed,
         iconOffset: isPressed ? _pressIconOffset.value : 0,
         pressScale: _slotPressScale(visualId, isPressed, pressT),
@@ -789,6 +862,14 @@ class _MD3ETransportRowState extends State<MD3ETransportRow>
         : (fgOverride ?? normalFg);
     final icon =
         iconOverride ?? (effectiveIsPlaying ? Icons.pause : Icons.play_arrow);
+    // 圆角：仅在「播放键形态」下走 50%↔30% 空间弹簧；在 toNext/toPrev 形变
+    // 途中随 phase2 混回侧键 8dp，settled 后此槽位已呈侧键形态（半径 8dp）。
+    final bool morphingOut =
+        _activeTransition == _Transition.toNext ||
+        _activeTransition == _Transition.toPrev;
+    final BorderRadius borderRadius = visualId == _Button.play
+        ? _blendPlayRadius(morphingOut ? 1.0 - _phase2.value : 1.0)
+        : const BorderRadius.all(Radius.circular(8));
 
     return Positioned(
       left: left,
@@ -802,6 +883,7 @@ class _MD3ETransportRowState extends State<MD3ETransportRow>
         size: widget.playButtonSize,
         widthFactor: currentWidth / widget.playButtonSize,
         opacity: 1.0,
+        borderRadius: borderRadius,
         isPressed: isPressed,
         iconOffset: isPressed ? _pressIconOffset.value : 0,
         // playBounce 的圆心缩放与按下扩大/侧键挤压已统一由 _slotPressScale 分派
@@ -913,6 +995,16 @@ class _MD3ETransportRowState extends State<MD3ETransportRow>
         ? Color.lerp(normalFg, pressedFg, pressT)!
         : (fgOverride ?? normalFg);
     final icon = iconOverride ?? Icons.skip_next;
+    // 圆角：本槽位当前呈现 play 形态时用播放键圆角（50%↔30% 弹簧）；
+    // toNext 期间旧 next 正长成新 play，圆角随 phase2 从侧键 8dp 同步过渡。
+    final BorderRadius borderRadius;
+    if (visualId == _Button.play) {
+      borderRadius = _blendPlayRadius(1.0);
+    } else if (_activeTransition == _Transition.toNext) {
+      borderRadius = _blendPlayRadius(_phase2.value);
+    } else {
+      borderRadius = const BorderRadius.all(Radius.circular(8));
+    }
 
     return Positioned(
       left: left,
@@ -926,6 +1018,7 @@ class _MD3ETransportRowState extends State<MD3ETransportRow>
         size: widget.playButtonSize,
         widthFactor: currentWidth / widget.playButtonSize,
         opacity: opacity,
+        borderRadius: borderRadius,
         isPressed: isPressed,
         iconOffset: isPressed ? _pressIconOffset.value : 0,
         pressScale: _slotPressScale(visualId, isPressed, pressT),
@@ -1124,6 +1217,7 @@ class _MD3ETransportRowState extends State<MD3ETransportRow>
     required VoidCallback? onTapUp,
     required VoidCallback onTapCancel,
     required bool enabled,
+    BorderRadius borderRadius = const BorderRadius.all(Radius.circular(8)),
     double heightFactor = 1.0,
     bool isCenterPlay = false,
     bool autofocus = false,
@@ -1166,10 +1260,9 @@ class _MD3ETransportRowState extends State<MD3ETransportRow>
                 height: currentHeight,
                 child: Material(
                   color: backgroundColor,
-                  // 圆角矩形：圆角 8dp，比胶囊形更克制、更现代
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(8),
-                  ),
+                  // 侧键：圆角矩形 8dp；中央播放键：静止 50% 正圆 ↔ 按下 30%
+                  // 圆角方（空间弹簧过渡，见 [_playCornerRadius]）。
+                  shape: RoundedRectangleBorder(borderRadius: borderRadius),
                   clipBehavior: Clip.antiAlias,
                   child: Center(
                     child: Transform.translate(

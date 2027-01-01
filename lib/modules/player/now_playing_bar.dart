@@ -14,6 +14,7 @@ import '../../providers/favorites_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../widgets/smart_artwork_image.dart';
 import 'full_player_route.dart';
+import 'play_mode_picker_sheet.dart';
 
 /// 全宽底部播放栏（桌面音乐软件式，见横屏平板重设计计划 4.6）。
 ///
@@ -365,6 +366,14 @@ class _NowPlayingExtras extends StatelessWidget {
           onPressed: () {
             AppHaptics.click(HapticCategory.transport);
             player.cyclePlayMode();
+          },
+          onLongPress: () {
+            AppHaptics.tick(HapticCategory.transport);
+            showPlayModePickerSheet(
+              context: context,
+              currentMode: player.currentPlayMode,
+              onSelected: player.selectPlayMode,
+            );
           },
         ),
       ],

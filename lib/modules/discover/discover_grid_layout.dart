@@ -16,11 +16,15 @@ class DiscoverGridMetrics {
   static const double gap = 12;
 
   /// 整行模块槽位左右页边距。
-  static const double horizontalPadding = 16;
+  ///
+  /// 槽位不再叠加内边距：整行内容自带 16dp（区块 `_SectionBlock` 的内边距 /
+  /// 私人 FM 自身的 `horizontalInset`），离屏边即 16dp，
+  /// 与矩形网格、顶栏标题左缘对齐。
+  static const double horizontalPadding = 0;
 
-  /// 矩形网格左右页边距：整行 FM 卡片自身另有 16 内边距（共 32），
-  /// 网格也用 32 页边距收进，四矩形总宽度与 FM 卡片视觉对齐。
-  static const double gridHorizontalPadding = 32;
+  /// 矩形网格左右页边距：与整行模块自带的 16dp 同值，四矩形总宽度与 FM 卡片
+  /// 视觉对齐。
+  static const double gridHorizontalPadding = 16;
 
   /// 相邻分带（band）之间的纵向间距。
   static const double bandSpacing = 16;
@@ -121,6 +125,21 @@ DiscoverGridLayout computeDiscoverGridLayout({
   }
   flush();
   return DiscoverGridLayout(bands: List.unmodifiable(bands), cell: cell);
+}
+
+/// TV 发现页布局：所有可见模块都独占整行，不参与 4 列格子打包。
+///
+/// 每日推荐 / 新歌速递等原本在宽屏两两并排的模块，在 TV 上必须上下独立成行；
+/// 顺序与显隐仍严格沿用 [visible]。
+DiscoverGridLayout computeTvDiscoverGridLayout({
+  required List<DiscoverSection> visible,
+  required double width,
+}) {
+  return computeDiscoverGridLayout(
+    visible: visible,
+    sizeOf: (_) => DiscoverSectionSize.full,
+    width: width,
+  );
 }
 
 class _Placed {

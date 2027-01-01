@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/utils/artwork_url.dart';
 import 'local_artwork_image.dart';
+import 'm3e_decor.dart';
 
 /// 智能封面图组件：根据 artworkUri 类型选择不同的加载策略。
 ///
@@ -327,9 +328,10 @@ class _SmartArtworkImageState extends State<SmartArtworkImage> {
   }
 
   Widget _placeholder(ColorScheme colorScheme) {
-    // 无封面占位跟随主题莫奈色：与 LocalArtworkImage 的占位同口径——
-    // 底色 primaryContainer、音符 primary，避免本地音乐列表一整列灰格子
-    // 在开莫奈取色后不跟主题（smart 路径为在线失败/云盘无封面的兜底）。
+    // 无封面占位跟随主题莫奈色：底色 primaryContainer、中央音符 primary。
+    // P2-4：音符改为叠在统一装饰形状底（cookie 形，M3EDecorIconPlate，与
+    // AppEmptyState 同形状语言）上，色块用 primary / onPrimary 成对取色；
+    // 封面 6dp 圆角仍由外层 ClipRRect 决定，未改。
     return Container(
       width: widget.size,
       height: widget.size,
@@ -337,13 +339,23 @@ class _SmartArtworkImageState extends State<SmartArtworkImage> {
         color: colorScheme.primaryContainer,
         borderRadius: BorderRadius.circular(widget.borderRadius),
       ),
-      child: Icon(
-        Icons.music_note,
-        // size 为 infinity（列表/网格卡片按容器铺满）时不能直接乘比例：Icon 拿到
-        // 非有限字号会在 TextPainter 布局断言（`fontSize.isFinite`）。与上面
-        // loadingBuilder 的 isFill 分支取同一档 40。
-        size: widget.size.isFinite ? widget.size * 0.4 : 40,
-        color: colorScheme.primary,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          // size 为 infinity（列表/网格卡片按容器铺满）时用实际约束短边；
+          // 无界时退回 88 的默认参照，避免 Icon 拿到非有限字号。
+          final double shortest = constraints.biggest.shortestSide;
+          final double side = shortest.isFinite ? shortest : 88.0;
+          final double plateSize = (side * 0.62).clamp(20.0, 96.0);
+          return Center(
+            child: M3EDecorIconPlate(
+              icon: Icons.music_note,
+              plateSize: plateSize,
+              iconSize: plateSize * 0.5,
+              plateColor: colorScheme.primary,
+              iconColor: colorScheme.onPrimary,
+            ),
+          );
+        },
       ),
     );
   }

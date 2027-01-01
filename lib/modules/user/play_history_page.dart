@@ -1,4 +1,5 @@
 import '../../core/layout/page_layout.dart';
+import '../../core/layout/responsive_layout.dart';
 import '../../core/theme/app_dimens.dart';
 import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import 'package:m3e_core/m3e_core.dart';
@@ -19,6 +20,7 @@ import '../../widgets/app_empty_state.dart';
 import '../../widgets/glass/glass_controls.dart';
 import '../../widgets/glass/glass_dialog.dart';
 import '../../widgets/glass/glass_segment_bar.dart';
+import '../../widgets/m3e_floating_toolbar.dart';
 import '../../widgets/m3e_split_sheet.dart';
 import '../../widgets/scroll_aware_app_bar.dart';
 import '../../widgets/song_list_item.dart';
@@ -63,6 +65,31 @@ class _PlayHistoryPageState extends State<PlayHistoryPage> {
   /// 进入后顶栏变为「✕ / 已选 N 首 / 全选 / 删除」，歌曲项显示圆形复选框。
   bool _editMode = false;
   final Set<String> _selectedIds = {};
+
+  /// 是否由本页持有「底部 chrome 让位」开关（见 [kPrimaryChromeSuppressed]）。
+  bool _holdsChromeSuppression = false;
+
+  /// 多选编辑态 ↔ 底部 chrome 让位：非 TV 且本地 Tab 处于编辑模式时隐藏
+  /// 二级迷你播放器并释放底部预留，把底部让给 Vibrant 悬浮工具栏。
+  void _syncEditChromeSuppressed() {
+    final bool want = !kTvBuild && _editMode && _source == 1;
+    if (want == _holdsChromeSuppression) return;
+    _holdsChromeSuppression = want;
+    kPrimaryChromeSuppressed.value = want;
+  }
+
+  void _releaseChromeSuppression() {
+    if (!_holdsChromeSuppression) return;
+    _holdsChromeSuppression = false;
+    kPrimaryChromeSuppressed.value = false;
+  }
+
+  @override
+  void dispose() {
+    // 页面卸载必须放开底部 chrome 让位，避免后续页面的播放器被全局开关藏掉。
+    _releaseChromeSuppression();
+    super.dispose();
+  }
 
   List<Song> get _displayLocalSongs {
     final filter = PlayHistoryPage.songFilterHook;
@@ -110,6 +137,7 @@ class _PlayHistoryPageState extends State<PlayHistoryPage> {
       _editMode = false;
       _selectedIds.clear();
     });
+    _syncEditChromeSuppressed();
     if (index == 1) {
       // 每次切回本地都重读：期间可能有新的本地歌曲播放记录
       _loadLocalHistory();
@@ -158,6 +186,7 @@ class _PlayHistoryPageState extends State<PlayHistoryPage> {
       _editMode = true;
       if (songId != null) _selectedIds.add(songId);
     });
+    _syncEditChromeSuppressed();
   }
 
   void _exitEditMode() {
@@ -165,6 +194,7 @@ class _PlayHistoryPageState extends State<PlayHistoryPage> {
       _editMode = false;
       _selectedIds.clear();
     });
+    _syncEditChromeSuppressed();
   }
 
   void _toggleSelect(String songId) {
@@ -238,8 +268,12 @@ class _PlayHistoryPageState extends State<PlayHistoryPage> {
             maskHeight: glassAppBarMaskHeight(context),
             // 显式取 titleLarge：裸 Text 会吃 appBarTheme 的 22/w400，
             // 比其它页标题（titleLarge 22/w600）细一档。
+            // 非 TV 的编辑态计数交给底部 Vibrant 悬浮工具栏，顶栏保持页面身份；
+            // TV 保留旧「已选 N 首」标题与顶栏动作（遥控不接浮栏）。
             title: Text(
-              editingLocal ? '已选 ${_selectedIds.length} 首' : '播放历史',
+              kTvBuild && editingLocal
+                  ? '已选 ${_selectedIds.length} 首'
+                  : '播放历史',
               style: Theme.of(context).textTheme.titleLarge,
             ),
             bottom: GlassSegmentBar(
@@ -261,28 +295,31 @@ class _PlayHistoryPageState extends State<PlayHistoryPage> {
               ),
             ),
             actions: editingLocal
-                // 编辑模式顶栏：全选 / 删除（与播放列表页、歌单页多选顶栏一致）
-                ? [
-                    AppTextButton(
-                      onPressed: displaySongs.isEmpty
-                          ? null
-                          : () => _toggleSelectAll(displaySongs),
-                      child: Text(allSelected ? '取消全选' : '全选'),
-                    ),
-                    AppTextButton(
-                      onPressed: _selectedIds.isEmpty
-                          ? null
-                          : _confirmDeleteSelected,
-                      child: Text(
-                        '删除',
-                        style: TextStyle(
-                          color: _selectedIds.isEmpty
-                              ? Theme.of(context).disabledColor
-                              : Theme.of(context).colorScheme.error,
-                        ),
-                      ),
-                    ),
-                  ]
+                // 编辑模式顶栏（仅 TV）：全选 / 删除。非 TV 由底部 Vibrant
+                // 悬浮工具栏承载，顶栏不再重复一排动作按钮。
+                ? (kTvBuild
+                      ? [
+                          AppTextButton(
+                            onPressed: displaySongs.isEmpty
+                                ? null
+                                : () => _toggleSelectAll(displaySongs),
+                            child: Text(allSelected ? '取消全选' : '全选'),
+                          ),
+                          AppTextButton(
+                            onPressed: _selectedIds.isEmpty
+                                ? null
+                                : _confirmDeleteSelected,
+                            child: Text(
+                              '删除',
+                              style: TextStyle(
+                                color: _selectedIds.isEmpty
+                                    ? Theme.of(context).disabledColor
+                                    : Theme.of(context).colorScheme.error,
+                              ),
+                            ),
+                          ),
+                        ]
+                      : const <Widget>[])
                 : _source == 1
                 ? [
                     // 播放全部 + 批量删除：原先两颗并排的正圆图标钮，收敛成
@@ -314,19 +351,68 @@ class _PlayHistoryPageState extends State<PlayHistoryPage> {
                   ]
                 : [_buildHistorySourceAction(context)],
           ),
-          body: ContentWidth(
-            // Builder 只为拿到宿主注入后的 MediaQuery（padding.bottom 含悬浮
-            // 播放器预留）；玻璃态列表写了显式 padding，会自动补白被关掉。
-            child: SecondaryMiniPlayerHost(
-              child: Builder(
-                builder: (context) => _source == 0
-                    ? _buildCloudBody(context)
-                    : _buildLocalBody(context, displaySongs),
+          body: Stack(
+            children: [
+              ContentWidth(
+                // Builder 只为拿到宿主注入后的 MediaQuery（padding.bottom 含悬浮
+                // 播放器预留）；玻璃态列表写了显式 padding，会自动补白被关掉。
+                child: SecondaryMiniPlayerHost(
+                  child: Builder(
+                    builder: (context) => _source == 0
+                        ? _buildCloudBody(context)
+                        : _buildLocalBody(context, displaySongs),
+                  ),
+                ),
               ),
-            ),
+              if (!kTvBuild && editingLocal)
+                _buildEditToolbar(displaySongs, allSelected),
+            ],
           ),
         );
       },
+    );
+  }
+
+  /// 本地 Tab 编辑态的 Vibrant 悬浮工具栏（非 TV）：已选 N 首 + 全选 /
+  /// 删除（error 语义）+ 主操作「退出」；左右 16、底 = 手势条净空 + 12。
+  /// 玻璃开时由 [M3EFloatingToolbar] 内部换 prism 玻璃胶囊与玻璃圆钮。
+  Widget _buildEditToolbar(List<Song> displaySongs, bool allSelected) {
+    return Positioned(
+      left: AppSpacing.lg,
+      right: AppSpacing.lg,
+      bottom: MediaQuery.viewPaddingOf(context).bottom + AppSpacing.md,
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 480),
+          child: M3EFloatingToolbar(
+            label: '已选 ${_selectedIds.length} 首',
+            primaryLabel: '退出',
+            primaryIcon: Icons.close,
+            primaryTooltip: '退出选择',
+            primaryKey: const ValueKey('history-edit-exit'),
+            onPrimary: _exitEditMode,
+            actions: <M3EFloatingToolbarAction>[
+              M3EFloatingToolbarAction(
+                icon: allSelected ? Icons.deselect : Icons.select_all,
+                tooltip: allSelected ? '取消全选' : '全选',
+                widgetKey: const ValueKey('history-edit-select-all'),
+                onPressed: displaySongs.isEmpty
+                    ? null
+                    : () => _toggleSelectAll(displaySongs),
+              ),
+              M3EFloatingToolbarAction(
+                icon: Icons.delete_outline,
+                tooltip: '删除',
+                destructive: true,
+                widgetKey: const ValueKey('history-edit-delete'),
+                onPressed: _selectedIds.isEmpty
+                    ? null
+                    : _confirmDeleteSelected,
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 

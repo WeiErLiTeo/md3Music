@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:m3e_core/m3e_core.dart';
 import 'package:md3music/data/models/song.dart';
 import 'package:md3music/modules/player/song_ranking_sheet.dart';
 
@@ -24,7 +25,7 @@ void main() {
     await tester.pump();
 
     expect(find.text('该歌曲暂无成绩单数据'), findsOneWidget);
-    // 空态不触网：无加载指示器、无成就卡
-    expect(find.byType(CircularProgressIndicator), findsNothing);
+    // 空态不触网：无加载指示器（M3E 形变加载指示器）、无成就卡
+    expect(find.byType(M3ELoadingIndicator), findsNothing);
   });
 }

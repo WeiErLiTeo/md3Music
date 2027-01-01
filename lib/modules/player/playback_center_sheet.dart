@@ -700,13 +700,10 @@ class _WindowsOutputDeviceSectionState
             child: SizedBox(
               height: 20,
               child: Center(
-                child: SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: cs.onSurfaceVariant,
-                  ),
+                child: M3ECircularProgressIndicator(
+                  size: 16,
+                  strokeWidth: 2,
+                  color: cs.onSurfaceVariant,
                 ),
               ),
             ),

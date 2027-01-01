@@ -442,6 +442,17 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   /// （onEnd）后移除底层，停止模糊烘焙与绘制开销。
   bool _selectionUnderlayVisible = false;
 
+  /// onLongPressDown 时按「按下瞬间」行位预先命中的行索引，避免 500ms 长按时限内
+  /// 弹簧滚动/副行高度动画改变行位后，再用旧坐标命中到偏上几行的行。
+  int _selectionPressDownIndex = -1;
+
+  /// 选择模式专用行槽缓存（顶坐标与槽高）：选择层给所有带翻译的行都画副行块，
+  /// 而普通播放行位只按副行实际展开进度（如仅当前行）预留空间——两者直接混用会
+  /// 让非当前行副行溢出槽位、与相邻行块重叠。进入选择时一次性生成完整副行预留的
+  /// 行槽，选择层绘制、命中测试统一使用；退出选择置回 null 恢复普通口径。
+  List<double>? _selectionSlotTops;
+  List<double>? _selectionSlotHeights;
+
   /// 选择模式行块化 painter（进入模式时懒创建，见 build；释放见 [_disposeSelectionPainters]）。
   _LyricSelectionPainter? _selectionPainter;
 
@@ -696,13 +707,79 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   /// 验证级联释放帧的屏幕速度连续（不得整块瞬跳）。
   @visibleForTesting
   double lineScreenYForTest(int i) {
+    return _lineLayoutTopForRender(i) + _scrollController.posY;
+  }
+
+  /// 选择模式第 [i] 行的行槽高度（含选择态完整副行预留）。仅测试用。
+  @visibleForTesting
+  double selectionSlotHeightForTest(int i) => _lineSlotHeightForRender(i);
+
+  /// 直接命中测试（视图局部 y 坐标）。仅测试用。
+  @visibleForTesting
+  int hitTestLineAtForTest(double localDy) => _hitTestLineAt(localDy);
+
+  /// 绘制/命中共用的行顶内容坐标（不含 posY）：选择模式用完整副行预留行槽，
+  /// 普通模式用实际副行展开口径；级联偏移两种口径共用。
+  double _lineLayoutTopForRender(int i) {
+    final slotTops = _selectionSlotTops;
+    if (slotTops != null && i >= 0 && i < slotTops.length) {
+      return slotTops[i] + _effectiveLineOffset(i);
+    }
     final double fs = _cachedFontSize > 0 ? _cachedFontSize : 0;
     final double mainH = fs * LyricLayout.lineHeight;
-    final double top =
-        (i < _lineTops.length ? _lineTops[i] : i * mainH) +
+    final double base = i < _lineTops.length ? _lineTops[i] : i * mainH;
+    return base +
         _interludeOffsetBefore(i) +
-        _transDeltaBefore(i);
-    return top + _scrollController.posY + _effectiveLineOffset(i);
+        _transDeltaBefore(i) +
+        _effectiveLineOffset(i);
+  }
+
+  double _lineSlotHeightForRender(int i) {
+    final slotHeights = _selectionSlotHeights;
+    if (slotHeights != null && i >= 0 && i < slotHeights.length) {
+      return slotHeights[i];
+    }
+    if (i >= 0 && i < _lineHeights.length) {
+      return _lineHeights[i] + _transExtraHeightFor(i);
+    }
+    return 0;
+  }
+
+  /// 构建选择模式完整副行预留行槽，返回为保持 [anchorIndex] 行顶屏幕位置不变
+  /// 所需的 posY 补偿量（调用方在抑制跟随后执行 shiftPosition）。
+  double _buildSelectionSlots(int anchorIndex) {
+    final prefs = LyricPreferences.instance;
+    final bool showAux = prefs.showTranslation;
+    final useRoma = prefs.displayMode == LyricDisplayMode.roma;
+    final int n = _lineTops.length;
+    final oldAnchorTop = anchorIndex >= 0 && anchorIndex < n
+        ? _lineTops[anchorIndex] +
+            _interludeOffsetBefore(anchorIndex) +
+            _transDeltaBefore(anchorIndex)
+        : 0.0;
+
+    final tops = List<double>.filled(n, 0);
+    final heights = List<double>.filled(n, 0);
+    double auxPrefix = 0;
+    for (int i = 0; i < n; i++) {
+      final useAuxH = useRoma
+          ? math.max(_auxSubHeightOf(i), _pronSubHeightOf(i))
+          : _auxSubHeightOf(i);
+      final line = _cleanedLines[i];
+      final String? auxText = useRoma ? line.roma : line.translation;
+      final bool hasAux = showAux &&
+          auxText != null &&
+          auxText.trim().isNotEmpty &&
+          useAuxH > 0;
+      final double extra = hasAux ? useAuxH : 0;
+      tops[i] = _lineTops[i] + _interludeOffsetBefore(i) + auxPrefix;
+      heights[i] = (i < _lineHeights.length ? _lineHeights[i] : 0) + extra;
+      auxPrefix += extra;
+    }
+    _selectionSlotTops = tops;
+    _selectionSlotHeights = heights;
+    if (anchorIndex < 0 || anchorIndex >= n) return 0;
+    return oldAnchorTop - tops[anchorIndex];
   }
 
   /// 最近一次切行是否走了快速兜底。仅测试用。
@@ -3750,7 +3827,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       // 并连锁触发 seek 跳变保护，表现为错峰动画"一阵一顿"的拉面条观感
       // （真机实录见 QQ20261107-201300）。边界切行后轮次锚点变为当前行，
       // 本条件自然失效，步骤 2 恢复接管（参数与预启动一致，无跳变）。
-      final bool preStartTargetActive =
+      final bool preStartTargetActive = !_scrollController.suppressFollow &&
           _cascadeRound?.anchorLine == _currentLineIndex + 1;
       if (!preStartTargetActive) {
         _scrollController.setCurrentLine(
@@ -3784,6 +3861,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
         _currentLineIndex >= 0 &&
         widget.isPlaying &&
         !fastLineSwitch &&
+        !_scrollController.suppressFollow &&
         !_scrollController.isUserScrolling &&
         !_scrollController.isWaitingForAutoReturn) {
       final bool staggerOff =
@@ -4979,19 +5057,16 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
 
   /// 命中测试：返回视图局部坐标 [localDy] 所在的行索引；不落任何行返回 -1。
   ///
-  /// 行区间口径与绘制一致：`lineTops[i] + 间奏占位偏移 + 副行展开偏移`
-  /// 到 `+ 行高 + 副行展开额外高度`。点击跳转、双击跳转与选择模式共用。
+  /// 行区间口径与绘制一致（普通模式按副行展开高度，选择模式按完整副行预留行槽）。
+  /// 点击跳转、双击跳转与选择模式共用。
   int _hitTestLineAt(double localDy) {
     frameWorkCounters?.countHitTestScan();
     if (_lineTops.isEmpty) return -1;
     final double posY = _scrollController.posY;
     final double relativeY = localDy - posY;
     for (int i = 0; i < _lineTops.length; i++) {
-      final double top =
-          _lineTops[i] + _interludeOffsetBefore(i) + _transDeltaBefore(i);
-      final double height =
-          (_lineHeights.length > i ? _lineHeights[i] : 0) +
-          _transExtraHeightFor(i);
+      final double top = _lineLayoutTopForRender(i);
+      final double height = _lineSlotHeightForRender(i);
       if (relativeY >= top && relativeY < top + height) {
         return i;
       }
@@ -5134,11 +5209,20 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     _textRepaint.fireRepaint();
   }
 
+  /// 长按按下瞬间：立即按当前画面行位记录命中行，锁定用户手指下压的那一行。
+  void _onSelectionLongPressDown(LongPressDownDetails details) {
+    if (_cleanedLines.isEmpty) return;
+    _selectionPressDownIndex = _hitTestLineAt(details.localPosition.dy);
+  }
+
   /// 长按起始：命中歌词行 → 触感 + 进入选择模式并选中该行。
   /// TV 构建不注册长按入口（见 build 的 kTvBuild 门控），此处无需再判。
   void _onSelectionLongPressStart(LongPressStartDetails details) {
     if (_cleanedLines.isEmpty) return;
-    final int index = _hitTestLineAt(details.localPosition.dy);
+    final int index = _selectionPressDownIndex >= 0
+        ? _selectionPressDownIndex
+        : _hitTestLineAt(details.localPosition.dy);
+    _selectionPressDownIndex = -1;
     if (index < 0) return;
     _syncEcoDriver();
     AppHaptics.tick(HapticCategory.listItem);
@@ -5147,6 +5231,10 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       _selectionHoverIndex = index;
       // 冻结自动跟随与 5s 回弹：选择期间画面静止
       _scrollController.suppressFollow = true;
+      // 选择层给所有翻译行画副行块：换用完整副行预留行槽，并补偿 posY
+      // 让手指按下的那一行顶保持在原屏幕位置不动
+      final slotShift = _buildSelectionSlots(index);
+      _scrollController.shiftPosition(slotShift);
       // 记录卡拉OK层当前每行 scale 快照：行块层淡入期间逐行插值到 1.0，
       // 保证切换瞬间非当前行大小连续（卡拉OK层缩放 → 行块层正常大小的连贯过渡）
       _selectionStartScales = List<double>.of(_reusedPerLineScales);
@@ -5176,6 +5264,10 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   void _onSelectionLongPressEnd([LongPressEndDetails? details]) {
     if (!_selection.isActive) return;
     _selectionHoverIndex = -1;
+    _selectionPressDownIndex = -1;
+    // 结束边缘自动滚动留下的拖动标记（suppressFollow 下不注入惯性），
+    // 避免 isConverged 一直为 false 让 Ticker 满帧空转。
+    _scrollController.onUserScrollEnd(velocity: 0);
     _textRepaint.fireRepaint();
     setState(() {}); // 显示顶部/底部操作栏
   }
@@ -5229,6 +5321,8 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   /// 释放选择 painter 与过渡动画资源（退出选择模式 / dispose 时调用；
   /// dispose 阶段不能走 setState，故拆成独立函数）。
   void _disposeSelectionPainters() {
+    _selectionSlotTops = null;
+    _selectionSlotHeights = null;
     _selectionAnimTimer?.cancel();
     _selectionAnimTimer = null;
     _selectionFlipAt.clear();
@@ -5687,6 +5781,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
                     ? _triggerDoubleTapSeek
                     : null,
                 // 长按选择（TV 无触屏长按选择语义，不注册入口，也免去焦点接线）
+                onLongPressDown: kTvBuild ? null : _onSelectionLongPressDown,
                 onLongPressStart: kTvBuild ? null : _onSelectionLongPressStart,
                 onLongPressMoveUpdate:
                     kTvBuild ? null : _onSelectionLongPressMoveUpdate,
@@ -7756,14 +7851,8 @@ class _LyricSelectionPainter extends CustomPainter {
     final double boxRadius = fontSize * 0.35;
 
     for (int i = 0; i < s._lineTops.length; i++) {
-      final double top =
-          s._lineTops[i] +
-          s._interludeOffsetBefore(i) +
-          s._transDeltaBefore(i) +
-          posY;
-      final double height =
-          (s._lineHeights.length > i ? s._lineHeights[i] : 0) +
-          s._transExtraHeightFor(i);
+      final double top = s._lineLayoutTopForRender(i) + posY;
+      final double height = s._lineSlotHeightForRender(i);
       if (top + height < -fontSize || top > size.height + fontSize) {
         continue; // 视口外
       }
@@ -7800,7 +7889,8 @@ class _LyricSelectionPainter extends CustomPainter {
           DuetAlignment.center => size.width / 2,
           _ => fontSize,
         };
-        final double pivotY = top + (height - s._transExtraHeightFor(i)) / 2;
+        final double pivotY = top +
+            (i < s._lineHeights.length ? s._lineHeights[i] : 0) / 2;
         canvas.save();
         canvas.translate(pivotX, pivotY);
         canvas.scale(lineScale, lineScale);

@@ -124,6 +124,29 @@ void main() {
       expect(find.text('40次 · 1首'), findsOneWidget);
     });
 
+    testWidgets(
+        '编辑式落点（P2-2）：总览主数字 displaySmall + 等宽数字，主卡 tertiaryContainer（P2-1）',
+        (tester) async {
+      await pumpPage(tester);
+      final Text valueText = tester.widget<Text>(find.text('15 次'));
+      expect(valueText.style?.fontSize, 36);
+      expect(
+        valueText.style?.fontFeatures?.any((f) => f.feature == 'tnum'),
+        isTrue,
+      );
+      final ColorScheme cs =
+          Theme.of(tester.element(find.text('累计听歌'))).colorScheme;
+      final Container card = tester.widget<Container>(
+        find
+            .ancestor(
+              of: find.text('累计听歌'),
+              matching: find.byType(Container),
+            )
+            .first,
+      );
+      expect((card.decoration! as BoxDecoration).color, cs.tertiaryContainer);
+    });
+
     testWidgets('历史无时间戳：时间维度区块降级隐藏', (tester) async {
       adapter.historyResponse = {
         'status': 1,

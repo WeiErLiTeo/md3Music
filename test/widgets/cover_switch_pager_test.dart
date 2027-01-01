@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:md3music/modules/player/cover_switch_physics.dart';
+import 'package:md3music/modules/player/widgets/cover_swipe_gesture.dart';
 import 'package:md3music/modules/player/widgets/cover_switch_pager.dart';
 
 /// 测试用页尺寸：side 300 + gap 14 = pitch 314。
@@ -33,6 +34,37 @@ Widget _host({
         canGoNext: canGoNext,
         onCommit: commits.add,
         swipeEnabled: swipeEnabled,
+      ),
+    ),
+  ),
+);
+
+Widget _angleHost({
+  required GlobalKey<CoverSwitchPagerState> key,
+  required List<String> labels,
+  required List<CoverSwitchIntent> commits,
+  required void Function(DragStartDetails) onVerticalDragStart,
+  required void Function(DragUpdateDetails) onVerticalDragUpdate,
+}) => MaterialApp(
+  home: Scaffold(
+    body: Center(
+      // 角度用例必须带竞争识别器：竞技场只有单个识别器时 pointerDown 即认领，
+      // 角度判据根本走不到（见 CoverSwipeGestureDetector 注释）。
+      child: CoverPullGestureDetector(
+        onTap: () {},
+        onVerticalDragStart: onVerticalDragStart,
+        onVerticalDragUpdate: onVerticalDragUpdate,
+        onVerticalDragEnd: (_) {},
+        onVerticalDragCancel: () {},
+        child: CoverSwitchPager(
+          key: key,
+          side: _side,
+          radius: 12,
+          pages: [for (final l in labels) _page(l)],
+          canGoPrevious: true,
+          canGoNext: true,
+          onCommit: commits.add,
+        ),
       ),
     ),
   ),
@@ -504,5 +536,128 @@ void main() {
     expect(commits, [CoverSwitchIntent.next]);
     await tester.pumpAndSettle();
     expect(key.currentState!.progress, closeTo(1, 0.01));
+  });
+
+  testWidgets('≤30° 的斜向横滑仍切歌：25° 左拖提交下一首', (tester) async {
+    final key = GlobalKey<CoverSwitchPagerState>();
+    final commits = <CoverSwitchIntent>[];
+    var verticalStarts = 0;
+    await tester.pumpWidget(
+      _angleHost(
+        key: key,
+        labels: ['A', 'B', 'C'],
+        commits: commits,
+        onVerticalDragStart: (_) => verticalStarts++,
+        onVerticalDragUpdate: (_) {},
+      ),
+    );
+
+    // (-200, +93) ≈ 24.9°。tester.drag 会先按斜率走 20px 越过 slop 再走剩余。
+    await tester.drag(find.byType(CoverSwitchPager), const Offset(-200, 93));
+    await tester.pumpAndSettle();
+
+    expect(verticalStarts, 0);
+    expect(commits, [CoverSwitchIntent.next]);
+  });
+
+  testWidgets('≤30° 的斜向横滑仍切歌：29° 右拖提交上一首', (tester) async {
+    final key = GlobalKey<CoverSwitchPagerState>();
+    final commits = <CoverSwitchIntent>[];
+    await tester.pumpWidget(
+      _angleHost(
+        key: key,
+        labels: ['A', 'B', 'C'],
+        commits: commits,
+        onVerticalDragStart: (_) {},
+        onVerticalDragUpdate: (_) {},
+      ),
+    );
+
+    // (200, +111) ≈ 29.0°：靠边界仍归横滑。
+    await tester.drag(find.byType(CoverSwitchPager), const Offset(200, 111));
+    await tester.pumpAndSettle();
+
+    expect(commits, [CoverSwitchIntent.previous]);
+  });
+
+  testWidgets('>30° 斜下拖拽不切歌，归竖向拖拽（下拉收起）', (tester) async {
+    final key = GlobalKey<CoverSwitchPagerState>();
+    final commits = <CoverSwitchIntent>[];
+    var verticalStarts = 0;
+    var verticalDy = 0.0;
+    await tester.pumpWidget(
+      _angleHost(
+        key: key,
+        labels: ['A', 'B', 'C'],
+        commits: commits,
+        onVerticalDragStart: (_) => verticalStarts++,
+        onVerticalDragUpdate: (details) => verticalDy += details.delta.dy,
+      ),
+    );
+
+    // (-200, +140) ≈ 35°：越过 slop 时竖直接管，封面不动、不提交切歌。
+    await tester.drag(find.byType(CoverSwitchPager), const Offset(-200, 140));
+    await tester.pumpAndSettle();
+
+    expect(commits, isEmpty);
+    expect(key.currentState!.progress, 0);
+    expect(key.currentState!.hasPendingCommit, isFalse);
+    expect(verticalStarts, 1);
+    expect(verticalDy, greaterThan(100));
+  });
+
+  testWidgets('封面 40° 斜下拖拽：竖向先认领，不被外层 PageView 抢去切页签', (tester) async {
+    final key = GlobalKey<CoverSwitchPagerState>();
+    final commits = <CoverSwitchIntent>[];
+    final pageController = PageController(initialPage: 1);
+    addTearDown(pageController.dispose);
+    var verticalStarts = 0;
+    var verticalDy = 0.0;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: PageView(
+            controller: pageController,
+            children: [
+              const Center(child: Text('prev-tab')),
+              Center(
+                child: CoverPullGestureDetector(
+                  onTap: () {},
+                  onVerticalDragStart: (_) => verticalStarts++,
+                  onVerticalDragUpdate: (details) =>
+                      verticalDy += details.delta.dy,
+                  onVerticalDragEnd: (_) {},
+                  onVerticalDragCancel: () {},
+                  child: CoverSwitchPager(
+                    key: key,
+                    side: _side,
+                    radius: 12,
+                    pages: [for (final l in ['A', 'B', 'C']) _page(l)],
+                    canGoPrevious: true,
+                    canGoNext: true,
+                    onCommit: commits.add,
+                  ),
+                ),
+              ),
+              const Center(child: Text('next-tab')),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(pageController.page, closeTo(1, 0.001));
+
+    // (-200, +168) ≈ 40°：总位移越过 slop 时 dx 仍 < slop，竖向识别器先于
+    // PageView 的横滑识别器认领；既不切歌也不切页签。
+    await tester.drag(find.byType(CoverSwitchPager), const Offset(-200, 168));
+    await tester.pumpAndSettle();
+
+    expect(verticalStarts, 1);
+    expect(verticalDy, greaterThan(100));
+    expect(commits, isEmpty);
+    expect(key.currentState!.progress, 0);
+    expect(pageController.page, closeTo(1, 0.001));
   });
 }

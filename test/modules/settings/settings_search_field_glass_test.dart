@@ -27,7 +27,9 @@ import 'package:md3music/core/glass/glass_localizations.dart';
 import 'package:md3music/core/glass/glass_mode.dart';
 import 'package:md3music/core/glass/glass_style.dart';
 import 'package:md3music/core/services/desktop_lyric_service.dart';
+import 'package:md3music/core/theme/app_dimens.dart';
 import 'package:md3music/modules/settings/settings_page.dart';
+import 'package:md3music/modules/settings/settings_search_index.g.dart';
 import 'package:md3music/providers/car_mode_provider.dart';
 import 'package:md3music/providers/device_provider.dart';
 import 'package:md3music/providers/tab_config_provider.dart';
@@ -299,6 +301,31 @@ void main() {
         reason: '翻转回关后玻璃面应即时撤下');
     expect(searchEntryButton(), findsOneWidget,
         reason: '按钮本身始终存在，只是形态切换');
+  });
+
+  testWidgets('「最近查看」词条为纯色底、无描边的圆角标签', (tester) async {
+    // 取索引里真实存在的一条，页面加载时会过滤掉已失效的 label。
+    final entry = kSettingsSearchIndex.first;
+    SharedPreferences.setMockInitialValues({
+      'flutter.settings_desktop_mode_enabled': false,
+      'recent_settings_entries': [
+        '${entry.label}\u001f${entry.category}\u001f${entry.subpage}',
+      ],
+    });
+    await pumpSettings(tester, glass: false);
+
+    final chip = tester.widget<ActionChip>(
+      find.widgetWithText(ActionChip, entry.label),
+    );
+    final scheme =
+        Theme.of(tester.element(find.byType(ActionChip))).colorScheme;
+    // 全局 chipTheme 带描边：词条必须在自身显式写死无描边与纯色底。
+    expect(chip.side, BorderSide.none);
+    expect(chip.backgroundColor, scheme.surfaceContainerHigh);
+    expect(
+      chip.shape,
+      RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.sm)),
+    );
   });
 
   group('桌面布局搜索框显隐', registerSettingsSearchFieldVisibilityTests);

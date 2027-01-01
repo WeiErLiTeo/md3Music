@@ -260,7 +260,7 @@ class _DesktopLyricSettingsPanelState
         if (Platform.isAndroid) ...[
           SwitchListTile.adaptive(
             title: const Text('启用悬浮歌词'),
-            subtitle: const Text('状态栏和桌面歌词共用这个启停开关'),
+            subtitle: const Text('与状态栏歌词共用开关'),
             value: _svc.enabled,
             onChanged: (value) async {
               AppHaptics.lightImpact(HapticCategory.control);
@@ -273,9 +273,7 @@ class _DesktopLyricSettingsPanelState
           ),
           SwitchListTile.adaptive(
             title: const Text('酷狗式状态栏歌词'),
-            subtitle: const Text(
-              '启用桌面歌词后改为顶部单行显示，不再显示桌面控制面板；需允许悬浮窗',
-            ),
+            subtitle: const Text('启用后顶部单行显示；需悬浮窗权限'),
             value: _svc.statusBarMode,
             onChanged: (value) async {
               AppHaptics.lightImpact(HapticCategory.control);
@@ -288,7 +286,7 @@ class _DesktopLyricSettingsPanelState
           if (_svc.statusBarMode) ...[
             ListTile(
               title: const Text('状态栏歌词字号'),
-              subtitle: const Text('酷狗提供 12、14、16、18、22 五档；默认 14dp'),
+              subtitle: const Text('默认 14dp'),
             ),
             _buildStatusBarFontSizeSlider(),
             _buildStatusBarWidthSlider(

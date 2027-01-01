@@ -203,11 +203,7 @@ class _LoginDevicesPageState extends State<LoginDevicesPage> {
             ),
           ),
           if (_refreshing)
-            const SizedBox(
-              width: 18,
-              height: 18,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            )
+            const M3ECircularProgressIndicator(size: 18, strokeWidth: 2)
           else
             IconButton(
               tooltip: '刷新',
@@ -343,11 +339,7 @@ class _LoginDevicesPageState extends State<LoginDevicesPage> {
     final visual = isKicking
         ? const Padding(
             padding: EdgeInsets.symmetric(horizontal: AppSpacing.sm),
-            child: SizedBox(
-              width: 16,
-              height: 16,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            ),
+            child: M3ECircularProgressIndicator(size: 16, strokeWidth: 2),
           )
         : TextButton(
             onPressed: onRequest,

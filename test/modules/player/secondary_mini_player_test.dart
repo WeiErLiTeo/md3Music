@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
 
 import 'package:md3music/core/glass/glass_mode.dart';
+import 'package:md3music/core/layout/bottom_chrome_scope.dart';
 import 'package:md3music/core/layout/glass_wide_row.dart';
 import 'package:md3music/core/layout/responsive_layout.dart';
 import 'package:md3music/core/services/desktop_lyric_service.dart';
@@ -1441,6 +1442,31 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets('交棒关窗后进度环在场：让位期诞生的胶囊不靠播放态变化补绘', (
+    tester,
+  ) async {
+    _setViewport(tester, _kPhonePortrait);
+    collapsed.value = false;
+    player.setDuration(const Duration(seconds: 120));
+    // 胶囊在飞行窗口内诞生（push 方向：新页面的胶囊先于关窗挂出）——
+    // 让位期卡体首帧不挂驱动，此刻不绘制进度。
+    kBarFormResidentIsSource.value = true;
+    kBarFormFlightActive.value = true;
+    addTearDown(() => kBarFormFlightActive.value = false);
+    await tester.pumpWidget(host());
+    await tester.pump();
+    expect(progressLayer(tester), findsNothing,
+        reason: '让位期保挂载、不绘制');
+
+    // 关窗：让位收敛，只补挂驱动、卡体实例不重建 —— 进度环必须当帧回场。
+    kBarFormFlightActive.value = false;
+    await tester.pump();
+    expect(progressLayer(tester), findsOneWidget,
+        reason: '关窗后进度环不得等到下一次播放态变化才回来');
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('进度采样：播放中建的 2fps 定时器，卸载时必须取消', (tester) async {
     _setViewport(tester, _kPhonePortrait);
     collapsed.value = true;
@@ -2263,6 +2289,91 @@ void main() {
         isNull,
         reason: '上拉收尾不得被 sweep 出来的 tap 二次触发 push',
       );
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('液态玻璃下沉形变中途（0<t<1）禁用上拉：不跟手、不 push 路由', (
+      tester,
+    ) async {
+      _setViewport(tester, _kPhonePortrait);
+      collapsed.value = false;
+      kLiquidGlassEnabled.value = true;
+      final ValueNotifier<double> sink = ValueNotifier<double>(0.5);
+      addTearDown(sink.dispose);
+      await tester.pumpWidget(
+        BottomChromeScope(
+          hasBottomChrome: true,
+          scrollCollapseProgress: sink,
+          child: host(),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      final Finder glass = find.descendant(
+        of: find.byType(SecondaryMiniPlayer),
+        matching: find.byType(prism.LiquidGlass),
+      );
+      expect(glass, findsWidgets, reason: '玻璃态胶囊应可定位');
+      final Rect body = tester.getRect(glass.first);
+      final gesture = await tester.startGesture(body.center);
+      addTearDown(gesture.removePointer);
+      await gesture.moveBy(const Offset(0, -300));
+      await tester.pump();
+
+      expect(
+        playerDragActive.value,
+        isFalse,
+        reason: '形变途中不得激活上拉跟手覆盖层',
+      );
+      expect(playerExpansion.value, 0.0, reason: '形变途中上拉不得改变展开进度');
+
+      await gesture.up();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(activePlayerRoute, isNull, reason: '形变途中上拉不得 push 播放页');
+      expect(playerDragActive.value, isFalse);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('液态玻璃形变落定（t=1）后上拉恢复正常', (tester) async {
+      _setViewport(tester, _kPhonePortrait);
+      collapsed.value = false;
+      kLiquidGlassEnabled.value = true;
+      final ValueNotifier<double> sink = ValueNotifier<double>(1.0);
+      addTearDown(sink.dispose);
+      await tester.pumpWidget(
+        BottomChromeScope(
+          hasBottomChrome: true,
+          scrollCollapseProgress: sink,
+          child: host(),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      final Finder glass = find.descendant(
+        of: find.byType(SecondaryMiniPlayer),
+        matching: find.byType(prism.LiquidGlass),
+      );
+      expect(glass, findsWidgets, reason: '玻璃态胶囊应可定位');
+      final Rect body = tester.getRect(glass.first);
+      final gesture = await tester.startGesture(body.center);
+      addTearDown(gesture.removePointer);
+      await gesture.moveBy(const Offset(0, -60));
+      await tester.pump();
+
+      expect(
+        playerDragActive.value,
+        isTrue,
+        reason: '形变落定后的稳定形态必须照常可上拉',
+      );
+      expect(playerExpansion.value, closeTo(60 / body.top, 1e-6));
+
+      await gesture.up();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(playerDragActive.value, isFalse);
       await tester.pumpWidget(const SizedBox());
     });
   });

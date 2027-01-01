@@ -143,6 +143,20 @@ public final class AudioOffloadController {
         notifyChanged();
     }
 
+    /**
+     * offload 播放头持续不走（如蓝牙 AAC 灌满缓冲后 HAL 停读、不抛 onPlayerError）时调用。
+     *
+     * <p>直接走 {@link AudioPlayer#setGlobalAudioOffloadEnabled(boolean)} 关闭进程级硬解并下发
+     * {@code OFFLOAD_MODE_DISABLED}，让 Media3 重选 PCM 轨重建 AudioTrack（与用户在设置页手动关开关
+     * 同一条已验证链路）；同时标记 failed，经状态推送让 Dart 提示已回退软解，且不会把硬解推回开启。
+     * 可在渲染线程调用（applyAudioOffloadPreferences 内部会 post 到主线程）。
+     */
+    public static void onStallFallback(@Nullable String mime) {
+        sFailed = true;
+        Log.w(TAG, "offload playback head stalled (mime=" + mime + "), falling back to PCM");
+        AudioPlayer.setGlobalAudioOffloadEnabled(false);
+    }
+
     /** 播放器释放时清掉「正在硬解」的旧读数。 */
     static void onPlayerReleased() {
         sOffloaded = false;

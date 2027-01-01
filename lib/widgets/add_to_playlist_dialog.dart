@@ -1,5 +1,8 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';import 'dart:async';
+
 import 'package:m3e_core/m3e_core.dart';
+
+import '../core/services/playlist_track_add_retry_service.dart';
 
 import '../core/utils/app_toast.dart';
 import '../data/models/song.dart';
@@ -142,11 +145,16 @@ Future<void> showAddToPlaylistDialog(
 
 /// 拉取用户歌单并解析为「添加到歌单」对话框所需的 Map 列表，
 /// 再按收藏页「创建的歌单」自定义顺序原地排序后返回。
+///
+/// 用 [KugouApiClient.getAllUserPlaylists] 按页拉全后再过滤自建歌单：原先只拉第 1 页
+/// 50 条，再剔除「我喜欢」与收藏歌单后，排在 50 名之后的自建歌单永远进不了弹窗。
+/// 同时 noCache: true 绕过服务端约 2 分钟的 apicache（与收藏页下拉刷新一致），
+/// 避免收藏页刚建完歌单，重开此弹窗仍读到旧缓存列表。
 /// 返回 null 表示请求失败（与旧逻辑中 snapshot.data == null 等价）。
 Future<List<Map<String, dynamic>>?> loadUserPlaylistsSorted(
   KugouApiClient api,
 ) async {
-  final resp = await api.getUserPlaylist(pagesize: 50);
+  final resp = await api.getAllUserPlaylists(noCache: true);
   if (resp == null) return null;
   final data = resp['data'];
   List<dynamic> rawPlaylists = [];
@@ -240,17 +248,16 @@ Future<void> addSongToPlaylist(
     '[AddToPlaylist] listid=$listid name=${playlist['name']} songData=$songData',
   );
 
-  // 后台同步，不阻塞 UI
-  api
-      .addPlaylistTracks(listid, songData)
-      .then((result) {
-        debugPrint('[AddToPlaylist] result=$result');
-        // 同步失败时提示用户（静默失败，不影响已显示的乐观更新）
-        if (result == null) {
-          showToast('同步到服务器失败，将在下次启动时重试', long: true);
-        }
-      })
-      .catchError((_) {
-        // 网络错误等，同样静默处理
-      });
+  // 后台同步，不阻塞 UI：返回 null 时本次每 2min 重试共 3 轮（第 2/4/6 分钟），
+  // 任一次成功即停止后续重试并清出持久化队列；仍失败留给下次启动重试。
+  unawaited(PlaylistTrackAddRetryService.instance.syncNewAdd(
+    listid: listid,
+    globalCollectionId: globalCollectionId,
+    listName: name,
+    songData: songData,
+    songHash: song.id?.toString().toLowerCase() ?? '',
+    onSyncFailed: () {
+      showToast('同步到服务器失败，将在下次启动时重试', long: true);
+    },
+  ));
 }

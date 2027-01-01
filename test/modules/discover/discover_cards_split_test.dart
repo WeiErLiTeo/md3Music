@@ -284,13 +284,13 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     await tester.pumpAndSettle();
 
-    // 网格左右页边距各 32（见 DiscoverGridMetrics.gridHorizontalPadding），
-    // 4 列间距 12×3=36；格宽 = (420 - 32*2 - 12*3) / 4。
-    final cell = 0.0 + (420 - 64 - 36) / 4;
+    // 网格左右页边距各 16（见 DiscoverGridMetrics.gridHorizontalPadding），
+    // 4 列间距 12×3=36；格宽 = (420 - 16*2 - 12*3) / 4。
+    final cell = 0.0 + (420 - 32 - 36) / 4;
     Rect slotRect(DiscoverSection s) =>
         tester.getRect(find.byKey(ValueKey('discover-slot-${s.name}')));
     // 第 1 张整行；第 2 张 wide 2×1（两格宽一格高）；第 3 张 tall 1×2（一格宽两格高）。
-    expect(slotRect(DiscoverSection.conceptCard1).width, closeTo(420 - 32, 0.5));
+    expect(slotRect(DiscoverSection.conceptCard1).width, closeTo(420, 0.5));
     expect(slotRect(DiscoverSection.conceptCard2).width, closeTo(cell * 2 + 12, 0.5));
     expect(slotRect(DiscoverSection.conceptCard2).height, closeTo(cell, 0.5));
     expect(slotRect(DiscoverSection.conceptCard3).width, closeTo(cell, 0.5));

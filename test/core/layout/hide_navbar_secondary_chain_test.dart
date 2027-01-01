@@ -3,10 +3,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:md3music/core/layout/adaptive_navigator.dart';
 import 'package:md3music/core/layout/responsive_layout.dart';
 import 'package:md3music/core/layout/responsive_shell.dart';
 import 'package:md3music/providers/tab_config_provider.dart';
 import 'package:md3music/providers/theme_provider.dart';
+import 'package:md3music/widgets/resizable_splitter.dart';
 
 /// 底栏优化批次 5b —— `kHideNavBarOnSecondaryPages → hideNavigation →
 /// ResponsiveScaffold` 整链回归（审计报告 §6 测试缺口之一）。
@@ -119,6 +121,128 @@ void main() {
         findsNothing,
         reason: '再打开开关，无需重新 push 也应重新收起',
       );
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('横屏侧栏避让不反推双栏断点（Windows 窗口化阈值带）', () {
+    setUp(() {
+      kWindowsTwoPaneEnabled.value = true;
+    });
+
+    tearDown(() {
+      kWindowsTwoPaneEnabled.value = false;
+    });
+
+    Future<double> pumpHostAtWideViewport(
+      WidgetTester tester,
+      List<bool> reports,
+    ) async {
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.physicalSize = const Size(1300, 800);
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        _TwoPaneRailHost(secondaryReports: reports),
+      );
+      await tester.pumpAndSettle();
+      return navigationRailReservedWidth;
+    }
+
+    testWidgets('阈值带内缩窄窗口：侧栏只收起一次，不回摆双栏', (tester) async {
+      final reports = <bool>[];
+      final reserved = await pumpHostAtWideViewport(tester, reports);
+      // 先在可双栏的宽度打开详情，确保详情挂在详情面板里（生产常见路径）；
+      // 再缩窄到阈值带中点，单栏态会触发侧栏避让。
+      await tester.tap(find.text('打开详情'));
+      await tester.pumpAndSettle();
+      expect(reports, isEmpty);
+      expect(find.byType(ResizableSplitter), findsOneWidget);
+
+      final bandWidth = 1000 + reserved / 2;
+      tester.view.physicalSize = Size(bandWidth, 800);
+      await tester.pump();
+
+      final insets = <double>[];
+      final sawSplitter = <bool>[];
+      for (var i = 0; i < 80; i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+        insets.add(navigationRailVisibleInset);
+        sawSplitter.add(
+          find.byType(ResizableSplitter).evaluate().isNotEmpty,
+        );
+      }
+
+      expect(reports, [true], reason: '单栏详情只上报一次二级，不得回摆');
+      for (var i = 1; i < insets.length; i++) {
+        expect(
+          insets[i],
+          lessThanOrEqualTo(insets[i - 1] + 0.01),
+          reason: '侧栏可见保留宽应单调收窄',
+        );
+      }
+      expect(insets.last, lessThan(0.5));
+      expect(sawSplitter.any((seen) => seen), isFalse);
+      expect(find.text('详情内容'), findsOneWidget);
+      expect(find.text('打开详情'), findsNothing);
+      expect(
+        tester.getSize(find.byKey(const ValueKey('responsive-detail'))).width,
+        closeTo(bandWidth, 0.5),
+        reason: '侧栏与底栏收起后，详情面板占满整窗',
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('稳定断点达到 1000：缩窄后仍保持双栏且侧栏不收', (tester) async {
+      final reports = <bool>[];
+      final reserved = await pumpHostAtWideViewport(tester, reports);
+      await tester.tap(find.text('打开详情'));
+      await tester.pumpAndSettle();
+      tester.view.physicalSize = Size(1000 + reserved, 800);
+      await tester.pumpAndSettle();
+
+      expect(reports, isEmpty, reason: '真双栏不算二级，侧栏与底栏都不收');
+      expect(find.byType(ResizableSplitter), findsOneWidget);
+      expect(find.text('打开详情'), findsOneWidget);
+      expect(find.text('详情内容'), findsOneWidget);
+      expect(railCollapsed(tester), isFalse);
+      expect(navigationRailVisibleInset, closeTo(reserved, 0.5));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('阈值带内缩窄后再拉宽：侧栏恢复一次并稳定双栏', (tester) async {
+      final reports = <bool>[];
+      final reserved = await pumpHostAtWideViewport(tester, reports);
+      await tester.tap(find.text('打开详情'));
+      await tester.pumpAndSettle();
+      expect(reports, isEmpty);
+
+      tester.view.physicalSize = Size(1000 + reserved / 2, 800);
+      for (var i = 0; i < 80; i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      expect(reports, [true]);
+      expect(railCollapsed(tester), isTrue);
+
+      tester.view.physicalSize = Size(1000 + reserved + 160, 800);
+      final insets = <double>[];
+      for (var i = 0; i < 80; i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+        insets.add(navigationRailVisibleInset);
+      }
+
+      expect(reports, [true, false], reason: '拉宽后只回摆一次到双栏');
+      for (var i = 1; i < insets.length; i++) {
+        expect(
+          insets[i],
+          greaterThanOrEqualTo(insets[i - 1] - 0.01),
+          reason: '侧栏可见保留宽应单调恢复',
+        );
+      }
+      expect(insets.last, closeTo(reserved, 0.5));
+      expect(find.byType(ResizableSplitter), findsOneWidget);
+      expect(find.text('打开详情'), findsOneWidget);
+      expect(find.text('详情内容'), findsOneWidget);
+      expect(railCollapsed(tester), isFalse);
       expect(tester.takeException(), isNull);
     });
   });
@@ -273,6 +397,79 @@ class _ChainHostState extends State<_ChainHost> {
                       MaterialPageRoute<void>(builder: (_) => const _TwoPage()),
                     ),
                     child: const Text('push'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 双栏 Tab + 横屏 rail 的最小整链宿主：与 [_ChainHost] 同样照抄 app.dart 的
+/// `hideRailNavigation: _secondaryPageOnTop` 组合式，但页面入口走
+/// [AdaptiveNav.openDetail]，用于覆盖详情独占与侧栏避让的相互影响。
+class _TwoPaneRailHost extends StatefulWidget {
+  const _TwoPaneRailHost({required this.secondaryReports});
+
+  final List<bool> secondaryReports;
+
+  @override
+  State<_TwoPaneRailHost> createState() => _TwoPaneRailHostState();
+}
+
+class _TwoPaneRailHostState extends State<_TwoPaneRailHost> {
+  bool _secondaryPageOnTop = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return ChangeNotifierProvider<ThemeProvider>(
+      create: (_) => ThemeProvider(),
+      child: MaterialApp(
+        home: ResponsiveScaffold(
+          destinations: const [
+            NavigationDestination(icon: Icon(Icons.favorite), label: '收藏'),
+            NavigationDestination(icon: Icon(Icons.search), label: '搜索'),
+          ],
+          railDestinations: const [
+            NavigationRailDestination(
+              icon: Icon(Icons.favorite),
+              label: Text('收藏'),
+            ),
+            NavigationRailDestination(
+              icon: Icon(Icons.search),
+              label: Text('搜索'),
+            ),
+          ],
+          drawerDestinations: const [],
+          selectedIndex: 0,
+          onDestinationSelected: (_) {},
+          hideNavigation:
+              _secondaryPageOnTop && kHideNavBarOnSecondaryPages.value,
+          hideRailNavigation: _secondaryPageOnTop,
+          body: ResponsiveShell(
+            visibleTabs: const [
+              TabItem(id: 'favorites', label: '收藏', pinnedTitle: true),
+            ],
+            selectedIndex: 0,
+            onSecondaryRouteChanged: (secondary) {
+              widget.secondaryReports.add(secondary);
+              if (mounted) setState(() => _secondaryPageOnTop = secondary);
+            },
+            pageBuilder: (_, _) => Scaffold(
+              body: Center(
+                child: Builder(
+                  builder: (context) => TextButton(
+                    onPressed: () => AdaptiveNav.openDetail<void>(
+                      context,
+                      (_) => const Scaffold(
+                        key: ValueKey('favorites-detail'),
+                        body: Center(child: Text('详情内容')),
+                      ),
+                    ),
+                    child: const Text('打开详情'),
                   ),
                 ),
               ),

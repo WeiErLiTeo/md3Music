@@ -18,37 +18,63 @@ void main() {
     expect(await repo.getWindowsTwoPaneEnabled(), isTrue);
   });
 
-  group('resolvePaneGeometry.forceTwoPane（TV 恒双栏的纯函数契约）', () {
-    test('force 绕过 1000dp 断点：960dp 也出双栏', () {
+  group('resolvePaneGeometry.twoPaneBreakpointWidth（稳定断点宽）', () {
+    test('断点宽低于 1000 时单栏，几何仍按实际宽度铺满', () {
       final g = resolvePaneGeometry(
-        width: 960,
-        masterFraction: .34,
-        twoPaneEnabled: false,
-        forceTwoPane: true,
-      );
-      expect(g.twoPane, isTrue, reason: 'TV 构建不随分辨率/DPI 退化单栏');
-      expect(g.masterWidth, greaterThanOrEqualTo(300));
-      expect(g.detailWidth, greaterThanOrEqualTo(496 - 16));
-    });
-
-    test('force 不理会开关：twoPaneEnabled=false 仍双栏', () {
-      final g = resolvePaneGeometry(
-        width: 1280,
-        masterFraction: .34,
-        twoPaneEnabled: false,
-        forceTwoPane: true,
-      );
-      expect(g.twoPane, isTrue);
-    });
-
-    test('不 force 时行为不变：960dp + 开关关 = 单栏（回归）', () {
-      final g = resolvePaneGeometry(
-        width: 960,
-        masterFraction: .34,
-        twoPaneEnabled: false,
+        width: 1050,
+        twoPaneBreakpointWidth: 953,
+        masterFraction: .5,
       );
       expect(g.twoPane, isFalse);
-      expect(g.masterWidth, 960, reason: '非 TV 构建零变化');
+      expect(g.masterWidth, 1050);
+      expect(g.detailWidth, 1050);
+    });
+
+    test('断点宽达标时双栏，几何仍用实际宽度', () {
+      final g = resolvePaneGeometry(
+        width: 1050,
+        twoPaneBreakpointWidth: 1000,
+        masterFraction: .5,
+      );
+      expect(g.twoPane, isTrue);
+      expect(g.masterWidth, 525);
+      expect(g.detailLeft, 541);
+      expect(g.detailWidth, 509);
+    });
+
+    test('不传断点宽时沿用实际宽度判定', () {
+      final wide = resolvePaneGeometry(width: 1050, masterFraction: .5);
+      expect(wide.twoPane, isTrue);
+      expect(wide.masterWidth, 525);
+      final narrow = resolvePaneGeometry(width: 960, masterFraction: .5);
+      expect(narrow.twoPane, isFalse);
+      expect(narrow.masterWidth, 960);
+    });
+
+    test('实际宽度不足以容纳两栏时，稳定断点达标也回落单栏', () {
+      final g = resolvePaneGeometry(
+        width: 400,
+        twoPaneBreakpointWidth: 1183,
+        masterFraction: .5,
+      );
+      expect(g.twoPane, isFalse);
+      expect(g.masterWidth, 400);
+      expect(g.detailWidth, 400);
+    });
+  });
+
+  group('resolvePaneGeometry 关闭开关时始终单栏', () {
+    test('960dp / 1280dp 关开关均为单栏（非 TV 行为不变）', () {
+      for (final width in [960.0, 1280.0]) {
+        final g = resolvePaneGeometry(
+          width: width,
+          masterFraction: .34,
+          twoPaneEnabled: false,
+        );
+        expect(g.twoPane, isFalse);
+        expect(g.masterWidth, width);
+        expect(g.detailWidth, width);
+      }
     });
   });
 

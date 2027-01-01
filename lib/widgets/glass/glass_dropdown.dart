@@ -8,6 +8,7 @@ import '../../core/glass/glass_mode.dart';
 import '../../core/glass/glass_style.dart';
 import '../../core/navigation/back_intent.dart';
 import '../../core/theme/app_dimens.dart';
+import '../../core/theme/ios_motion.dart';
 
 /// 液态玻璃下拉：字段是 prism 玻璃胶囊，展开是 prism 锚定玻璃菜单。
 ///
@@ -329,6 +330,8 @@ class _GlassDropdownMenuState<T> extends State<GlassDropdownMenu<T>> {
       trailing = AnimatedRotation(
         turns: _open ? 0.5 : 0,
         duration: const Duration(milliseconds: 200),
+        // 玻璃档走 iOS smooth 弹簧（200ms 与时长一致）；非玻璃保持线性。
+        curve: iosGlassGatedCurve(Curves.linear, seconds: 0.2),
         child: Icon(
           Icons.keyboard_arrow_down_rounded,
           color: content,

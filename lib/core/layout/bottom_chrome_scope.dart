@@ -6,7 +6,7 @@
 ///   预留底部净空、并加宽左右内边距（见 `resolveMiniPlayerCornerClearance`）；
 ///   当它下方还压着 NavigationBar 时，那段空间已由导航栏占据，再留就是一条多余的
 ///   空带，左右加宽也没有意义；
-/// - 底栏收起是**逐帧**的（进出二级页面各约 260ms），净空口径若按 bool 二选一，
+/// - 底栏收起是**逐帧**的（进出二级页面各约 500ms），净空口径若按 bool 二选一，
 ///   转场末帧会连同底栏高度一起突变。故这里同时暴露 [bottomChromeCollapse]
 ///   （快照）与 [collapseProgress]（逐帧进度源），让消费方在这两套口径之间线性过渡。
 ///
@@ -40,6 +40,25 @@ typedef BottomChromeState = ({
   ValueListenable<double>? scrollAnimation,
 });
 
+/// 上划下沉「形变叠加层」的宿主槽（2026-12-26 层叠关系调整）。
+///
+/// **为什么需要它**：胶囊画在 Scaffold body 里（`SecondaryMiniPlayerHost` 的
+/// Stack），而壳层的外层 Stack 在 Scaffold 之上 —— 形变层若直接挂外层 Stack，
+/// 胶囊落下时会从收缩中的 Dock 轮廓**下面**穿过（被轮廓盖住）。参考视频里是
+/// 胶囊浮在 Dock 之上，所以壳层只把 builder 放进本槽，由子树里真正承载胶囊的
+/// 宿主把它插在「页面内容」与「胶囊」之间；壳体只在**没有宿主**（如单测裸挂
+/// `ResponsiveScaffold`）时回落到外层 Stack。
+class BottomChromeSinkOverlaySlot {
+  /// 壳层每帧写入的形变层构造器；null = 本帧不需要形变层（未滚动 / 非玻璃）。
+  WidgetBuilder? builder;
+
+  /// 子树里是否有正在承载胶囊的宿主（由宿主在 `_buildHost` 渲染 Stack 时置真，
+  /// 退役 / 卸载时复位）。壳层据此决定要不要自己挂兜底。
+  bool hasHost = false;
+
+  Widget? build(BuildContext context) => builder?.call(context);
+}
+
 class BottomChromeScope extends InheritedWidget {
   const BottomChromeScope({
     super.key,
@@ -48,6 +67,7 @@ class BottomChromeScope extends InheritedWidget {
     this.collapseProgress,
     this.scrollCollapseProgress,
     this.collapseAscending = true,
+    this.sinkOverlaySlot,
     required super.child,
   });
 
@@ -91,6 +111,17 @@ class BottomChromeScope extends InheritedWidget {
   ///
   /// 缺省 `true`（尚未开始任何动画，按去程处理），与无方向的旧行为一致。
   final bool collapseAscending;
+
+  /// 上划下沉形变层的宿主槽（见 [BottomChromeSinkOverlaySlot]）。仅壳层传入；
+  /// 消费方走 [sinkOverlaySlotOf] 一次性读取，不建立依赖。
+  final BottomChromeSinkOverlaySlot? sinkOverlaySlot;
+
+  /// 读取形变层宿主槽（不建立 InheritedWidget 依赖）；无 scope 祖先返回 null。
+  static BottomChromeSinkOverlaySlot? sinkOverlaySlotOf(BuildContext context) {
+    final BuildContext? element = context
+        .getElementForInheritedWidgetOfExactType<BottomChromeScope>();
+    return (element?.widget as BottomChromeScope?)?.sinkOverlaySlot;
+  }
 
   /// 读取当前子树下方是否有底部 chrome；无 scope 祖先时返回 `false`。
   ///

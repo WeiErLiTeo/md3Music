@@ -20,6 +20,20 @@ bool _glassOn() => kLiquidGlassSupported && kLiquidGlassEnabled.value;
 /// Dock 的选中透镜同量级，视觉上读作饱满正圆。
 const double kGlassBarIconSide = 40;
 
+/// 顶栏图标按钮按压 / 跟手位移时，形变最多能超出玻璃圆面多少（dp）。
+///
+/// AppBar 工具栏高 56dp，默认 `clipBehavior: Clip.hardEdge`（[AppBar] 内部
+/// `ClipRect`）会把超出工具栏的绘制直接裁掉；而玻璃圆面只有 40dp，上下各只剩
+/// 8dp、右侧（最末一枚动作按钮贴屏幕边）只剩自身外圈留白的 6dp。
+/// `ElasticPress` 的极端形变 ≈ 按压胀大半量（含弹簧过冲）+ 拉伸 + 跟手位移：
+/// - 原值 maxGrowth 8 / maxPull 4：4.4 + 4.4×0.05 + 4 ≈ 9.4dp，超出 8/6dp
+///   → 真机反馈「按住拖到极端时按钮上下端被裁切」；
+/// - 现值 maxGrowth 6 / maxPull 2.2：3.3 + 3.3×0.0275 + 2.2 ≈ 5.6dp < 6dp，
+///   整颗按钮（含弹簧过冲峰值）始终留在自身 52dp 宿主盒内，不再被 AppBar
+///   的 ClipRect 或屏幕边缘裁切，同时保留跟手位移与按压弹性。
+const double _kGlassBarPressMaxGrowth = 6;
+const double _kGlassBarPressMaxPull = 2.2;
+
 /// 设置类开关行：等价于 `SwitchListTile`，玻璃模式下换成 prism 列表行 + 开关。
 ///
 /// 只对齐仓库实际用到的 `SwitchListTile` 参数（`dense` / `contentPadding`
@@ -190,10 +204,10 @@ class AppIconButton extends StatelessWidget {
         Widget button = prismThemed(
           context,
           prism.ElasticPress(
-            // 限制放大/拉伸幅度：Material AppBar 会按自身边界裁切，
-            // 按钮形变一旦超出栏高，下端就被切掉（真机反馈）。
-            maxGrowth: 8,
-            maxPull: 4,
+            // 限制放大/拉伸幅度，保证按压 + 跟手位移的峰值绘制仍落在按钮
+            // 自身的 52dp 宿主盒内（AppBar 按工具栏边界硬裁切，超界即被切）。
+            maxGrowth: _kGlassBarPressMaxGrowth,
+            maxPull: _kGlassBarPressMaxPull,
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: onPressed,

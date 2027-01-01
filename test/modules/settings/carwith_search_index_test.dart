@@ -83,10 +83,10 @@ void main() {
       expect(entry.subpage, '设备歌词');
     });
 
-    test('主题条目 跟随CarWith 在索引里且归属 外观 › 主题与配色', () {
+    test('主题条目 跟随CarWith 在索引里且归属 外观 › 主题与质感', () {
       final entry = byLabel(kThemeLabel).single;
       expect(entry.category, '外观');
-      expect(entry.subpage, '主题与配色');
+      expect(entry.subpage, '主题与质感');
     });
 
     test('两条都带别名，且别名含用户最可能输入的「车机」', () {

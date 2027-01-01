@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:md3music/core/layout/responsive_layout.dart';
+import 'package:md3music/core/services/desktop_lyric_service.dart';
 import 'package:md3music/core/theme/motion_constants.dart';
 import 'package:md3music/data/models/song.dart';
 import 'package:md3music/modules/player/bottom_bar_morph_overlay.dart';
@@ -44,6 +47,11 @@ const Size _kPhonePortrait = Size(400, 869);
 const ValueKey<String> _kBarTextKey = ValueKey<String>('morph-bar-text');
 
 void main() {
+  // 歌词按钮在浮层里全程常显，其 build 会取 DesktopLyricService 单例（构造时启动
+  // 周期巡检 Timer）。在根 Zone 预热，避免用例的 FakeAsync 区收尾被判
+  // 「A Timer is still pending」（同 secondary_mini_player_test 的做法）。
+  Zone.root.run<void>(() => DesktopLyricService.instance);
+
   Song song() => const Song(
     id: 's0',
     title: '标题',

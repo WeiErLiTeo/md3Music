@@ -1,6 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:md3music/modules/discover/discover_card_shape.dart';
+import 'package:md3music/modules/discover/discover_sections.dart';
+import 'package:md3music/modules/discover/discover_tile.dart';
 
 void main() {
   test('每个非 rounded 形状都映射到 m3e_core Shapes 并生成非空 Path', () {
@@ -222,5 +224,100 @@ void main() {
       ));
       expect(tester.takeException(), isNull, reason: '${shape.name} 渲染异常');
     }
+  });
+
+  test('形变路径 discoverCardMorphPath：各外形/旋转的 0/0.5/1 帧都为有效轮廓，非法尺寸返回 null', () {
+    const size = Size(160, 100);
+    const center = Offset(80, 50);
+    for (final from in DiscoverCardShape.values) {
+      for (final to in [from, DiscoverCardShape.flower]) {
+        for (final rotation in const [0, 90]) {
+          for (final t in const [0.0, 0.5, 1.0]) {
+            final path = discoverCardMorphPath(
+              fromShape: from,
+              fromRotation: rotation,
+              toShape: to,
+              toRotation: rotation,
+              size: size,
+              radius: 24,
+              progress: t,
+            );
+            expect(path, isNotNull, reason: '${from.name}→${to.name}@$rotation t=$t');
+            expect(path!.getBounds().isEmpty, isFalse,
+                reason: '${from.name}→${to.name}@$rotation t=$t 路径为空');
+            expect(path.contains(center), isTrue,
+                reason: '${from.name}→${to.name}@$rotation t=$t 中心应在轮廓内');
+          }
+        }
+      }
+    }
+    expect(
+      discoverCardMorphPath(
+        fromShape: DiscoverCardShape.arch,
+        fromRotation: 0,
+        toShape: DiscoverCardShape.flower,
+        toRotation: 0,
+        size: Size.zero,
+        radius: 24,
+        progress: 0.5,
+      ),
+      isNull,
+    );
+  });
+
+  test('形变路径端点：rounded 起点是圆角矩形，异形终点在缺口处不在轮廓内', () {
+    const size = Size(160, 100);
+    const center = Offset(80, 50);
+    final start = discoverCardMorphPath(
+      fromShape: DiscoverCardShape.rounded,
+      fromRotation: 0,
+      toShape: DiscoverCardShape.arch,
+      toRotation: 0,
+      size: size,
+      radius: 24,
+      progress: 0,
+    )!;
+    expect(start.contains(center), isTrue);
+    expect(start.contains(const Offset(1, 1)), isFalse, reason: '圆角矩形的圆角外应被切掉');
+    final end = discoverCardMorphPath(
+      fromShape: DiscoverCardShape.rounded,
+      fromRotation: 0,
+      toShape: DiscoverCardShape.arch,
+      toRotation: 0,
+      size: size,
+      radius: 24,
+      progress: 1,
+    )!;
+    expect(end.contains(center), isTrue);
+    expect(end.contains(const Offset(1, 1)), isFalse, reason: '拱形左上缺口应被切掉');
+  });
+
+  test('配色角色分工：模块族 → tone；容器底与前景走成对 on* 角色', () {
+    expect(discoverCardToneFor(DiscoverSection.daily), DiscoverCardTone.primary);
+    expect(discoverCardToneFor(DiscoverSection.personalFm), DiscoverCardTone.primary);
+    expect(discoverCardToneFor(DiscoverSection.newSongs), DiscoverCardTone.secondary);
+    expect(discoverCardToneFor(DiscoverSection.homeDiscover), DiscoverCardTone.secondary);
+    expect(discoverCardToneFor(DiscoverSection.conceptNewSong), DiscoverCardTone.tertiary);
+    expect(discoverCardToneFor(DiscoverSection.conceptCard1), DiscoverCardTone.tertiary);
+    expect(discoverCardToneFor(DiscoverSection.conceptCard10), DiscoverCardTone.tertiary);
+    expect(discoverCardToneFor(DiscoverSection.newAlbums), DiscoverCardTone.surface);
+    expect(discoverCardToneFor(DiscoverSection.discoveryCards), DiscoverCardTone.surface);
+
+    final cs = ColorScheme.fromSeed(seedColor: const Color(0xFF6750A4));
+    final primary = discoverCardToneColors(cs, DiscoverCardTone.primary);
+    expect(primary.container, cs.primaryContainer);
+    expect(primary.onContainer, cs.onPrimaryContainer);
+    expect(primary.onContainerMuted, cs.onPrimaryContainer);
+    final secondary = discoverCardToneColors(cs, DiscoverCardTone.secondary);
+    expect(secondary.container, cs.secondaryContainer);
+    expect(secondary.onContainer, cs.onSecondaryContainer);
+    final tertiary = discoverCardToneColors(cs, DiscoverCardTone.tertiary);
+    expect(tertiary.container, cs.tertiaryContainer);
+    expect(tertiary.onContainer, cs.onTertiaryContainer);
+    // 表面档保持现行取值（壳底色 surfaceContainerLow / 次要前景 onSurfaceVariant）。
+    final surface = discoverCardToneColors(cs, DiscoverCardTone.surface);
+    expect(surface.container, cs.surfaceContainerLow);
+    expect(surface.onContainer, cs.onSurface);
+    expect(surface.onContainerMuted, cs.onSurfaceVariant);
   });
 }

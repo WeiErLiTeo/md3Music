@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:md3music/core/theme/app_dimens.dart';
 import 'package:md3music/modules/search/search_page.dart';
 import 'package:md3music/providers/car_mode_provider.dart';
 import 'package:md3music/providers/device_provider.dart';
@@ -189,5 +190,23 @@ void main() {
 
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getStringList('search_history'), isNull);
+  });
+
+  testWidgets('历史词条为纯色底、无描边的圆角标签', (tester) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      'search_history': ['周杰伦'],
+    });
+    _installToastMock();
+    await _pumpPage(tester);
+
+    final chip = tester.widget<ActionChip>(find.byType(ActionChip));
+    final scheme = Theme.of(tester.element(find.byType(ActionChip))).colorScheme;
+    // 全局 chipTheme 带描边：词条必须在自身显式写死无描边与纯色底。
+    expect(chip.side, BorderSide.none);
+    expect(chip.backgroundColor, scheme.surfaceContainerHigh);
+    expect(
+      chip.shape,
+      RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.sm)),
+    );
   });
 }

@@ -2,10 +2,12 @@ name: Sync Upstream & Build YT3 Release
 
 # 功能说明：
 # 1. sync-upstream（每天定时 + 手动触发）：
-#    - 检测最上游仓库 zzyoxml/md3Music (rust-local-force) 是否有更新
-#    - 将 yt3 的定制改动自动三方合并到上游最新代码上（用 .md3/base/ 保存基准文件，防止上游 force-push 丢失基准提交）
+#    - 默认模式（schedule / sync_and_check）：仅检测最上游仓库 zzyoxml/md3Music 是否发布了本仓库尚未发布的新正式 Release
+#      * 若本仓库已发布该版本 Release，直接绿灯跳过（不合并日常提交、不推送、不重复发版）
+#      * 若上游发布了新正式 Release，拉取该 Release Tag 对应的稳定快照做三方合并，推送至 yt3 并触发 Release 打包发版
+#    - 手动模式（sync_latest_commit）：按需将上游 rust-local-force 最新日常提交合并到 yt3
 #    - README.md 保持 yt3 分支版本不同步上游；CHANGELOG.md 跟随上游同步用于生成 Release 更新日志
-#    - 若无冲突则直接推送到本仓库 yt3 分支；仅当上游版本号更新（本仓库尚未发布对应版本的 Release）时才触发 Release 打包发版
+#    - 用 .md3/base/ 保存基准文件，防止上游 force-push 丢失基准提交
 #
 # 2. build-yt3-release & build-yt3-windows（当检测到新版本尚未发版，或手动选择 build_release_now 时触发）：
 #    - 编译上游同款 5 个安装包（标准版 64 位、随身听兼容版 64 位、TV 版 64/32 位、Windows 便携版），文件名带 -yt 标识
@@ -24,6 +26,7 @@ on:
         type: choice
         options:
           - sync_and_check
+          - sync_latest_commit
           - build_release_now
         default: 'sync_and_check'
 
@@ -40,7 +43,7 @@ concurrency:
 jobs:
   sync-upstream:
     name: Check & Sync Upstream (zzyoxml/md3Music)
-    if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.action == 'sync_and_check') }}
+    if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.action == 'sync_and_check' || inputs.action == 'sync_latest_commit')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
@@ -56,28 +59,57 @@ jobs:
         id: check
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SYNC_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.action || 'sync_and_check' }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
           git remote add upstream https://github.com/zzyoxml/md3Music.git
+
+          TARGET_REF="upstream/rust-local-force"
+          UPSTREAM_RELEASE_TAG=""
+
+          if [[ "$SYNC_MODE" == "sync_and_check" ]]; then
+            # 仅在上游发布了本仓库尚未发布的新正式 Release 时才执行合并与发布
+            UPSTREAM_RELEASE_TAG="$(gh release view --repo zzyoxml/md3Music --json tagName -q .tagName 2>/dev/null || true)"
+            if [[ -z "$UPSTREAM_RELEASE_TAG" ]]; then
+              echo "::warning::未能获取上游 zzyoxml/md3Music 的最新正式 Release，本次跳过。"
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+
+            echo "上游最新正式 Release: ${UPSTREAM_RELEASE_TAG}"
+            if gh release view "$UPSTREAM_RELEASE_TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+              echo "本仓库已发布 ${UPSTREAM_RELEASE_TAG} Release，上游暂无新版本，跳过合并与发布。"
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+
+            echo "检测到上游新正式版本 ${UPSTREAM_RELEASE_TAG}（本仓库尚未发布），准备拉取该版本快照并合并..."
+            if git fetch upstream "refs/tags/${UPSTREAM_RELEASE_TAG}:refs/tags/upstream-release-target" --no-tags 2>/dev/null; then
+              TARGET_REF="refs/tags/upstream-release-target"
+            else
+              echo "::warning::未能直接抓取标签 ${UPSTREAM_RELEASE_TAG}，回退使用 upstream/rust-local-force"
+            fi
+          fi
+
           git fetch upstream rust-local-force --no-tags
           git fetch origin rust-local-force yt3 --no-tags
 
-          UPSTREAM_SHA="$(git rev-parse upstream/rust-local-force)"
+          UPSTREAM_SHA="$(git rev-parse "${TARGET_REF}^{commit}")"
           UPSTREAM_SHORT="${UPSTREAM_SHA:0:8}"
-          UPSTREAM_VER="$(git show upstream/rust-local-force:pubspec.yaml | grep -m1 '^version:' | sed 's/^version:[[:space:]]*//' | tr -d '\r')"
+          UPSTREAM_VER="$(git show "${TARGET_REF}:pubspec.yaml" | grep -m1 '^version:' | sed 's/^version:[[:space:]]*//' | tr -d '\r')"
           VER_NAME="${UPSTREAM_VER%+*}"
           VER_CODE="${UPSTREAM_VER#*+}"
           if [[ "$VER_CODE" == "$UPSTREAM_VER" || -z "$VER_CODE" ]]; then
             VER_CODE=1
           fi
-          RELEASE_TAG="v${VER_NAME}"
+          RELEASE_TAG="${UPSTREAM_RELEASE_TAG:-v${VER_NAME}}"
 
-          echo "上游最新提交: ${UPSTREAM_SHA} (版本: ${UPSTREAM_VER}, Release Tag: ${RELEASE_TAG})"
+          echo "同步目标 (${TARGET_REF}): ${UPSTREAM_SHA} (版本: ${UPSTREAM_VER}, Release Tag: ${RELEASE_TAG})"
 
-          # 1. 保持本仓库 rust-local-force 分支与上游 100% 同步（不改 workflow 权限问题时尽力同步）
+          # 1. 保持本仓库 rust-local-force 分支与上游同步（不改 workflow 权限问题时尽力同步）
           git push origin "refs/remotes/upstream/rust-local-force:refs/heads/rust-local-force" --force || \
             echo "::warning::rust-local-force 包含上游 workflow 变更，跳过直接强制推送分支，继续同步 yt3"
 
@@ -114,9 +146,9 @@ jobs:
           # 以 origin/yt3 为父提交创建同步工作分支
           git checkout -B "${SYNC_BRANCH}" origin/yt3
 
-          # 先把整个工作区替换成 upstream/rust-local-force 的最新快照（含最新 CHANGELOG.md 等）
+          # 先把整个工作区替换成目标上游快照（含最新 CHANGELOG.md 等）
           git rm -rf . > /dev/null
-          git checkout upstream/rust-local-force -- .
+          git checkout "${TARGET_REF}" -- .
 
           # 保持 .github/workflows 目录与 origin/yt3 完全一致（GitHub 禁止 GITHUB_TOKEN 修改任何 .github/workflows 文件）
           git rm -rf .github/workflows > /dev/null 2>&1 || true
@@ -130,10 +162,10 @@ jobs:
           mkdir -p .md3/base
           printf '%s\n' "${UPSTREAM_SHA}" > .md3/upstream-base-sha
 
-          # 对挂载文件做三方合并 (current=yt3, base=.md3/base/ 快照, other=最新上游 UPSTREAM_SHA)
+          # 对挂载文件做三方合并 (current=yt3, base=.md3/base/ 快照, other=目标上游 UPSTREAM_SHA)
           CONFLICT_FILES=()
           for hf in "${HOOK_FILES[@]}"; do
-            if ! git cat-file -e "upstream/rust-local-force:${hf}" 2>/dev/null; then
+            if ! git cat-file -e "${TARGET_REF}:${hf}" 2>/dev/null; then
               echo "::error::上游已删除或重命名挂载文件 ${hf}，需要更新 yt3 钩子或 sync-upstream.yml"
               CONFLICT_FILES+=("${hf}(upstream-deleted)")
               continue
@@ -141,14 +173,14 @@ jobs:
             if ! git cat-file -e "origin/yt3:${hf}" 2>/dev/null; then
               echo "::warning::yt3 缺少挂载文件 ${hf}，直接使用上游版本"
               mkdir -p ".md3/base/$(dirname "$hf")"
-              git show "upstream/rust-local-force:${hf}" > ".md3/base/${hf}"
+              git show "${TARGET_REF}:${hf}" > ".md3/base/${hf}"
               continue
             fi
             TMP_YT="$(mktemp)"
             TMP_BASE="$(mktemp)"
             TMP_UP="$(mktemp)"
             git show "origin/yt3:${hf}" > "$TMP_YT"
-            git show "upstream/rust-local-force:${hf}" > "$TMP_UP"
+            git show "${TARGET_REF}:${hf}" > "$TMP_UP"
 
             if git cat-file -e "origin/yt3:.md3/base/${hf}" 2>/dev/null; then
               git show "origin/yt3:.md3/base/${hf}" > "$TMP_BASE"

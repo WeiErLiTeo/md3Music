@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
+import 'm3e_decor.dart';
 
 import '../core/services/local_artwork_cache.dart';
 import '../core/utils/local_media_path.dart';
@@ -168,25 +169,39 @@ class _LocalArtworkImageState extends State<LocalArtworkImage> {
   }
 
   Widget _placeholder(ColorScheme colorScheme, {bool loading = false}) {
-    final isFill = widget.size == double.infinity;
-    // 无封面占位跟随主题莫奈色：底色用 primaryContainer（动态主色的浅容器），
-    // 音符用 primary；此前固定 surfaceContainerHighest 灰底 + 灰音符，开启
-    // 封面取色/莫奈取色后一整列灰格子不跟主题（本地音乐页最明显）。
-    // 加载中的沙漏保持低调用 onSurfaceVariant，与加载完成态区分。
+    // 无封面占位跟随主题莫奈色：底色用 primaryContainer（动态主色的浅容器）。
+    // P2-4：非加载态的音符叠在统一装饰形状底（cookie 形 primary / onPrimary，
+    // 与 AppEmptyState、SmartArtworkImage 占位同形状语言）；加载中的沙漏保持
+    // 低调用 onSurfaceVariant，与加载完成态区分。封面 6dp 圆角未改。
     return Container(
-      width: isFill ? double.infinity : widget.size,
-      height: isFill ? double.infinity : widget.size,
+      width: widget.size,
+      height: widget.size,
       decoration: BoxDecoration(
         color: colorScheme.primaryContainer,
         borderRadius: BorderRadius.circular(widget.borderRadius),
       ),
-      child: Icon(
-        loading ? Icons.hourglass_empty : Icons.music_note,
-        size: isFill ? 40 : widget.size * 0.4,
-        color: loading
-            ? colorScheme.onSurfaceVariant
-            : colorScheme.primary,
-      ),
+      child: loading
+          ? Icon(
+              Icons.hourglass_empty,
+              size: widget.size.isFinite ? widget.size * 0.4 : 40,
+              color: colorScheme.onSurfaceVariant,
+            )
+          : LayoutBuilder(
+              builder: (context, constraints) {
+                final double shortest = constraints.biggest.shortestSide;
+                final double side = shortest.isFinite ? shortest : 88.0;
+                final double plateSize = (side * 0.62).clamp(20.0, 96.0);
+                return Center(
+                  child: M3EDecorIconPlate(
+                    icon: Icons.music_note,
+                    plateSize: plateSize,
+                    iconSize: plateSize * 0.5,
+                    plateColor: colorScheme.primary,
+                    iconColor: colorScheme.onPrimary,
+                  ),
+                );
+              },
+            ),
     );
   }
 }

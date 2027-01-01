@@ -5,6 +5,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:m3e_core/m3e_core.dart';
 
 import '../../../core/a11y/a11y_slider.dart';
 import '../../../core/platform_capabilities.dart';
@@ -434,7 +435,7 @@ class _LyricsSharePageState extends State<LyricsSharePage> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                LinearProgressIndicator(value: value),
+                M3ELinearWavyProgressIndicator(value: value),
                 const SizedBox(height: 12),
                 Text('${(value * 100).clamp(0, 100).round()}%'),
               ],

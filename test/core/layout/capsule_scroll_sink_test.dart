@@ -12,9 +12,10 @@ import 'package:md3music/providers/theme_provider.dart';
 
 /// 同时上报「合并进度」与「只含滚动那一位」的探针。
 ///
-/// 合并进度 = 路由转场 ∨ 滚动跟手（逐帧取大），胶囊的**竖直**抬升读它 ——
-/// 跟随的是 Dock 到底收起了多少，不管谁触发的；滚动那一位只随手指走，
-/// 胶囊左右内收 / 只留播放键 / 补位圆钮都只许读它（进二级页不得触发）。
+/// 合并进度 = 路由转场 ∨ 滚动收起（逐帧取大），胶囊的**竖直**抬升读它 ——
+/// 跟随的是 Dock 到底收起了多少，不管谁触发的；滚动那一位只由滚动触发
+/// （过阈值后走动画），胶囊左右内收 / 只留播放键 / 补位圆钮都只许读它
+/// （进二级页不得触发）。
 class _Probe extends StatefulWidget {
   const _Probe({required this.onState});
 
@@ -169,7 +170,7 @@ void main() {
     });
   });
 
-  testWidgets('滚动同时推进合并进度与「只含滚动」那一位', (
+  testWidgets('滚动过阈值同时推进合并进度与「只含滚动」那一位', (
     WidgetTester tester,
   ) async {
     setPhoneViewport(tester);
@@ -191,16 +192,25 @@ void main() {
     final TestGesture gesture = await tester.startGesture(
       tester.getCenter(find.byKey(const Key('list'))),
     );
-    for (int i = 0; i < 4; i++) {
-      await gesture.moveBy(const Offset(0, -16));
-      await tester.pump();
+    // 阈值内（累计 16dp < 32dp）：两位都纹丝不动。
+    await gesture.moveBy(const Offset(0, -16));
+    await tester.pump();
+    expect(merged, 0.0, reason: '未过阈值合并进度不得动');
+    expect(scroll, 0.0, reason: '未过阈值滚动那一位不得动');
+
+    // 再划 16dp 过阈值：同一条动画推动两位（手指仍按着，逐帧推进）。
+    await gesture.moveBy(const Offset(0, -16));
+    for (int i = 0; i < 16 && scroll < 0.5; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
     }
 
+    expect(scroll, greaterThan(0.5), reason: '过阈值后滚动那一位随动画前进');
     expect(merged, greaterThan(0.5), reason: '滚动应推动合并进度');
-    expect(scroll, greaterThan(0.5), reason: '滚动应推动滚动那一位');
     expect(merged, greaterThanOrEqualTo(scroll), reason: '合并进度取两者较大值');
     await gesture.up();
     await tester.pumpAndSettle();
+    expect(scroll, 1.0, reason: '动画落点是收起端点');
+    expect(merged, 1.0);
   });
 
   testWidgets('路由转场（hideNavigation）只推动合并进度，滚动位保持 0', (
@@ -225,7 +235,7 @@ void main() {
     expect(scroll, 0.0, reason: '进二级页不得让滚动那一位动（胶囊不收窄）');
   });
 
-  testWidgets('二级页面（hideNavigation）里滚动完全不参与跟手收起', (
+  testWidgets('二级页面（hideNavigation）里滚动完全不参与滚动收起', (
     WidgetTester tester,
   ) async {
     setPhoneViewport(tester);
